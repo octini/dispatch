@@ -33,6 +33,10 @@ const rawTools: ToolRef[] = [
   { name: "web_fetch", kind: "retrieval", retrievalRequired: true },
   { name: "read", kind: "read" },
   { name: "grep", kind: "read" },
+  { name: "dispatch_git_log", kind: "read" },
+  { name: "dispatch_git_show", kind: "read" },
+  { name: "dispatch_git_status", kind: "read" },
+  { name: "dispatch_git_rev_parse", kind: "read" },
   { name: "beads_show", kind: "beads-read" },
 ];
 

@@ -37,6 +37,7 @@ import type { PolicyConfig, SeatId } from "./config.js";
 import { PermissionGate, seatToolNames } from "./permission-gate.js";
 import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
 import { buildDispatchTaskTool } from "./pi-delegate.js";
+import { buildGitTools } from "./pi-git.js";
 import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
 import { bridgePackageRoot, maybeBootstrap, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
 import { buildPromptCore } from "./prompt.js";
@@ -240,10 +241,14 @@ function onToolCall(event: ToolCallEvent, ctx: ExtensionContext): { block: boole
   const primary = isPrimarySession(ctx);
   const sessionSeat = seatForSession(ctx);
   const isBeadsTool = event.toolName.startsWith("beads_");
+  // Writer bash policy (tgo-88fa): Pi's bash tool maps as a verified
+  // capability (capability=shell-execute, operation=arbitrary-mutation,
+  // arguments=the command string, resolved-targets=best-effort static
+  // extraction in the gate). Every other tool keeps operation "call".
   const decision = attachedGate().decide({
     seat: primary ? (isBeadsTool ? sessionSeat : PI_TOOL_SEAT) : sessionSeat,
     tool: event.toolName,
-    operation: "call",
+    operation: event.toolName === "bash" ? "arbitrary-mutation" : "call",
     args: { ...(event.input as unknown as Record<string, unknown>) },
     cwd: ctx.cwd,
     taskId: event.toolCallId,
@@ -289,6 +294,9 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
   // F1 delegation: Dispatcher-owned ONLY — the gate (dispatcher seat
   // toolset) hides it from every other seat; execute re-checks the seat.
   pi.registerTool(buildDispatchTaskTool());
+  // Typed git wrappers (tgo-88fa): read-only, all seats, explicit direct
+  // exposure; the tool_call gate above still intercepts every call.
+  for (const tool of buildGitTools()) pi.registerTool({ ...tool, exposure: "direct" });
   pi.registerTool({
     name: "dispatch_status",
     label: "Dispatch status",

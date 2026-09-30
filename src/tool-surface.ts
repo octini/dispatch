@@ -9,6 +9,7 @@ export type ToolKind =
   | "beads-mutation"
   | "edit"
   | "shell-bounded"
+  | "shell-arbitrary"
   | "dispatch";
 
 export interface ToolRef {

@@ -19,6 +19,13 @@ const LIVE_REGISTERED = [
   "dispatch_task", "dispatch_status", "codemode", "tool_search",
 ];
 
+/** Post-load inventory: Dispatch-registered tools join the host set at load
+ * (immediate-refresh), so per-seat narrowing sees them. */
+const POST_LOAD_REGISTERED = [
+  ...LIVE_REGISTERED,
+  "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse",
+];
+
 interface CapturedTool {
   name: string;
   exposure?: string;
@@ -39,7 +46,11 @@ function fakePi() {
       tools.push(tool);
     },
     getAllTools() {
-      return LIVE_REGISTERED.map((name) => ({ name, exposure: "direct" as const }));
+      // Faithful to the host: registration-time tools join the inventory
+      // before session_start narrows (immediate-refresh, no /reload).
+      const names = [...LIVE_REGISTERED];
+      for (const t of tools) if (!names.includes(t.name)) names.push(t.name);
+      return names.map((name) => ({ name, exposure: "direct" as const }));
     },
     getActiveTools() {
       return [...active];
@@ -80,19 +91,19 @@ describe("seatExposure derives the active set from the seat configs", () => {
     assert.ok(active.indexOf("beads_show") < active.indexOf("dispatch_task"));
   });
 
-  it("writer keeps edit/write/read/beads-read; mutations and dispatch hidden", () => {
+  it("writer keeps edit/write/read/beads-read + git wrappers + bash; mutations and dispatch hidden", () => {
     const { active } = seatExposure("writer", LIVE_REGISTERED);
-    for (const t of ["edit", "write", "read", "dispatch_status", "beads_show", "beads_list"]) {
+    for (const t of ["edit", "write", "read", "dispatch_status", "beads_show", "beads_list", "bash"]) {
       assert.ok(active.includes(t), `writer missing ${t}`);
     }
-    for (const t of ["beads_create", "beads_update", "dispatch_task", "bash"]) {
+    for (const t of ["beads_create", "beads_update", "dispatch_task"]) {
       assert.ok(!active.includes(t), `writer leaks ${t}`);
     }
   });
 
   it("seeker is read-only with no shell: edit/mutations/bash all out", () => {
-    const { active, ignored } = seatExposure("seeker", LIVE_REGISTERED);
-    for (const t of ["read", "grep", "beads_show", "beads_list"]) {
+    const { active, ignored } = seatExposure("seeker", POST_LOAD_REGISTERED);
+    for (const t of ["read", "grep", "beads_show", "beads_list", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse"]) {
       assert.ok(active.includes(t), `seeker missing ${t}`);
     }
     for (const t of ["edit", "write", "beads_create", "dispatch_task", "bash"]) {
@@ -104,8 +115,8 @@ describe("seatExposure derives the active set from the seat configs", () => {
   });
 
   it("expert is read/review only", () => {
-    const { active } = seatExposure("expert", LIVE_REGISTERED);
-    for (const t of ["read", "grep", "beads_show"]) {
+    const { active } = seatExposure("expert", POST_LOAD_REGISTERED);
+    for (const t of ["read", "grep", "beads_show", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse"]) {
       assert.ok(active.includes(t), `expert missing ${t}`);
     }
     for (const t of ["edit", "beads_create", "dispatch_task", "bash"]) {
@@ -138,7 +149,7 @@ describe("bridge registration carries explicit direct exposure", () => {
   it("every Dispatch tool registers direct with a prepareLoadout on the orchestrator", () => {
     const pi = fakePi();
     registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
-    assert.ok(pi.tools.length >= 14, `expected 12 beads + dispatch_task + dispatch_status, got ${pi.tools.length}`);
+    assert.ok(pi.tools.length >= 18, `expected 12 beads + dispatch_task + dispatch_status + 4 git, got ${pi.tools.length}`);
     for (const tool of pi.tools) {
       assert.equal(tool.exposure, "direct", `${tool.name} lacks explicit direct exposure`);
     }

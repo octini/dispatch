@@ -49,6 +49,10 @@ const rawTools: ToolRef[] = [
   { name: "dispatch", kind: "dispatch" },
   { name: "dispatch_task", kind: "dispatch" },
   { name: "read", kind: "read" },
+  { name: "dispatch_git_log", kind: "read" },
+  { name: "dispatch_git_show", kind: "read" },
+  { name: "dispatch_git_status", kind: "read" },
+  { name: "dispatch_git_rev_parse", kind: "read" },
 ];
 
 export const tools: ToolRef[] = orderTools(rawTools);

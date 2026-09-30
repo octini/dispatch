@@ -514,3 +514,37 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
   read+grep+beads_show+beads_list); codemode NOT in any active set (no
   MCP, no "+codemode" defaultTools configured).
 - Harness CI matrix lag (0.74.2/0.75.4) stands and widens accordingly.
+
+## 15. SHELL-HURDLE CLEARANCE (issue tgo-88fa, 2026-09-30)
+
+- Four typed git wrappers (dispatch_git_log/show/status/rev_parse):
+  read-only by construction (one fixed subcommand each, argv spawn, no
+  shell interpolation); all seats, read-class; the raw-.git guard applies.
+- Writer bash policy: Pi's bash tool maps as a verified capability
+  (capability=shell-execute, operation=arbitrary-mutation,
+  arguments=command string, resolved-targets=best-effort static
+  extraction). Writer allows under guard; Seeker/Expert/Dispatcher
+  DENY-LOG (Seeker matrix deny-unclassifiable; typed wrappers cover gaps;
+  Dispatcher routes execution through the Writer).
+- HONEST LIMITS (v1): bash target extraction is best-effort static —
+  dynamic effects (substitution, indirection, eval wrappers) are NOT
+  statically provable (the indirection limit). OS-sandbox containment
+  (sandbox-exec/bwrap per the research) is the NAMED ENHANCEMENT, not v1.
+  The v1 compensating control is supervision (the pilot is user-watched)
+  + the full redacted audit.
+- Disclosure strings (F13-VH-11 signed-string discipline):
+  (1) WRITER_BASH_ALLOW_REASON =
+  "writer bash allowed: the implementer's shell under guard (supervised
+  pilot + audit; static write-intent screen only, dynamic effects not
+  statically provable)";
+  (2) NON_WRITER_BASH_DENY_REASON =
+  "bash denied: the seat's shell is not granted; use typed alternatives
+  (read, grep, dispatch_git_log, dispatch_git_show, dispatch_git_status,
+  dispatch_git_rev_parse, beads reads) or route execution through the
+  writer".
+- Live-verified 2026-09-30 (temp dirs only): Seeker spawn ran
+  dispatch_git_log against a real repo and got history; Writer spawn ran
+  echo via bash (allowed + audited); Writer `echo x >> .git/config`
+  denied with the static-screen reason (.git/config untouched);
+  Seeker bash absent from the toolset (exposure) with gate DENY-LOG as
+  the backstop (unit-verified).

@@ -235,6 +235,7 @@ type ToolClass =
   | "beads-mutation"
   | "edit"
   | "shell-bounded"
+  | "shell-arbitrary"
   | "dispatch"
   | "config";
 
@@ -260,11 +261,79 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   write: "edit",
   shell_git_show: "shell-bounded",
   shell_rg: "shell-bounded",
+  dispatch_git_log: "read",
+  dispatch_git_show: "read",
+  dispatch_git_status: "read",
+  dispatch_git_rev_parse: "read",
+  bash: "shell-arbitrary",
   dispatch: "dispatch",
   dispatch_task: "dispatch",
   dispatch_status: "read",
   config_update: "config",
 };
+
+/** Writer bash policy disclosure strings (tgo-88fa shell-hurdle clearance;
+ * F13-VH-11 signed-string discipline — listed in docs/PIN-RECORD.md 15
+ * and .tgo/tgo-88fa/progress.md; never print credential values). */
+export const WRITER_BASH_ALLOW_REASON =
+  "writer bash allowed: the implementer's shell under guard (supervised pilot + audit; static write-intent screen only, dynamic effects not statically provable)";
+export const NON_WRITER_BASH_DENY_REASON =
+  "bash denied: the seat's shell is not granted; use typed alternatives (read, grep, dispatch_git_log, dispatch_git_show, dispatch_git_status, dispatch_git_rev_parse, beads reads) or route execution through the writer";
+
+/** Best-effort static write-target extraction from a bash command string
+ * (tgo-88fa evasion-battery-lite). Captures redirect targets (>/<</>>),
+ * rm/mv/cp/tee/dd/touch/chmod/chown/ln/mkdir operands (flags skipped),
+ * and synthesizes <cwd>/node_modules for package-install verbs.
+ *
+ * HONEST LIMIT (indirection limit): this is syntactic only — command
+ * substitution, variable indirection, eval/exec wrappers, and runtime
+ * effects are NOT statically provable. The OS-sandbox containment
+ * (sandbox-exec/bwrap) is the NAMED ENHANCEMENT, not v1; the v1
+ * compensating control is supervision (the pilot is user-watched) + the
+ * full redacted audit. */
+export function extractBashWriteTargets(command: string, cwd: string): string[] {
+  const found: string[] = [];
+  const push = (raw: string): void => {
+    const clean = raw.replace(/^['"]|['"]$/g, "").split(/[?#]/)[0] ?? raw;
+    if (clean.length === 0 || clean.length > 512 || clean === "/dev/null") return;
+    const base = cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
+    const joined = clean.startsWith("/") ? clean : `${base}/${clean}`;
+    const parts: string[] = [];
+    for (const seg of joined.split("/")) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") parts.pop();
+      else parts.push(seg);
+    }
+    found.push(`/${parts.join("/")}`);
+  };
+  const redirect = />>?\s*(['"]?)([^\s;'\"|&<>()]+)\1/g;
+  for (let m = redirect.exec(command); m !== null; m = redirect.exec(command)) {
+    push(m[2] ?? "");
+  }
+  const segments = command.split(/[\n;]+/);
+  for (const seg of segments) {
+    for (const pipe of seg.split("|")) {
+      for (const bg of pipe.split(/&&|\|\|/)) {
+        const tokens = bg.trim().split(/\s+/).filter((t) => t.length > 0);
+        if (tokens.length === 0) continue;
+        const verb = (tokens[0] ?? "").split("/").pop() ?? "";
+        if (["rm", "mv", "cp", "tee", "dd", "touch", "chmod", "chown", "ln", "mkdir"].includes(verb)) {
+          for (const tok of tokens.slice(1)) {
+            if (tok.startsWith("-") || tok.includes("=") || tok.includes("$")) continue;
+            if (/^[A-Za-z0-9._/+-]+$/.test(tok)) push(tok);
+          }
+        }
+      }
+    }
+  }
+  if (isInstallCommand(command)) push(`${cwd.endsWith("/") ? cwd.slice(0, -1) : cwd}/node_modules`);
+  return [...new Set(found)];
+}
+
+/** Package-install verbs synthesize a node_modules write target. */
+export function isInstallCommand(command: string): boolean {
+  return /^\s*(npm\s+(install|i|ci|clean-install)|yarn\s+(add|install)|pnpm\s+(add|install)|pip3?\s+install|bundle\s+install)\b/m.test(command);
+}
 
 /** Allowlisted bounded shell forms (F2 section 2.5): git show reads, rg queries. */
 const SHELL_ALLOWLIST: Record<string, RegExp> = {
@@ -352,6 +421,44 @@ export class PermissionGate {
       if (!excused) {
         return this.record(call, targets, "deny-and-log", `protected path ${protectedHit}: explicit scoped user exception required`);
       }
+    }
+
+    // Writer bash policy (tgo-88fa shell-hurdle clearance). Guard layers in
+    // F2-PE-12 order: envelope authority (traversal/scope above) ->
+    // protected-path matching on statically-extractable write-intent
+    // targets -> per-seat ceiling (writer only; Seeker/Expert/Dispatcher
+    // DENY-LOG per the Seeker matrix deny-unclassifiable rule; the typed
+    // wrappers cover its gaps; the Dispatcher routes execution through the
+    // Writer by design) -> fixed-integrity rules -> the full redacted audit
+    // (record). Compound/redirection/interpreter forms are NOT denied here
+    // (that battery governs shell-bounded only): the writer's shell is the
+    // implementer's shell under guard.
+    if (toolClass === "shell-arbitrary") {
+      const command = String(call.args["command"] ?? call.args["cmd"] ?? "");
+      const writeTargets = extractBashWriteTargets(command, call.cwd);
+      // Installs deny only outside scope (the named pattern): an in-scope
+      // install's synthesized node_modules target is exempt from the
+      // protected screen below; every other write target is still screened.
+      const installing = isInstallCommand(command);
+      if (installing && !inScope(writeTargets, call.scopePaths)) {
+        return this.record(call, writeTargets, "deny-and-log", "node_modules install outside approved scope denied");
+      }
+      const screened = installing ? writeTargets.filter((t) => !t.endsWith("/node_modules")) : writeTargets;
+      const protectedWrite = screened.find(
+        (t) => t.includes("/.git/") || t.endsWith("/.git") || isProtected(t, this.policy.protectedPaths),
+      );
+      if (protectedWrite !== undefined) {
+        return this.record(
+          call,
+          writeTargets,
+          "deny-and-log",
+          `bash write-intent to protected path ${protectedWrite} denied: static screen hit; use a typed alternative`,
+        );
+      }
+      if (call.seat !== "writer") {
+        return this.record(call, writeTargets, "deny-and-log", NON_WRITER_BASH_DENY_REASON);
+      }
+      return this.record(call, writeTargets, "allow", WRITER_BASH_ALLOW_REASON);
     }
 
     // Shell-evasion battery (P-SHELL-15): compound, redirection, interpreter,
