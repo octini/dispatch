@@ -426,3 +426,67 @@ Coverage per feature (S-covered of total; the rest = P-series rows): F1 10/14 (g
 
 Adjudication 2026-09-29 (issue tgo-7a26, orchestrator call): F2-PE-11 = EXECUTABLE — P-HIDE-13 runs through the harness mock boundary (hidden-but-authorized allows under the same guard; hidden-and-prohibited denies by policy; hiding never cited as the control).
 Adjudication 2026-09-29 (issue tgo-7a26, orchestrator call): F3-SD-05 = EXECUTABLE — SDD-08/SDD-09 run as record-shape checks (compact revision-bound record present and correctly shaped; promotion to the fuller structure when no longer tiny, compactness-as-waiver refused).
+
+## 12. PILOT INSTALL RECORD (issue tgo-88fa, supervised pilot entry, 2026-09-29)
+
+Local-path install only (never npm publish). Installed into an isolated
+pilot HOME (/tmp/pilot-pi/home) so the operator's live Pi config stays
+untouched; the repo worktree gains no Pi files (no-clobber holds).
+
+- Installed path: /Users/ryan/opencode/dispatch (extension entry dist/index.js per package.json "pi" block).
+- Resolved source SHA: 4c3338035bdf097fdbc5b9c7890225d86ad68ed9 (git rev-parse HEAD = origin/master at install time).
+- Pi version: @earendil-works/pi-coding-agent 0.87.1 (`pi --version` = 0.87.1). Install syntax used: `pi install /Users/ryan/opencode/dispatch` (the `./local/path` form per `pi install --help`).
+- Timestamp: 2026-09-29T17:16:12Z.
+- Install evidence: `pi list` shows the path under User packages; settings record at $PILOT_HOME/.pi/agent/settings.json holds `"packages": ["../../../../../Users/ryan/opencode/dispatch"]`.
+- NOTE (package-name trap, recorded so the next run does not repeat it): npm `pi` 2.0.5 is an unrelated joke package (prints digits of pi); npm `@mariozechner/pi` 0.70.6 is a vLLM-deploy CLI. The real Pi agent is `@earendil-works/pi-coding-agent` (bin `pi`).
+
+### F9 bootstrap status: PENDING-LIVE
+
+Headless smoke prompt (`pi -p "ping" --no-session`) does NOT reach the
+bootstrap: exact blocker is `No API key found for the selected model. Use
+/login to log into a provider via OAuth or API key.` No key is provisioned
+in this session, so the four-step first-prose bootstrap is unverified live.
+The bootstrap fires on first real prose in a primary session once a keyed
+model session exists.
+
+### Pre-pilot string check (F13-VH-11, report-only, no edits made)
+
+Verbatim-pinned strings match: F14 159-word STYLE_CORE (prompt.ts) is
+word-identical to writing-style.md 2.1; F15 CLAIM_RULE (prompt.ts) is
+word-identical to retrieval-discipline.md 2.6. Substance matches: claims
+`no source found for:` embeds the F15-RD-07 pinned phrase; adapter
+discloseGap's three texts track P10-15/P10-16/P10-25 (reversible-proceed /
+stop-branch / fail-closed-as-critical); council `fails + escalates` +
+`self-reconciliation blocked` track F16-RC-10/11; eyes `never fabricated`,
+`no vision-capable seat available; independent text-only work continues`,
+`the Writer never describes its own rendered work for verification`,
+`evidence-only` track F17-VL-08/10/01/07; bootstrap `parked failure on …
+(F3-SD-04a)` + `readsAsSetup: false` and `user edit wins with divergence
+disclosed` track F9-BS-14/10. CODE-ONLY (no spec-pinned counterpart;
+section-7 wording shapes per F13-VH-11, need the sign-off record note):
+permission-gate denial/park reason strings, adapter reserve-claim refusal +
+keyed-grant closure texts, installer provisionBd outcome strings,
+`source not carried` / `source not carried: …` (F3-concept-homed, no
+verbatim spec line), update SHA-mismatch/drift/stage/health strings,
+THIN_ALWAYS_ON_LAYER (substance-aligned with the F9-Q2 block sketch),
+DEGRADED_BANNER (spec defers the exact banner to section 7; code honestly
+marks it UNVERIFIED). No drift found; nothing edited — the fix set is this
+report.
+
+## 13. PILOT MODEL-PIN FINDING (issue tgo-88fa, supervised pilot, 2026-09-29)
+
+Headless/scripted Pi calls MUST pin a plan-granted model id. The smoke's
+bare default was the trap: unpinned headless calls land on a model id
+outside the plan grant and fail closed. Verified OK: `opencode-go/glm-5.3-flash`
+(live interactive session 2026-09-29T22:56Z, cwd /Users/ryan/pi, real
+380-char first prose) and `opencode-go/muse-spark-1.3-contributor` (live
+headless session 2026-09-29T23:22Z, cwd /Users/ryan/opencode/tgo).
+Reproduces 403 "Model access is disabled" (per-model, not account):
+`opencode/kimi-k2.6`. Product-side fix: the F7 seat-model pins (exact SKU
+ids only, never bare aliases) so every seat carries a granted id by
+construction.
+
+Pi re-pin: live `pi --version` = 0.99.0 (@earendil-works/pi-coding-agent
+0.99.0 globally installed), superseding the section-12 0.87.1 install
+record. NO DRIFT claimed beyond the version bump; the harness CI matrix
+(0.74.2/0.75.4) lag stands and widens accordingly.
