@@ -20,6 +20,7 @@ import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
 import { BD_OUTPUT_BOUND } from "./pi-beads.js";
+import { seatToolNames } from "./permission-gate.js";
 import { seatForSession } from "./pi-seat.js";
 
 /** Living-spec pointer default: revision pending, never invented (mirrors pi-entry.ts). */
@@ -343,11 +344,22 @@ export function buildDispatchTaskTool(deps?: {
   const ledger = deps?.ledger ?? sharedLedger;
   const handles = deps?.handles ?? sharedHandles;
   const ceiling = deps?.ceiling ?? DELEGATE_GLOBAL_CEILING;
+  const baseDescription =
+    "Delegate a scoped pack to a Writer/Seeker/Expert Pi subprocess via the F1 envelope (Dispatcher-owned; other seats refused).";
   return {
     name: "dispatch_task",
     label: "Dispatch task",
-    description:
-      "Delegate a scoped pack to a Writer/Seeker/Expert Pi subprocess via the F1 envelope (Dispatcher-owned; other seats refused).",
+    description: baseDescription,
+    // Explicit direct exposure (Pi 0.99.x): active on registration in the
+    // Dispatcher session; other seats never see it (setActiveTools narrowing
+    // + the gate deny floor). prepareLoadout states each spawned seat's
+    // toolset so the Dispatcher delegates against the real narrowed sets.
+    exposure: "direct",
+    prepareLoadout: () => ({
+      descriptions: {
+        dispatch_task: `${baseDescription} Spawned-seat toolsets (retrieval-first, single-sourced from the seat configs): writer=[${seatToolNames("writer").join(",")}]; seeker=[${seatToolNames("seeker").join(",")}]; expert=[${seatToolNames("expert").join(",")}].`,
+      },
+    }),
     parameters: Type.Object({
       seat: Type.String(),
       taskId: Type.String(),

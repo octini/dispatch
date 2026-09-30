@@ -220,6 +220,13 @@ const SEAT_TOOLSETS: Record<SeatId, { tools: Array<{ name: string }> }> = {
   expert: expertSeat,
 };
 
+/** Seat tool names in seat-config order (retrieval-first per F10-WR-14).
+ * The single source for the gate AND the Pi per-seat tool exposure
+ * (pi-entry.ts setActiveTools narrowing) — no second list lives anywhere. */
+export function seatToolNames(seat: SeatId): string[] {
+  return SEAT_TOOLSETS[seat].tools.map((t) => t.name);
+}
+
 /** Per-tool authored mapping (F2-PE-13); PS-GATE-04 verification pending. Unknown tools park pending mapping. */
 type ToolClass =
   | "retrieval"
@@ -286,7 +293,7 @@ export class PermissionGate {
 
   /** Single source of truth: the gate DERIVES its per-seat toolset from the seat config (F15 one-home) — no second list lives here. The gate holds NO fallback toolset list; the seat config is the sole source (a missing seat config fails closed under the deny floor). */
   seatTools(seat: SeatId): string[] {
-    return SEAT_TOOLSETS[seat].tools.map((t) => t.name);
+    return seatToolNames(seat);
   }
 
   /** Structured audit note for a completed tool result (redacted, bounded). */

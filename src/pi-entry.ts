@@ -16,6 +16,11 @@
 // both seats to keep the split visible. Beads calls alone evaluate under
 // the session seat (Dispatcher-owned typed mutations, F4-BS-03); the F18
 // tracker statusline refreshes on session events plus manual probe runs.
+// Per-seat tool exposure (Pi 0.99.x): session_start narrows the active
+// (model-declared) tools to the session seat's seat-config set via
+// setActiveTools (retrieval-first order); our tools register with explicit
+// direct exposure. Narrowing is context optimization only — the
+// tool_call gate stays the enforcement and denies out-of-seat calls.
 import type {
   AgentEndEvent,
   BeforeAgentStartEvent,
@@ -28,8 +33,8 @@ import type {
 import { appendFileSync } from "node:fs";
 import { Type } from "typebox";
 import { BEADS_MUTATION_TOOLS } from "./beads/index.js";
-import type { PolicyConfig } from "./config.js";
-import { PermissionGate } from "./permission-gate.js";
+import type { PolicyConfig, SeatId } from "./config.js";
+import { PermissionGate, seatToolNames } from "./permission-gate.js";
 import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
 import { buildDispatchTaskTool } from "./pi-delegate.js";
 import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
@@ -59,6 +64,13 @@ const DEBUG_LOG = "/tmp/dispatch-bridge.log";
 /** Lazily attached on session_start; every handler fails closed without it. */
 let gate: PermissionGate | undefined;
 
+/** Host tool API captured at extension load (session-scoped: Pi instantiates
+ * extensions per session). Drives the per-seat exposure narrowing below. */
+let host: ExtensionAPI | null = null;
+
+/** Exposure applied once per session (session_start, else first turn). */
+let exposureApplied = false;
+
 /** Diagnostics surfaced through the dispatch_status probe. */
 let beforeAgentStartFired = false;
 let beforeAgentStartKeys: string[] = [];
@@ -81,6 +93,42 @@ function attachedGate(): PermissionGate {
   return gate;
 }
 
+/** Per-seat tool exposure (Pi 0.99.x): the seat's toolset, derived from the
+ * seat configs (single-source via seatToolNames — the same list the gate
+ * enforces), intersected with the registered tools in seat-config order
+ * (retrieval-first per F10-WR-14). Unknown names (no registered counterpart
+ * on this host, e.g. web_search or the bounded-shell forms) stay out.
+ * Optimization only: the tool_call gate REMAINS the enforcement and denies
+ * anything outside the seat toolset whether exposed or not. */
+export function seatExposure(seat: SeatId, registered: readonly string[]): { active: string[]; ignored: string[] } {
+  const known = new Set(registered);
+  const active: string[] = [];
+  const ignored: string[] = [];
+  for (const name of seatToolNames(seat)) {
+    if (known.has(name)) active.push(name);
+    else ignored.push(name);
+  }
+  return { active, ignored };
+}
+
+/** Narrow the session's active (model-declared) tools to the seat set.
+ * Fail-closed posture on error: log and leave the host set untouched — the
+ * gate still denies every out-of-seat call. */
+function applySeatExposure(seat: SeatId): void {
+  if (host === null) {
+    debugLog("exposure skipped: no host API captured");
+    return;
+  }
+  try {
+    const registered = host.getAllTools().map((t) => t.name);
+    const { active, ignored } = seatExposure(seat, registered);
+    host.setActiveTools(active);
+    debugLog(`exposure seat=${seat} active=[${host.getActiveTools().join(",")}] ignored=[${ignored.join(",")}]`);
+  } catch (err) {
+    debugLog(`exposure failed (gate still enforces): ${err instanceof Error ? err.message : "unknown"}`);
+  }
+}
+
 function onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext): void {
   gate = new PermissionGate(PI_BRIDGE_POLICY);
   // F1 delegation: capture the spawn-seat identity at session_start.
@@ -88,6 +136,10 @@ function onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext): void 
   if (spawnSeat !== null) debugLog(`spawn seat=${spawnSeat}`);
   // F18 statusline presence: session_start always refreshes (F18-VT-05).
   pokeTrackerStatus(ctx, ctx.cwd, false);
+  // Per-seat exposure narrowing (Pi 0.99.x setActiveTools): the session seat
+  // keeps only its seat-config tools declared to the model.
+  applySeatExposure(seatForSession(ctx));
+  exposureApplied = true;
 }
 
 function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext): undefined {
@@ -165,6 +217,14 @@ function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext)
       debugLog(`bootstrap failed closed: ${err instanceof Error ? err.message : "unknown"}`);
     }
   }
+  // Late-registration catch-up: tools registered after session_start (Pi
+  // 0.99.x activates direct tools on registration without /reload) narrow
+  // here once, on the first turn. Later runtime registrations stay
+  // active-but-gated (the gate denies every out-of-seat call).
+  if (!exposureApplied) {
+    applySeatExposure(seat);
+    exposureApplied = true;
+  }
   // F18 statusline presence: every turn re-reads (the honest baseline — no tracker-change push exists).
   pokeTrackerStatus(ctx, ctx.cwd, false);
   debugLog(`before_agent_start fired=true keys=${beforeAgentStartKeys.join(",")} seat=${seat} primary=${String(primary)}`);
@@ -214,15 +274,18 @@ function onToolResult(event: ToolResultEvent, ctx: ExtensionContext): void {
 
 /** Pi 0.99 extension factory. Registers hooks + a status probe; starts nothing. */
 export default function registerDispatchExtension(pi: ExtensionAPI): void {
+  host = pi;
+  exposureApplied = false;
   pi.on("session_start", onSessionStart);
   pi.on("before_agent_start", onBeforeAgentStart);
   pi.on("tool_call", onToolCall);
   pi.on("tool_result", onToolResult);
   pi.on("agent_end", onAgentEnd);
-  // F4 beads typed tools: default direct exposure keeps them active on
-  // registration; the tool_call gate above still intercepts every call
-  // (hiding is not blocking — the gate remains the enforcement).
-  for (const tool of buildBeadsTools()) pi.registerTool(tool);
+  // F4 beads typed tools: explicit direct exposure keeps them active on
+  // registration in sessions whose seat set includes them; the tool_call
+  // gate above still intercepts every call (narrowing is optimization —
+  // the gate remains the enforcement).
+  for (const tool of buildBeadsTools()) pi.registerTool({ ...tool, exposure: "direct" });
   // F1 delegation: Dispatcher-owned ONLY — the gate (dispatcher seat
   // toolset) hides it from every other seat; execute re-checks the seat.
   pi.registerTool(buildDispatchTaskTool());
@@ -231,6 +294,7 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
     label: "Dispatch status",
     description: "Report whether the Dispatch permission gate is attached to this session.",
     parameters: Type.Object({}),
+    exposure: "direct",
     annotations: { readOnlyHint: true },
     execute: (_toolCallId, _params, _signal, _onUpdate, ctx) => {
       const attached = gate !== undefined;
@@ -242,11 +306,18 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
       // Manual tracker refresh (F18-VT-05): invoking the probe re-reads independent of the retry cap.
       const toolCtx = ctx as unknown as ExtensionContext;
       const tracker = pokeTrackerStatus(toolCtx, toolCtx.cwd, true);
+      // Live exposure state: the session's active (model-declared) tool set.
+      let exposure = "exposure unknown";
+      try {
+        exposure = `active tools=[${(host?.getActiveTools() ?? []).join(",")}]`;
+      } catch {
+        exposure = "exposure unreadable (gate still enforces)";
+      }
       return Promise.resolve({
         content: [
           {
             type: "text",
-            text: `${base}; session seat=${seat} (tool audit seat=${PI_TOOL_SEAT}); mode=${mode}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}`,
+            text: `${base}; session seat=${seat} (tool audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}`,
           },
         ],
         details: undefined,

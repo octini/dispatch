@@ -490,3 +490,27 @@ Pi re-pin: live `pi --version` = 0.99.0 (@earendil-works/pi-coding-agent
 0.99.0 globally installed), superseding the section-12 0.87.1 install
 record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 (0.74.2/0.75.4) lag stands and widens accordingly.
+
+## 14. PS-GATE-01 RE-PIN 0.99.0 -> 0.99.2 (issue tgo-88fa, 2026-09-30)
+
+- Global Pi re-pinned: `npm install -g
+  @earendil-works/pi-coding-agent@0.99.2`; live `pi --version` = 0.99.2.
+  Local devDep bumped ^0.99.0 -> ^0.99.2 (lock + node_modules 0.99.2).
+  Supersedes the section-13 0.99.0 record.
+- Recon citation (completed recon, not re-researched): latest = 0.99.2
+  (npm dist-tags + GitHub + changelog agree). 0.99.0 added tool `exposure`,
+  `prepareLoadout()`, `setActiveTools`/`getActiveTools`/`getAllTools`,
+  `registerTool` immediate-refresh, `defaultTools` +/-, builtins
+  `-builtin:<name>`, native MCP `builtin:mcp`, codemode. 0.99.2 fixed the
+  saved default model (#9962/#10190), `-`->`_` name normalization, first
+  prompt no longer blocking on non-direct tools, /reload enabling new
+  defaultTools.
+- Live-verified on 0.99.2: default model resolves
+  `opencode-go/glm-5.3-flash` (settings defaultProvider/defaultModel pin
+  works unchanged — merge-only, no mechanism change); registerTool
+  immediate-refresh observed (`late_probe_tool` in getActiveTools same
+  tick, no /reload); per-seat exposure live (Dispatcher active =
+  beads_*+dispatch_task+read; DISPATCH_SEAT=seeker spawn active =
+  read+grep+beads_show+beads_list); codemode NOT in any active set (no
+  MCP, no "+codemode" defaultTools configured).
+- Harness CI matrix lag (0.74.2/0.75.4) stands and widens accordingly.
