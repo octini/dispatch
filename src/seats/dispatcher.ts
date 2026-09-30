@@ -47,6 +47,7 @@ const rawTools: ToolRef[] = [
   { name: "beads_blocked", kind: "beads-read" },
   { name: "beads_memories", kind: "beads-read" },
   { name: "dispatch", kind: "dispatch" },
+  { name: "dispatch_task", kind: "dispatch" },
   { name: "read", kind: "read" },
 ];
 

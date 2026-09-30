@@ -14,6 +14,22 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { SeatId } from "./config.js";
 
+/** Subagent seats a spawned process may map to (DISPATCH_SEAT env). */
+const SPAWN_SEATS = ["writer", "seeker", "expert"] as const;
+
+export type SpawnSeat = (typeof SPAWN_SEATS)[number];
+
+/**
+ * Seat identity for a spawned subprocess. The dispatch_task spawn passes the
+ * seat id via DISPATCH_SEAT; pi-entry.ts reads this at session_start so the
+ * gate applies that seat's policy. Unknown or absent values read as null
+ * (the caller fails closed to the writer audit seat, never guesses).
+ */
+export function readSpawnSeat(env: Record<string, string | undefined> = process.env): SpawnSeat | null {
+  const v = (env["DISPATCH_SEAT"] ?? "").trim().toLowerCase();
+  return (SPAWN_SEATS as readonly string[]).includes(v) ? (v as SpawnSeat) : null;
+}
+
 /** Non-subagent user session = the Dispatcher seat. */
 export function isPrimarySession(ctx: ExtensionContext | undefined): boolean {
   try {
@@ -24,7 +40,11 @@ export function isPrimarySession(ctx: ExtensionContext | undefined): boolean {
   }
 }
 
-/** Session seat for prompt identity, the status probe, and bootstrap gating. */
+/** Session seat for prompt identity, the status probe, and bootstrap gating.
+ * Primary (session file present) is always Dispatcher — the env var never
+ * re-seats a user session. Ephemeral processes map via DISPATCH_SEAT, else
+ * fail closed to the writer audit seat. */
 export function seatForSession(ctx: ExtensionContext | undefined): SeatId {
-  return isPrimarySession(ctx) ? "dispatcher" : "writer";
+  if (isPrimarySession(ctx)) return "dispatcher";
+  return readSpawnSeat() ?? "writer";
 }

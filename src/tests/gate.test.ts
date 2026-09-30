@@ -256,12 +256,60 @@ describe("ask-only writer (F2-PE-06/08)", () => {
 });
 
 describe("gate-level seat-toolset membership (defense in depth)", () => {
-  it("writer beads_search refuses at the gate: outside the seat toolset", () => {
+  it("writer beads_search allows at the gate: inside the read set (tgo-88fa F4 grant)", () => {
     const gate = new PermissionGate(POLICY);
     const d = gate.decide(call({ tool: "beads_search", operation: "search", args: { query: "ready work" } }));
+    assert.equal(d.outcome, "allow");
+    assert.equal(d.parked, false);
+  });
+
+  it("writer beads_create still refuses at the gate: mutation is dispatcher-exclusive", () => {
+    const gate = new PermissionGate(POLICY);
+    const d = gate.decide(call({ tool: "beads_create", operation: "create", args: { title: "x" } }));
     assert.equal(d.outcome, "deny-and-log");
     assert.match(d.reason, /outside the seat toolset/);
     assert.equal(d.parked, false);
+  });
+});
+
+describe("dispatch_task is Dispatcher-owned only (F1 delegation)", () => {
+  it("dispatcher dispatch_task allows; every other seat refuses at the gate", () => {
+    const gate = new PermissionGate(POLICY);
+    const d = gate.decide(
+      call({ seat: "dispatcher", tool: "dispatch_task", operation: "delegate", args: { seat: "seeker" }, scopePaths: ["/repo"] }),
+    );
+    assert.equal(d.outcome, "allow");
+    for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
+      const r = gate.decide(call({ seat, tool: "dispatch_task", operation: "delegate", args: { seat: "seeker" } }));
+      assert.equal(r.outcome, "deny-and-log", `${seat} must never see dispatch_task`);
+    }
+  });
+
+  it("narrowing hides dispatch_task from every non-dispatcher seat", () => {
+    const gate = new PermissionGate(POLICY);
+    for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
+      assert.deepEqual(gate.narrowTools(seat, ["read", "dispatch_task"]), ["read"]);
+    }
+    assert.deepEqual(gate.narrowTools("dispatcher", ["read", "dispatch_task"]), ["read", "dispatch_task"]);
+  });
+
+  it("spawned seeker/expert sessions hold seat policy: edits deny, reads allow", () => {
+    const gate = new PermissionGate(POLICY);
+    // Outside the seat toolset (gate membership) — denied before the seat
+    // read-only policy; either layer denies, never allows.
+    assert.match(
+      gate.decide(call({ seat: "seeker", tool: "edit", operation: "write", args: { path: "src/a.ts" } })).reason,
+      /outside the seat toolset/,
+    );
+    assert.match(
+      gate.decide(call({ seat: "expert", tool: "write", operation: "write", args: { path: "src/a.ts" } })).reason,
+      /outside the seat toolset/,
+    );
+    assert.equal(
+      gate.decide(call({ seat: "seeker", tool: "read", operation: "read", args: { path: "src/a.ts" }, scopePaths: ["/repo"] }))
+        .outcome,
+      "allow",
+    );
   });
 });
 

@@ -7,7 +7,19 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isPrimarySession, seatForSession } from "../pi-seat.js";
+import { isPrimarySession, readSpawnSeat, seatForSession } from "../pi-seat.js";
+import { BEADS_MUTATION_TOOLS, BEADS_READ_TOOLS, createIssueLocks } from "../beads/index.js";
+import {
+  TRACKER_READ_RETRY_CAP,
+  buildBeadsTools,
+  buildTrackerRefresh,
+  createTrackerState,
+  executeBeadMutation,
+  executeBeadRead,
+  parseBdIssues,
+  type BdRunner,
+} from "../pi-beads.js";
+import { STALENESS_MAX_AGE_MS } from "../tracker/index.js";
 import {
   ADVICE_BEGIN,
   ADVICE_END,
@@ -70,6 +82,27 @@ describe("seat detection", () => {
     const throwing = { sessionManager: { getSessionFile: () => { throw new Error("boom"); } } } as unknown as ExtensionContext;
     assert.equal(isPrimarySession(throwing), false);
   });
+
+  it("ephemeral spawn maps via DISPATCH_SEAT; primary ignores it", () => {
+    const saved = process.env["DISPATCH_SEAT"];
+    try {
+      process.env["DISPATCH_SEAT"] = "seeker";
+      assert.equal(readSpawnSeat(), "seeker");
+      assert.equal(seatForSession(fakeCtx(undefined)), "seeker");
+      assert.equal(seatForSession(fakeCtx("/home/u/.pi/agent/sessions/x.jsonl")), "dispatcher");
+      process.env["DISPATCH_SEAT"] = "expert";
+      assert.equal(seatForSession(fakeCtx(undefined)), "expert");
+      process.env["DISPATCH_SEAT"] = "dispatcher";
+      assert.equal(readSpawnSeat(), null, "dispatcher is never a spawn seat");
+      assert.equal(seatForSession(fakeCtx(undefined)), "writer");
+      process.env["DISPATCH_SEAT"] = "bogus";
+      assert.equal(readSpawnSeat(), null);
+      assert.equal(seatForSession(fakeCtx(undefined)), "writer");
+    } finally {
+      if (saved === undefined) delete process.env["DISPATCH_SEAT"];
+      else process.env["DISPATCH_SEAT"] = saved;
+    }
+  });
 });
 
 describe("bootstrap trigger gating", () => {
@@ -125,5 +158,157 @@ describe("block classification", () => {
   it("unparseable settings read as entry absent", () => {
     assert.equal(settingsEntryPresent("{not json", "pkg"), false);
     assert.equal(settingsEntryPresent(JSON.stringify({ packages: ["test-dispatch-pkg"] }), "test-dispatch-pkg"), true);
+  });
+});
+
+describe("F4 beads typed tools (tgo-88fa step 2)", () => {
+  const LIST_JSON = JSON.stringify([
+    { id: "a", title: "Alpha", status: "open", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
+    { id: "b", title: "Beta", status: "closed", priority: 2, created_at: "2026-09-29T20:00:00Z", dependencies: [{ depends_on_id: "a" }] },
+  ]);
+  const READY_JSON = JSON.stringify([
+    { id: "a", title: "Alpha", status: "open", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
+  ]);
+
+  function fakeBd(handler: (args: string[]) => { ok: boolean; out: string }): BdRunner {
+    return { run: (args) => handler(args) };
+  }
+
+  it("registers the 12 typed tools: 6 reads (read-only) + 6 Dispatcher-owned mutations", () => {
+    const tools = buildBeadsTools();
+    assert.equal(tools.length, 12);
+    const names = tools.map((t) => t.name).sort();
+    assert.deepEqual(names, [...BEADS_READ_TOOLS, ...BEADS_MUTATION_TOOLS].sort());
+    for (const t of tools) {
+      if ((BEADS_READ_TOOLS as readonly string[]).includes(t.name)) {
+        assert.equal(t.annotations?.readOnlyHint, true, `${t.name} must stay read-only`);
+      }
+    }
+  });
+
+  it("parses bd list shapes: numeric priority, created_at, depends_on edges; garbage reads empty", () => {
+    const issues = parseBdIssues(LIST_JSON);
+    assert.equal(issues.length, 2);
+    assert.equal(issues[0]?.priority, "1");
+    assert.ok((issues[0]?.createdAt ?? 0) > 0);
+    assert.deepEqual(issues[1]?.deps, ["a"]);
+    assert.deepEqual(parseBdIssues("not json"), []);
+    assert.deepEqual(parseBdIssues(JSON.stringify({ schema_version: 1 })), []);
+  });
+
+  it("writer reads allow; ungranted reads and writer mutations refuse with disclosure", () => {
+    const runner = fakeBd(() => ({ ok: true, out: READY_JSON }));
+    const ok = executeBeadRead(runner, { cwd: "/tmp", seat: "writer", tool: "beads_ready", bdArgs: ["ready", "--json"] });
+    assert.ok(ok.includes('"id":"a"') || ok.includes('"id": "a"'));
+    assert.match(executeBeadRead(runner, { cwd: "/tmp", seat: "expert", tool: "beads_search", bdArgs: ["search", "x", "--json"] }), /refused/);
+    assert.match(executeBeadRead(runner, { cwd: "/tmp", seat: "writer", tool: "beads_create", bdArgs: ["create", "x"] }), /refused/);
+  });
+
+  it("dispatcher claim verifies live then mutates; writer claim refuses", () => {
+    const runner = fakeBd((args) => {
+      if (args[0] === "show") return { ok: true, out: JSON.stringify([{ id: "a", title: "Alpha", status: "open", priority: 1, created_at: "2026-09-30T20:00:00Z" }]) };
+      return { ok: true, out: JSON.stringify({ claimed: "a" }) };
+    });
+    const locks = createIssueLocks();
+    const base = { cwd: "/tmp", kind: "claim" as const, issueId: "a", runId: "pi-session:test", bdArgs: ["update", "a", "--claim", "--json"] };
+    assert.match(executeBeadMutation(runner, locks, { ...base, seat: "writer", tool: "beads_claim" }), /refused/);
+    assert.match(executeBeadMutation(runner, locks, { ...base, seat: "dispatcher", tool: "beads_claim" }), /^ok: /);
+  });
+
+  it("verify-first refuses close on live-closed; reopen refuses without approval; held lock parks", () => {
+    const closed = fakeBd((args) => {
+      if (args[0] === "show") return { ok: true, out: JSON.stringify([{ id: "b", title: "Beta", status: "closed", created_at: "2026-09-29T20:00:00Z" }]) };
+      return { ok: true, out: "{}" };
+    });
+    assert.match(
+      executeBeadMutation(closed, createIssueLocks(), { cwd: "/tmp", seat: "dispatcher", tool: "beads_close", kind: "close", issueId: "b", runId: "r", bdArgs: ["close", "b", "--json"] }),
+      /refuse/,
+    );
+    // Live bd exposes no approval field (toLiveState approvalValid=false, disclosed):
+    // reopen refuses-with-reason on BOTH states, each with its own F4-BI-03
+    // reason — closed-only on open issues, approval on closed ones.
+    const open = fakeBd((args) => {
+      if (args[0] === "show") return { ok: true, out: JSON.stringify([{ id: "a", title: "Alpha", status: "open", created_at: "2026-09-30T20:00:00Z" }]) };
+      return { ok: true, out: "{}" };
+    });
+    assert.match(
+      executeBeadMutation(open, createIssueLocks(), { cwd: "/tmp", seat: "dispatcher", tool: "beads_reopen", kind: "reopen", issueId: "a", runId: "r", bdArgs: ["reopen", "a", "--json"] }),
+      /not closed/,
+    );
+    const liveClosed = fakeBd((args) => {
+      if (args[0] === "show") return { ok: true, out: JSON.stringify([{ id: "b", title: "Beta", status: "closed", created_at: "2026-09-29T20:00:00Z" }]) };
+      return { ok: true, out: "{}" };
+    });
+    assert.match(
+      executeBeadMutation(liveClosed, createIssueLocks(), { cwd: "/tmp", seat: "dispatcher", tool: "beads_reopen", kind: "reopen", issueId: "b", runId: "r", bdArgs: ["reopen", "b", "--json"] }),
+      /approval/,
+    );
+    const locks = createIssueLocks();
+    assert.equal(locks.tryAcquire("a", 1, 30_000), true);
+    assert.match(
+      executeBeadMutation(open, locks, { cwd: "/tmp", seat: "dispatcher", tool: "beads_claim", kind: "claim", issueId: "a", runId: "r", bdArgs: ["update", "a", "--claim", "--json"] }, 2),
+      /park/,
+    );
+    locks.release("a");
+  });
+
+  it("unreachable tracker refuses mutations (outage path, never unknown-authorizes)", () => {
+    const down = fakeBd(() => ({ ok: false, out: "connection refused" }));
+    assert.match(
+      executeBeadMutation(down, createIssueLocks(), { cwd: "/tmp", seat: "dispatcher", tool: "beads_claim", kind: "claim", issueId: "a", runId: "r", bdArgs: ["update", "a", "--claim", "--json"] }),
+      /refuse: tracker unreachable/,
+    );
+  });
+});
+
+describe("F18 tracker statusline (tgo-88fa step 3)", () => {
+  const LIST_TWO = JSON.stringify([
+    { id: "a", title: "Alpha", status: "open", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
+    { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
+  ]);
+  const READY_C = JSON.stringify([
+    { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
+  ]);
+
+  function okRunner(list: string, ready: string): BdRunner {
+    return { run: (args) => ({ ok: true, out: args[0] === "ready" ? ready : list }) };
+  }
+
+  it("renders open count + bd-ready-order next + last-refreshed indicator", () => {
+    const state = createTrackerState();
+    const r = buildTrackerRefresh("/repo", okRunner(LIST_TWO, READY_C), false, 1_000_000, state);
+    assert.equal(r.error, null);
+    assert.ok(r.snapshot !== null);
+    assert.match(r.text, /2 open/);
+    assert.match(r.text, /next c/);
+    assert.match(r.text, /updated just now/);
+  });
+
+  it("empty store renders no issues; stale snapshot discloses the 120s max-age", () => {
+    const state = createTrackerState();
+    const empty = buildTrackerRefresh("/repo", okRunner("[]", "[]"), false, 1_000_000, state);
+    assert.match(empty.text, /no issues/);
+    const failing: BdRunner = { run: () => ({ ok: false, out: "gone" }) };
+    const stale = buildTrackerRefresh("/repo", failing, false, 1_000_000 + STALENESS_MAX_AGE_MS + 1000, state);
+    assert.match(stale.text, /no issues/);
+    assert.match(stale.text, /stale.*120s/);
+  });
+
+  it("error rows never blank and manual refresh bypasses the exhausted cap", () => {
+    const state = createTrackerState();
+    let calls = 0;
+    const failing: BdRunner = { run: () => { calls += 1; return { ok: false, out: "" }; } };
+    let r = buildTrackerRefresh("/repo", failing, false, 1_000_000, state);
+    assert.match(r.text, /tracker error/);
+    assert.match(r.text, /retries left/);
+    for (let i = 0; i < TRACKER_READ_RETRY_CAP + 1; i++) {
+      r = buildTrackerRefresh("/repo", failing, false, 1_000_000 + i, state);
+    }
+    const afterExhaust = calls;
+    buildTrackerRefresh("/repo", failing, false, 2_000_000, state);
+    assert.equal(calls, afterExhaust, "exhausted non-manual refresh attempts no new read");
+    buildTrackerRefresh("/repo", failing, true, 2_000_001, state);
+    assert.ok(calls > afterExhaust, "manual refresh always re-reads independent of the cap");
+    assert.match(r.text, /tracker error/);
   });
 });

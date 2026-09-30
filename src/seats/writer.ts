@@ -41,6 +41,11 @@ const rawTools: ToolRef[] = [
   { name: "read", kind: "read" },
   { name: "dispatch_status", kind: "read" },
   { name: "beads_show", kind: "beads-read" },
+  { name: "beads_list", kind: "beads-read" },
+  { name: "beads_search", kind: "beads-read" },
+  { name: "beads_ready", kind: "beads-read" },
+  { name: "beads_blocked", kind: "beads-read" },
+  { name: "beads_memories", kind: "beads-read" },
 ];
 
 export const tools: ToolRef[] = orderTools(rawTools);

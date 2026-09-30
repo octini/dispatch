@@ -254,6 +254,7 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   shell_git_show: "shell-bounded",
   shell_rg: "shell-bounded",
   dispatch: "dispatch",
+  dispatch_task: "dispatch",
   dispatch_status: "read",
   config_update: "config",
 };

@@ -163,10 +163,23 @@ export function verifyMutation(store: LiveStore, req: MutationRequest): VerifyVe
       }
       return { decision: "proceed", reason: "close recorded; close declares no verified completion (F4-BI-08)" };
     case "reopen":
+      // F4-BI-03 closed-only + verify-first: reopen applies to closed issues
+      // only. Reopening neither grants new permission nor invalidates an
+      // existing approval — the approval gate below is unchanged by the
+      // reopen itself. Each refusal carries its own reason (never blanket).
+      if (live.status !== "closed") {
+        return {
+          decision: "refuse",
+          reason: `reopen refused: ${req.issueId} is ${live.status}, not closed — reopen applies to closed issues only (F4-BI-03 closed-only)`,
+        };
+      }
       // Missing or revoked approval blocks; valid covering approval may resume
       // after the required live ownership and evidence checks (F4-BI-03).
       if (!live.approvalValid) {
-        return { decision: "refuse", reason: "missing or revoked approval blocks reopen resume (F4-BI-03)" };
+        return {
+          decision: "refuse",
+          reason: "missing or revoked approval blocks reopen resume (F4-BI-03); reopening neither grants new permission nor revives revoked approval",
+        };
       }
       if (req.ownershipClear === true && req.evidenceChecked === true) {
         return { decision: "proceed", reason: "resume under valid covering approval recorded and disclosed (F4-BI-03)" };

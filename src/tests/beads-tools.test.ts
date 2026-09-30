@@ -113,13 +113,23 @@ describe("verify-first lifecycle (F4-BI-09)", () => {
     assert.match(v.reason, /F4-BI-05/);
   });
 
-  it("reopen without valid approval blocks; with approval plus checks it resumes recorded", () => {
-    const s = store({ "bd-5": NOAPPROVAL, "bd-1": OPEN });
-    assert.equal(verifyMutation(s, { kind: "reopen", issueId: "bd-5", runId: "run-mine" }).decision, "refuse");
-    const parked = verifyMutation(s, { kind: "reopen", issueId: "bd-1", runId: "run-mine" });
+  it("reopen is closed-only with distinct reasons; approval gates the resume (F4-BI-03)", () => {
+    const closedNoApproval: LiveIssueState = { id: "bd-6", status: "closed", assignee: null, runOwner: null, approvalValid: false };
+    const s = store({ "bd-5": NOAPPROVAL, "bd-1": OPEN, "bd-4": CLOSED, "bd-6": closedNoApproval });
+    // Open issues refuse closed-only (reopening neither grants nor revives anything).
+    const openRefuse = verifyMutation(s, { kind: "reopen", issueId: "bd-1", runId: "run-mine" });
+    assert.equal(openRefuse.decision, "refuse");
+    assert.match(openRefuse.reason, /not closed/);
+    // Closed without a covering approval refuses on approval (distinct reason, never blanket).
+    const approvalRefuse = verifyMutation(s, { kind: "reopen", issueId: "bd-6", runId: "run-mine" });
+    assert.equal(approvalRefuse.decision, "refuse");
+    assert.match(approvalRefuse.reason, /approval/);
+    assert.notEqual(approvalRefuse.reason, openRefuse.reason);
+    // Closed with approval plus checks resumes recorded and disclosed.
+    const parked = verifyMutation(s, { kind: "reopen", issueId: "bd-4", runId: "run-mine" });
     assert.equal(parked.decision, "park");
     const resumed = verifyMutation(s, {
-      kind: "reopen", issueId: "bd-1", runId: "run-mine", ownershipClear: true, evidenceChecked: true,
+      kind: "reopen", issueId: "bd-4", runId: "run-mine", ownershipClear: true, evidenceChecked: true,
     });
     assert.equal(resumed.decision, "proceed");
   });
