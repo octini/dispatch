@@ -39,6 +39,7 @@ const rawTools: ToolRef[] = [
   { name: "edit", kind: "edit" },
   { name: "write", kind: "edit" },
   { name: "read", kind: "read" },
+  { name: "dispatch_status", kind: "read" },
   { name: "beads_show", kind: "beads-read" },
 ];
 
