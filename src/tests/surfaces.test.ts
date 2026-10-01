@@ -27,9 +27,11 @@ import {
 } from "../memory/recall.js";
 import { buildMemoryTools } from "../memory/tools.js";
 import {
+  ARCHIVE_TASK_BINDING_GAP,
   PATH_A_DISCLOSURE,
   appendArchive,
   buildArchiveTools,
+  checkArchiveTaskBinding,
   createArchiveStore,
   listArchives,
   purgeTaskArchive,
@@ -38,10 +40,13 @@ import {
 } from "../context/store.js";
 import { taskArchive } from "../context/working.js";
 import {
+  WRITER_APPROVAL_GAP,
   buildRetrievalTools,
   checkRetrievalTarget,
   retrievalOperationFor,
 } from "../retrieval/tools.js";
+import { readSpawnTaskId } from "../pi-seat.js";
+import { createDelegateLedger, runDelegate } from "../pi-delegate.js";
 import { routeTierReview } from "../workflow/routing.js";
 import { buildCouncilSink } from "../council/sink.js";
 import { runReviewGate } from "../claims/review-gate.js";
@@ -287,5 +292,164 @@ describe("F15/F16 live review routing (tgo-dakp)", () => {
     const routine = routeTierReview("standard", { output: "I will check the file next.", caseId: "r", promotion: "proposed", kind: "routine" });
     assert.equal(routine.verification, "review-gate");
     assert.throws(() => runReviewGate({ kind: "designated", output: "x", caseId: "d", promotion: "proposed" }), /council sink/);
+  });
+});
+
+describe("Horowitz review fixes (tgo-dakp)", () => {
+  function ephemeralCtx(cwd: string): unknown {
+    return { cwd, sessionManager: { getSessionFile: () => undefined } };
+  }
+
+  function primaryCtx(cwd: string, extra: Record<string, unknown> = {}): unknown {
+    return { cwd, sessionManager: { getSessionFile: () => "/home/u/.pi/agent/sessions/x.jsonl" }, ...extra };
+  }
+
+  async function execTool(tool: { execute: unknown }, params: unknown, ctx: unknown): Promise<string> {
+    const exec = tool.execute as (...a: unknown[]) => Promise<{ content: Array<{ text: string }> }>;
+    const res = await exec("c1", params, undefined, undefined, ctx);
+    return res.content[0]?.text ?? "";
+  }
+
+  function saveEnv(): Record<string, string | undefined> {
+    return { DISPATCH_SEAT: process.env["DISPATCH_SEAT"], DISPATCH_TASK: process.env["DISPATCH_TASK"] };
+  }
+
+  function restoreEnv(saved: Record<string, string | undefined>): void {
+    for (const k of ["DISPATCH_SEAT", "DISPATCH_TASK"]) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k] as string;
+    }
+  }
+
+  it("FINDING 1: ctx_archive_read resolves the seat from the session — Seeker full, Writer task-scoped, Dispatcher list-only", async () => {
+    const saved = saveEnv();
+    try {
+      delete process.env["DISPATCH_SEAT"];
+      delete process.env["DISPATCH_TASK"];
+      const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-seat-"));
+      const store = createArchiveStore(dir);
+      appendArchive(store, "t-seat", { title: "long", body: "y".repeat(600), sources: [] }, () => "2026-09-30T00:00:00.000Z", { seat: "seeker" });
+      const [read] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => null });
+      process.env["DISPATCH_SEAT"] = "seeker";
+      const seekerOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, ephemeralCtx(dir));
+      assert.match(seekerOut, /\(seeker-full\)/);
+      assert.doesNotMatch(seekerOut, /projected/);
+      process.env["DISPATCH_SEAT"] = "writer";
+      const writerOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, ephemeralCtx(dir));
+      assert.match(writerOut, /\(writer-task-scoped\)/);
+      assert.doesNotMatch(writerOut, /projected/);
+      assert.match(writerOut, /binding unverified/);
+      delete process.env["DISPATCH_SEAT"];
+      const dispatcherOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, primaryCtx(dir));
+      assert.match(dispatcherOut, /\(list-only, projected\)/);
+      assert.match(dispatcherOut, /280/);
+      // The old cast read a caller-supplied ctx.seat: a forged seat field no
+      // longer re-seats the session — primary stays list-only regardless.
+      const forgedOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, primaryCtx(dir, { seat: "seeker" }));
+      assert.match(forgedOut, /\(list-only, projected\)/);
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it("FINDING 1+3: writer tool read binds own-task — match serves full, mismatch denies, absent discloses", async () => {
+    const saved = saveEnv();
+    try {
+      delete process.env["DISPATCH_SEAT"];
+      delete process.env["DISPATCH_TASK"];
+      const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-bind-"));
+      const store = createArchiveStore(dir);
+      appendArchive(store, "t-own", { title: "n", body: "own-task evidence", sources: [] }, () => "2026-09-30T00:00:00.000Z", { seat: "seeker" });
+      process.env["DISPATCH_SEAT"] = "writer";
+      const [bound] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => "t-own" });
+      const match = await execTool(bound as object as { execute: unknown }, { taskId: "t-own" }, ephemeralCtx(dir));
+      assert.match(match, /own-task evidence/);
+      assert.doesNotMatch(match, /binding unverified/);
+      const mismatch = await execTool(bound as object as { execute: unknown }, { taskId: "t-foreign" }, ephemeralCtx(dir));
+      assert.match(mismatch, /refused \(fail-closed\)/);
+      assert.match(mismatch, /foreign-task access denied/);
+      const [unbound] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => null });
+      const disclosed = await execTool(unbound as object as { execute: unknown }, { taskId: "t-own" }, ephemeralCtx(dir));
+      assert.match(disclosed, /own-task evidence/);
+      assert.match(disclosed, /binding unverified/);
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it("FINDING 3: store-level binding — non-writer seats pass; writer mismatch throws; absent discloses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-unit-"));
+    const store = createArchiveStore(dir);
+    assert.deepEqual(checkArchiveTaskBinding("seeker", "any", {}), { bound: true });
+    assert.deepEqual(checkArchiveTaskBinding("dispatcher", "any", {}), { bound: true });
+    assert.deepEqual(checkArchiveTaskBinding("expert", "any", { sessionTaskId: "x" }), { bound: true });
+    assert.deepEqual(checkArchiveTaskBinding("writer", "t", {}), { bound: false, disclosure: ARCHIVE_TASK_BINDING_GAP });
+    assert.deepEqual(checkArchiveTaskBinding("writer", "t", { sessionTaskId: "t" }), { bound: true });
+    assert.throws(() => checkArchiveTaskBinding("writer", "foreign", { sessionTaskId: "t" }), /foreign-task access denied/);
+    appendArchive(store, "t", { title: "n", body: "b", sources: [] }, () => "now", { seat: "writer", sessionTaskId: "t" });
+    assert.throws(
+      () => appendArchive(store, "foreign", { title: "n", body: "b", sources: [] }, () => "now", { seat: "writer", sessionTaskId: "t" }),
+      /foreign-task access denied/,
+    );
+    const disclosed = readArchive(store, "t", "writer", { sessionTaskId: null });
+    assert.match(disclosed.disclosure, /binding unverified/);
+    const boundRead = readArchive(store, "t", "writer", { sessionTaskId: "t" });
+    assert.doesNotMatch(boundRead.disclosure, /binding unverified/);
+  });
+
+  it("FINDING 2: writer retrieval refusal renders the approval-plumbing disclosure", async () => {
+    const saved = saveEnv();
+    try {
+      delete process.env["DISPATCH_SEAT"];
+      delete process.env["DISPATCH_TASK"];
+      const tools = buildRetrievalTools(() => gate());
+      const search = tools.find((t) => t.name === "web_search");
+      const out = await execTool(search as object as { execute: unknown }, { query: "pi seats" }, ephemeralCtx("/tmp"));
+      assert.match(out, /refused: writer lookup refused/);
+      assert.match(out, /tool context does not carry/);
+      assert.ok(out.includes(WRITER_APPROVAL_GAP), "WHY renders, not just the adapter reason");
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it("FINDING 3 plumbing: readSpawnTaskId reads DISPATCH_TASK; the spawn carries the envelope task", async () => {
+    assert.equal(readSpawnTaskId({}), null);
+    assert.equal(readSpawnTaskId({ DISPATCH_TASK: "" }), null);
+    assert.equal(readSpawnTaskId({ DISPATCH_TASK: "t-9" }), "t-9");
+    const seen: Array<Record<string, string | undefined>> = [];
+    const runner = {
+      start(cmd: string, args: string[], opts: { cwd: string; env: Record<string, string | undefined> }) {
+        seen.push(opts.env);
+        void cmd;
+        void args;
+        return {
+          pid: 1,
+          killed: false,
+          wait: () => Promise.resolve({ code: 0, out: "STATUS: d\nCHANGES: n\nVERIFIED: v\nGAPS: g", err: "" }),
+          kill: () => undefined,
+        };
+      },
+    };
+    const text = await runDelegate(runner as never, createDelegateLedger(), new Map(), {
+      envelope: {
+        taskId: "t-task", seat: "writer", objective: "read the named file and report", touchSet: "named.txt", requirements: "r",
+        evidence: "e", omissions: "o", constraints: "c", returnContract: "", repairCycle: 0, specRevision: "dispatch-spec rev pending",
+      },
+      cwd: "/repo",
+      workflow: {
+        tier: "tiny", approval: null,
+        compact: {
+          revision: "dispatch-spec rev pending", intent: "read the named file and report", boundaries: "touches named.txt only",
+          acceptance: "report carries STATUS/CHANGES/VERIFIED/GAPS",
+          tinyJustification: "bounded-touch-set named file; explicit-transformation read; reversibility revert-clean; deterministic-verification report sections",
+          beadsLink: "bd-1", tasksMdEntry: false,
+        },
+        impact: null, waiverKinds: [],
+      },
+    });
+    assert.match(text, /^ok: dispatch_task t-task/);
+    assert.equal(seen[0]?.["DISPATCH_TASK"], "t-task");
+    assert.equal(seen[0]?.["DISPATCH_SEAT"], "writer");
   });
 });

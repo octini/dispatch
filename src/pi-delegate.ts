@@ -11,7 +11,9 @@
 // the F5-DS-03 reuse bar).
 //
 // Seat identity reaches the spawned process via DISPATCH_SEAT (read by
-// pi-seat.ts at session_start), so the gate applies that seat's policy:
+// pi-seat.ts at session_start), so the gate applies that seat's policy;
+// the envelope task id rides DISPATCH_TASK alongside (the F12-WC-05
+// own-task binding source for archive tools):
 // Writer = edit/write/read/beads-read; Seeker = read-only + bounded shell;
 // Expert = read + review. SECURITY: spawn env passes through untouched and
 // is never logged — credential values never print.
@@ -406,7 +408,7 @@ export async function runDelegate(
   recordSpawn(ledger, env.seat, env.taskId, env.repairCycle);
   const handle = runner.start("pi", ["-p", "--no-session", "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
     cwd: req.cwd,
-    env: { ...process.env, DISPATCH_SEAT: env.seat },
+    env: { ...process.env, DISPATCH_SEAT: env.seat, DISPATCH_TASK: env.taskId },
   });
   handles.set(env.taskId, handle);
   try {

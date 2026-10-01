@@ -30,6 +30,16 @@ export function readSpawnSeat(env: Record<string, string | undefined> = process.
   return (SPAWN_SEATS as readonly string[]).includes(v) ? (v as SpawnSeat) : null;
 }
 
+/** Spawned-session task identity (F12-WC-05 own-task binding): the dispatch
+envelope task reaches the spawned process via DISPATCH_TASK, mirroring
+DISPATCH_SEAT (set by pi-delegate at spawn from the envelope task id —
+host-side, never caller-supplied). Null when absent: primary sessions hold
+no single task. Compared only, never used as a path. */
+export function readSpawnTaskId(env: Record<string, string | undefined> = process.env): string | null {
+  const v = (env["DISPATCH_TASK"] ?? "").trim();
+  return v === "" ? null : v;
+}
+
 /** Non-subagent user session = the Dispatcher seat. */
 export function isPrimarySession(ctx: ExtensionContext | undefined): boolean {
   try {

@@ -33,10 +33,11 @@
 // task ids refuse; reads/writes never escape the root).
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { DEFAULT_SNIPPET_BOUND } from "../adapter/donsetch-adapter.js";
-import { archiveScope, gateArchivePromotion, purgeArchives, taskArchive } from "./working.js";
+import { readSpawnTaskId, seatForSession } from "../pi-seat.js";
+import { archiveScope, purgeArchives, taskArchive } from "./working.js";
 
 export function isArchiveTool(tool: string): boolean {
   return tool === "ctx_archive_read" || tool === "ctx_archive_write";
@@ -105,6 +106,48 @@ function loadEntries(file: string): ArchiveEntry[] {
   }
 }
 
+/** Writer own-task binding gap (F12-WC-05, same class as F10-Q7): the tool
+ * context carries no task record, so a Writer session whose bridge supplies
+ * no own-task id reads/writes under the seat projection with this binding
+ * UNVERIFIED and disclosed — never silently treated as own-task. CANDIDATE
+ * disclosure (F13-VH-11). */
+export const ARCHIVE_TASK_BINDING_GAP =
+  "archive task-ownership binding unverified: the tool context carries no task record, so own-task scope could not be checked — served under the seat projection only (F12-WC-05); foreign-task scope not proven" as const;
+
+/** Own-task binding options: the session's own task id from the bridge
+ * context (DISPATCH_TASK via readSpawnTaskId — host-side, never
+ * caller-supplied; null/absent in primary sessions, which hold no single
+ * task). Seeker-full needs no binding; Dispatcher/Expert list-only holds
+ * structurally through the projection; only the Writer's task-scoped
+ * surface binds (F12-WC-05, same class as F10-Q7's own-task binding). */
+export interface ArchiveTaskBinding {
+  /** Calling seat for the binding check; defaults to the constrained seat
+   * (writer — fail-closed: an unknown caller is never assumed unscoped). */
+  seat?: "seeker" | "writer" | "dispatcher" | "expert" | undefined;
+  sessionTaskId?: string | null | undefined;
+}
+
+/** Enforce the Writer own-task binding: a supplied own-task id that
+ * mismatches the requested archive denies fail-closed (foreign-task
+ * write/read refused, F12-WC-05). No supplied id discloses the gap and
+ * proceeds under the seat projection (the bridge carries no task record).
+ * Non-writer seats always pass (their WC-05 surfaces need no binding). */
+export function checkArchiveTaskBinding(
+  seat: "seeker" | "writer" | "dispatcher" | "expert",
+  requestedTaskId: string,
+  binding?: ArchiveTaskBinding,
+): { bound: boolean; disclosure?: string } {
+  if (seat !== "writer") return { bound: true };
+  const own = binding?.sessionTaskId ?? null;
+  if (own === null) return { bound: false, disclosure: ARCHIVE_TASK_BINDING_GAP };
+  if (requestedTaskId !== own) {
+    throw new Error(
+      `archive refused: foreign-task access denied — the Writer serves only its own task archive (requested ${requestedTaskId}, session task ${own}; F12-WC-05)`,
+    );
+  }
+  return { bound: true };
+}
+
 /** Append one entry to a task's archive (atomic pass: bound breach discards
  * cleanly — oversize bodies refuse, nothing partial persists; F12-WC-02). */
 export function appendArchive(
@@ -112,8 +155,10 @@ export function appendArchive(
   taskId: string,
   entry: { title: string; body: string; sources: string[] },
   now: () => string,
-): { appended: boolean; key: string } {
+  binding?: ArchiveTaskBinding,
+): { appended: boolean; key: string; disclosure?: string } {
   const key = taskArchive(taskId).key;
+  const check = checkArchiveTaskBinding(binding?.seat ?? "writer", taskId, binding);
   if (entry.title.trim().length === 0 || entry.title.length > 256) {
     throw new Error("archive refused: title must be non-empty up to 256 chars (atomic pass — nothing partial persists)");
   }
@@ -125,22 +170,25 @@ export function appendArchive(
   const entries = loadEntries(file);
   entries.push({ title: entry.title, timestamp: now(), body: entry.body, sources: [...entry.sources] });
   writeFileSync(file, JSON.stringify(entries, null, 2), "utf8");
-  return { appended: true, key };
+  return check.disclosure !== undefined ? { appended: true, key, disclosure: check.disclosure } : { appended: true, key };
 }
 
 /** Read a task's archive through a seat surface (F12-WC-05): seeker-full,
-// writer-task-scoped, dispatcher/expert list-only (titles + timestamps +
-// bounded snippets). Recall-only: promotion rides F11 admission or the user
-// (gateArchivePromotion never "automatic"). */
+// writer-task-scoped (own-task bound — foreign-task reads deny fail-closed;
+// unverified binding discloses), dispatcher/expert list-only (titles +
+// timestamps + bounded snippets). Recall-only: promotion rides F11 admission
+// or the user (reads are not promotions — no admission gate here). */
 export function readArchive(
   store: ArchiveStore,
   taskId: string,
   seat: "seeker" | "writer" | "dispatcher" | "expert",
+  binding?: ArchiveTaskBinding,
 ): { scope: string; entries: ArchiveEntry[]; projected: boolean; disclosure: string } {
+  const check = checkArchiveTaskBinding(seat, taskId, binding);
   const scope = archiveScope(seat);
   const key = taskArchive(taskId).key;
   const entries = loadEntries(fileFor(store.root, taskId));
-  gateArchivePromotion("user-direct");
+  const gapSuffix = check.disclosure !== undefined ? `; ${check.disclosure}` : "";
   if (scope === "list-only") {
     const projected = entries.map((e) => ({
       title: e.title,
@@ -152,14 +200,14 @@ export function readArchive(
       scope,
       entries: projected,
       projected: true,
-      disclosure: `list-only surface with disclosed snippet bound ${DEFAULT_SNIPPET_BOUND} (F10-Q10); recall-only sources, never promoted (F12-WC-04); key=${key}`,
+      disclosure: `list-only surface with disclosed snippet bound ${DEFAULT_SNIPPET_BOUND} (F10-Q10); recall-only sources, never promoted (F12-WC-04); key=${key}${gapSuffix}`,
     };
   }
   return {
     scope,
     entries: entries.map((e) => ({ ...e, sources: [...e.sources] })),
     projected: false,
-    disclosure: `recall-only sources, never promoted without F11 admission or a user direct write (F12-WC-04); key=${key}`,
+    disclosure: `recall-only sources, never promoted without F11 admission or a user direct write (F12-WC-04); key=${key}${gapSuffix}`,
   };
 }
 
@@ -205,13 +253,23 @@ export type HeadlessProbe = () => boolean;
 
 const defaultHeadlessProbe: HeadlessProbe = () => process.env["DISPATCH_HEADLESS"] === "1";
 
-/** Build the two archive tools over a cwd-scoped store provider. */
+/** Own-task source: the bridge's host-side task id (DISPATCH_TASK via
+ * readSpawnTaskId); tests inject. Mirrors the headless probe pattern. */
+export type OwnTaskProbe = () => string | null;
+
+const defaultOwnTaskProbe: OwnTaskProbe = () => readSpawnTaskId();
+
+/** Build the two archive tools over a cwd-scoped store provider. The seat
+ * resolves via seatForSession (the SAME mechanism retrieval/tools.ts uses —
+ * Pi's ExtensionContext carries no seat field); the Writer's own-task
+ * binding reads the bridge task id (F12-WC-05). */
 export function buildArchiveTools(
   provide: (cwd: string) => ArchiveStore,
-  deps?: { now?: () => string; headless?: HeadlessProbe },
+  deps?: { now?: () => string; headless?: HeadlessProbe; ownTask?: OwnTaskProbe },
 ): ToolDefinition[] {
   const now = deps?.now ?? (() => new Date().toISOString());
   const headless = deps?.headless ?? defaultHeadlessProbe;
+  const ownTask = deps?.ownTask ?? defaultOwnTaskProbe;
   return [
     {
       name: "ctx_archive_read",
@@ -229,11 +287,11 @@ export function buildArchiveTools(
         } catch (err) {
           return Promise.resolve(textResult(`refused: ${err instanceof Error ? err.message : "invalid taskId"}`));
         }
-        const c = ctx as { cwd: string; seat?: string };
-        const seat = (typeof c.seat === "string" ? c.seat : "dispatcher") as "seeker" | "writer" | "dispatcher" | "expert";
+        const c = ctx as { cwd: string };
+        const seat = seatForSession(ctx as unknown as ExtensionContext | undefined);
         let out: ReturnType<typeof readArchive>;
         try {
-          out = readArchive(provide(c.cwd), taskId, seat);
+          out = readArchive(provide(c.cwd), taskId, seat, { seat, sessionTaskId: ownTask() });
         } catch (err) {
           return Promise.resolve(textResult(`refused (fail-closed): ${err instanceof Error ? err.message : "archive read failed"}`));
         }
@@ -261,12 +319,14 @@ export function buildArchiveTools(
         const p = ((params ?? {}) as Record<string, unknown>);
         const sources = Array.isArray(p["sources"]) && p["sources"].every((s) => typeof s === "string") ? (p["sources"] as string[]) : [];
         const c = ctx as { cwd: string };
+        const seat = seatForSession(ctx as unknown as ExtensionContext | undefined);
         try {
           const store = provide(c.cwd);
           const title = typeof p["title"] === "string" ? p["title"] : "";
           const body = typeof p["body"] === "string" ? p["body"] : "";
-          const { key } = appendArchive(store, checkTaskId(p["taskId"]), { title, body, sources }, now);
-          return Promise.resolve(textResult(`archive: appended under ${key} (${store.disclosure})`));
+          const { key, disclosure } = appendArchive(store, checkTaskId(p["taskId"]), { title, body, sources }, now, { seat, sessionTaskId: ownTask() });
+          const gap = disclosure !== undefined ? `\ndisclosure: ${disclosure}` : "";
+          return Promise.resolve(textResult(`archive: appended under ${key} (${store.disclosure})${gap}`));
         } catch (err) {
           return Promise.resolve(textResult(`refused: ${err instanceof Error ? err.message : "archive write failed"}`));
         }

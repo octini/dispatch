@@ -189,6 +189,13 @@ export function buildRetrievalTools(getGate: () => PermissionGate): ToolDefiniti
         },
         { gate },
       );
+      // Writer approval-plumbing disclosure (F10-WR-03/F10-Q7): the adapter's
+      // generic refusal names the rule; the tool surface renders the WHY —
+      // approvals ride the task record, which the tool context does not
+      // carry, so non-Context7 Writer lookups refuse fail-closed here.
+      if (result.outcome === "refused" && seat === "writer" && result.reason.includes("approval-live lookup")) {
+        return Promise.resolve(textResult(`${renderOutcome(tool, result)}\ndisclosure: ${WRITER_APPROVAL_GAP}`));
+      }
       return Promise.resolve(textResult(renderOutcome(tool, result)));
     };
   };
