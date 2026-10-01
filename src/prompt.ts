@@ -174,6 +174,10 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
   const requiredParts = [
     `Style core (top): ${STYLE_CORE}`,
     `Seat ${seat.id}: ${seat.instructions}`,
+    // F3-SD-05: the Dispatcher's session carries the FULL classification
+    // guide (seats/dispatcher.ts), not the one-line mention alone — the
+    // Dispatcher classifies every task before dispatching.
+    ...(input.seat === "dispatcher" ? [`Classification guide: ${dispatcher.classificationGuide}`] : []),
     `Seat style: ${seat.styleOverlay}`,
     ...buildReinjectionSet(input.seat, input.livingSpecPointer).map((item) => `Re-inject: ${item}`),
     `Claim rule: ${CLAIM_RULE}`,

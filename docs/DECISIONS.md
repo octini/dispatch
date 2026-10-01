@@ -1589,3 +1589,7 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 
 - 2026-09-28 — Seeker bounded-read-only-shell matrix: SIGNED OFF at the Slice 1 approval. The approved matrix (F2-PR-04): git log/show/rev-parse/ls-files/grep; ls/cat/head/tail/rg/wc; typed bd show/list/ready/search (typed tools, not shell). Hard rules stand (compound commands denied unless every segment is allowlisted; PAGER/EDITOR/GIT_* env overrides denied; pinned cwd; ID/ref validation).
 - 2026-09-28 — Exposure budget default bound: signed off as-is — the default pins at build (PS-GATE-08/section 7); the enforcement (the trim/park on breach) is live in the code now.
+
+## F3 live-path enforcement — designated composition (2026-10-01)
+
+- F16 designated-class expansion approved by user directive 2026-09-30 ("large projects should be subjected to all of that and maybe even more" — the user message): heavy-tier task reviews are designated-class; standard/tiny reviews keep their existing classes. The council convenes for heavy reviews per F16-RC-04; standard keeps the review gate without the council; tiny keeps the Dispatcher's own verification. Recorded composition only — no invented rules beyond it (issue tgo-zquf).

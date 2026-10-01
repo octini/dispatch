@@ -40,25 +40,29 @@ export interface Classification {
   signals: string[];
 }
 
-/** Classify one task. Pure: the Dispatcher records the returned justification. */
+/** Classify one task. Pure: the Dispatcher records the returned justification.
+ * Precedence (F3-SD-05): blast radius is weighed FIRST — ambiguity escalates,
+ * never downgrades. Ambiguous plus a blast-radius signal is heavy; ambiguous
+ * alone is at least standard, never tiny. */
 export function classifyWork(evidence: ClassificationEvidence): Classification {
+  const signals: string[] = [];
+  if (evidence.touchesProtectedPaths) signals.push("blast-radius:protected-paths");
+  if (evidence.externalServices) signals.push("blast-radius:external-services");
+  if (evidence.irreversibleEffects) signals.push("blast-radius:irreversible-effects");
+  if (signals.length > 0) {
+    if (evidence.ambiguous) signals.push("ambiguity-escalates");
+    return {
+      tier: "heavy",
+      justification: `heavy: ${signals.join(", ")} — blast radius beyond a reversible change (F3-SD-05)${evidence.ambiguous ? "; ambiguous, so the ambiguity escalates, never downgrades" : ""}`,
+      signals,
+    };
+  }
   if (evidence.ambiguous) {
     return {
       tier: "standard",
       justification:
         "standard: ambiguous task admits multiple interpretations, never tiny (F3-SD-05); scoped review before continuing",
       signals: ["ambiguity"],
-    };
-  }
-  const signals: string[] = [];
-  if (evidence.touchesProtectedPaths) signals.push("blast-radius:protected-paths");
-  if (evidence.externalServices) signals.push("blast-radius:external-services");
-  if (evidence.irreversibleEffects) signals.push("blast-radius:irreversible-effects");
-  if (signals.length > 0) {
-    return {
-      tier: "heavy",
-      justification: `heavy: ${signals.join(", ")} — blast radius beyond a reversible change (F3-SD-05)`,
-      signals,
     };
   }
   const tinyEligible =

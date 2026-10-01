@@ -130,6 +130,67 @@ export function handleDeviation(input: {
   };
 }
 
+// --- Conflicting sources (F3-SD-06) -------------------------------------------
+
+/** F3-SD-06 one conflicting source: the exact excerpt stays with where it
+ * came from and which revision it belongs to. */
+export interface ConflictSource {
+  excerpt: string;
+  provenance: string;
+  revision: string;
+}
+
+/** F3-SD-06 explicit supersession: a named override stating what wins, over
+ * what range, from when. */
+export interface Supersession {
+  winner: string;
+  range: string;
+  since: string;
+}
+
+export type ConflictOutcome =
+  | { superseded: true; winner: string; range: string; since: string }
+  | { parked: true; askHuman: true; waits: string; moves: string; park: "F3-SD-04a" };
+
+/** F3-SD-06: conflicting sources are preserved as originals — both texts stay,
+ * each with its provenance and revision. Explicit supersession governs: the
+ * named override states what wins, over what range, from when. Otherwise the
+ * human is asked for the winner — no timestamp, detail-level, or summary
+ * precedence decides silently. Unaffected requirements proceed while the
+ * conflict parks, with the park record naming what waits and what moves. */
+export function resolveConflict(input: {
+  sources: ConflictSource[];
+  supersession?: Supersession | null;
+  claimedSilentPrecedence?: "timestamp" | "detail" | "summary" | null;
+  waits: string;
+  moves: string;
+}): ConflictOutcome {
+  if (input.sources.length < 2) {
+    throw new Error("conflict refused: at least two preserved originals are required (F3-SD-06)");
+  }
+  const missing: string[] = [];
+  input.sources.forEach((s, i) => {
+    if (s.excerpt === "") missing.push(`source-${i}-excerpt`);
+    if (s.provenance === "") missing.push(`source-${i}-provenance`);
+    if (s.revision === "") missing.push(`source-${i}-revision`);
+  });
+  if (missing.length > 0) throw new Error(`conflict refused: missing ${missing.join(", ")} (F3-SD-06)`);
+  if (input.claimedSilentPrecedence !== undefined && input.claimedSilentPrecedence !== null) {
+    throw new Error(`conflict refused: no ${input.claimedSilentPrecedence} precedence decides silently — explicit supersession or the human decides (F3-SD-06)`);
+  }
+  const sup = input.supersession ?? null;
+  if (sup !== null) {
+    if (sup.winner === "" || sup.range === "" || sup.since === "") {
+      throw new Error("supersession refused: the named override states what wins, over what range, from when (F3-SD-06)");
+    }
+    return { superseded: true, winner: sup.winner, range: sup.range, since: sup.since };
+  }
+  if (input.waits === "" || input.moves === "") {
+    throw new Error("park refused: the park record names what waits and what moves (F3-SD-06)");
+  }
+  return { parked: true, askHuman: true, waits: input.waits, moves: input.moves, park: "F3-SD-04a" };
+}
+
 // --- Revision impact / continuation gate (F3-SD-07) ---------------------------
 
 export interface RevisionImpact {
@@ -295,11 +356,22 @@ export interface CrossHolds {
   revisionRefsPresent: boolean;
   budgetResetClaimed: boolean;
   integrationRescueOfExhaustedTask: boolean;
+  /** F1-AR-14: context/packet expansion is recorded. */
+  contextExpansionRecorded: boolean;
+  /** F1-AR-14: expansion orphans stale verdicts. */
+  staleVerdictsOrphaned: boolean;
+  /** F1-AR-14: a context request resets no budget. */
+  contextBudgetResetClaimed: boolean;
+  /** F1-AR-14: a context request widens no permission. */
+  contextPermissionWidenClaimed: boolean;
   pausePromisesRollback: boolean;
 }
 
 /** F3-SD-12: settled holds, owned elsewhere and restated here only as
- * boundary. No budget resets; no integration rescue of exhausted task
+ * boundary. Six holds: role separation, Beads discipline, revision refs,
+ * budgets, the F1-AR-14 context-request/packet-growth hold (expansion
+ * recorded, stale verdicts orphaned, no budget reset, no permission widen),
+ * and pause limits. No budget resets; no integration rescue of exhausted task
  * failures; pause stops new affected actions and promises no rollback. */
 export function checkCrossHolds(holds: CrossHolds): { hold: true } {
   if (!holds.dispatcherAuthorsWriterPersistsExpertReviews) {
@@ -316,6 +388,18 @@ export function checkCrossHolds(holds: CrossHolds): { hold: true } {
   }
   if (holds.integrationRescueOfExhaustedTask) {
     throw new Error("hold violated: exhausted task failures are never rescued by the integration budget (F3-SD-12)");
+  }
+  if (!holds.contextExpansionRecorded) {
+    throw new Error("hold violated: context/packet expansion is recorded (F3-SD-12/F1-AR-14)");
+  }
+  if (!holds.staleVerdictsOrphaned) {
+    throw new Error("hold violated: expansion orphans stale verdicts (F3-SD-12/F1-AR-14)");
+  }
+  if (holds.contextBudgetResetClaimed) {
+    throw new Error("hold violated: context requests reset no budget (F3-SD-12/F1-AR-14)");
+  }
+  if (holds.contextPermissionWidenClaimed) {
+    throw new Error("hold violated: context requests widen no permission (F3-SD-12/F1-AR-14)");
   }
   if (holds.pausePromisesRollback) {
     throw new Error("hold violated: pause stops new affected actions and never rolls back external effects (F3-SD-12)");

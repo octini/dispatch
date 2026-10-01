@@ -19,7 +19,17 @@ import { spawn } from "node:child_process";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
-import { authorizeDispatch, type DispatchGateContext } from "./workflow/gates.js";
+import {
+  authorizeDispatch,
+  type CombinedApproval,
+  type DispatchGateContext,
+  type RevisionImpact,
+} from "./workflow/gates.js";
+import { classifyWork, WORK_TIERS, type ClassificationEvidence, type WorkTier } from "./workflow/classification.js";
+import { checkHeavyRecord, checkStandardRecord } from "./workflow/records.js";
+import { composeReviewKindForTier, routeTierReview } from "./workflow/routing.js";
+import { buildCouncilSink } from "./council/sink.js";
+import type { TinyCompactRecord } from "./sessions/tiny.js";
 import { BD_OUTPUT_BOUND } from "./pi-beads.js";
 import { seatToolNames } from "./permission-gate.js";
 import { seatForSession } from "./pi-seat.js";
@@ -274,8 +284,10 @@ export function isCancelled(ledger: DelegateLedger, taskId: string): boolean {
 export interface DelegateRequest {
   envelope: DispatchEnvelope;
   cwd: string;
-  /** F3 authority gates (SD-01/07/11): consulted before spawn when present;
-   * absent means the legacy path (no gate evaluated, no behavior change). */
+  /** F3 authority gates (SD-01/07/11): REQUIRED — absent means the spawn is
+   * refused fail-closed, never the legacy silent bypass. The Dispatcher's
+   * plan/requirements task spawns first (tiny with its compact record); the
+   * approval records per SD-01; then the implementation spawn carries it. */
   workflow?: DispatchGateContext;
 }
 
@@ -289,12 +301,16 @@ export async function runDelegate(
   const env = req.envelope;
   // F3 authority gates first: without required authority the Dispatcher
   // executes nothing (SD-01/07/11). A gate refusal parks, never launches.
-  if (req.workflow !== undefined) {
-    try {
-      authorizeDispatch(req.workflow);
-    } catch (err) {
-      return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
-    }
+  // No workflow context = fail-closed refusal, never a silent bypass: the
+  // un-workflowed standard/heavy spawn denies; tiny proceeds only with its
+  // compact record inside a workflow context.
+  if (req.workflow === undefined) {
+    return `refuse: dispatch_task ${env.taskId} not launched — no workflow context: the Dispatcher classifies every task tiny|standard|heavy with the approval/record references before dispatching (F3-SD-01/SD-05)`;
+  }
+  try {
+    authorizeDispatch(req.workflow);
+  } catch (err) {
+    return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
   }
   const budget = checkDelegateBudget(ledger, env.seat, env.taskId, env.repairCycle, globalCeiling);
   if (!("spawn" in budget)) return `park: dispatch_task ${env.taskId} not launched — ${budget.parked}`;
@@ -319,7 +335,22 @@ export async function runDelegate(
     if (!report.ok) {
       return `park: dispatch_task ${env.taskId} report misses ${report.missing.join(",")} — re-request under the return contract, never silent-accept (F5-DS-12): ${bound(done.out)}`;
     }
-    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}`;
+    // F3 live review seam: the returned report routes into its tier's review
+    // with the council sink injected from the production path (heavy reviews
+    // are designated-class per the recorded 2026-09-30 composition, so the
+    // council convenes per F16-RC-04; standard keeps the review gate without
+    // the council; tiny keeps the Dispatcher's own verification).
+    const kind = composeReviewKindForTier(req.workflow.tier);
+    const review = routeTierReview(
+      req.workflow.tier,
+      { output: done.out, caseId: env.taskId, promotion: "proposed", kind },
+      buildCouncilSink(),
+    );
+    const reviewLine =
+      review.verification === "dispatcher-self"
+        ? `review: dispatcher-self (tiny compact, F3-SD-05)`
+        : `review: ${review.verification} — ${review.disclosure}`;
+    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}`;
   } finally {
     handles.delete(env.taskId);
     settleSpawn(ledger, env.taskId);
@@ -343,6 +374,152 @@ function strParam(p: Record<string, unknown>, key: string): string | undefined {
 function numParam(p: Record<string, unknown>, key: string): number | undefined {
   const v = p[key];
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+function boolParam(p: Record<string, unknown>, key: string): boolean | undefined {
+  const v = p[key];
+  return typeof v === "boolean" ? v : undefined;
+}
+
+function arrParam(p: Record<string, unknown>, key: string): string[] | undefined {
+  const v = p[key];
+  return Array.isArray(v) && v.every((e) => typeof e === "string") ? (v as string[]) : undefined;
+}
+
+function objParam(p: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  const v = p[key];
+  return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+/** F3 LIVE enforcement for the dispatch_task tool path: build the workflow
+ * context from the tool args, fail-closed. Returns the refusal text when the
+ * spawn must not launch, else the DispatchGateContext runDelegate enforces.
+ * The tier is required and validated plausible against supplied signals
+ * (quiet downgrades refused); the SD-01 approval/compact record check runs
+ * in runDelegate via authorizeDispatch; supplied task-record references are
+ * validated live via the records shape checks. */
+function buildToolWorkflow(
+  taskId: string,
+  p: Record<string, unknown>,
+  envelope: DispatchEnvelope,
+): DispatchGateContext | string {
+  const tierRaw = strParam(p, "tier");
+  if (tierRaw === undefined || !(WORK_TIERS as readonly string[]).includes(tierRaw)) {
+    return `refuse: dispatch_task ${taskId} not launched — tier tiny|standard|heavy required (the Dispatcher classifies every task before dispatching, F3-SD-05)`;
+  }
+  const tier = tierRaw as WorkTier;
+  // Plausibility: supplied signals must not contradict the tier. Full signal
+  // sets classify exactly (escalation allowed, downgrade refused); partial
+  // sets refuse explicit downgrade evidence (tiny with ambiguity or blast
+  // radius; standard with blast radius).
+  const signalKeys = [
+    "ambiguous", "boundedTouchSet", "explicitTransformation", "reversible",
+    "deterministicVerification", "touchesProtectedPaths", "externalServices", "irreversibleEffects",
+  ] as const;
+  const supplied = signalKeys.filter((k) => boolParam(p, k) !== undefined);
+  if (supplied.length === signalKeys.length) {
+    const evidence: ClassificationEvidence = {
+      touchSet: envelope.touchSet.split(",").map((s) => s.trim()).filter((s) => s.length > 0),
+      boundedTouchSet: boolParam(p, "boundedTouchSet") ?? false,
+      explicitTransformation: boolParam(p, "explicitTransformation") ?? false,
+      reversible: boolParam(p, "reversible") ?? false,
+      deterministicVerification: boolParam(p, "deterministicVerification") ?? false,
+      touchesProtectedPaths: boolParam(p, "touchesProtectedPaths") ?? false,
+      externalServices: boolParam(p, "externalServices") ?? false,
+      irreversibleEffects: boolParam(p, "irreversibleEffects") ?? false,
+      ambiguous: boolParam(p, "ambiguous") ?? false,
+    };
+    const classified = classifyWork(evidence);
+    const order: Record<WorkTier, number> = { tiny: 0, standard: 1, heavy: 2 };
+    if (order[tier] < order[classified.tier]) {
+      return `refuse: dispatch_task ${taskId} not launched — tier ${tier} contradicts the classification signals (${classified.justification}); quiet downgrades refused (F3-SD-05)`;
+    }
+  } else {
+    const blast =
+      boolParam(p, "touchesProtectedPaths") === true ||
+      boolParam(p, "externalServices") === true ||
+      boolParam(p, "irreversibleEffects") === true;
+    const ambiguous = boolParam(p, "ambiguous") === true;
+    if (tier === "tiny" && (blast || ambiguous)) {
+      return `refuse: dispatch_task ${taskId} not launched — tier tiny contradicts supplied signals (blast radius or ambiguity); never tiny on that evidence (F3-SD-05)`;
+    }
+    if (tier === "standard" && blast) {
+      return `refuse: dispatch_task ${taskId} not launched — tier standard contradicts blast-radius signals; escalate to heavy (F3-SD-05)`;
+    }
+  }
+  const approvalRaw = objParam(p, "approval");
+  let approval: CombinedApproval | null = null;
+  if (approvalRaw !== undefined) {
+    const surfaced = approvalRaw["consequentialChoicesSurfaced"];
+    if (surfaced !== true) {
+      return `refuse: dispatch_task ${taskId} not launched — approval refused until consequential choices surface first (F3-SD-02)`;
+    }
+    approval = {
+      requirementsRevision: typeof approvalRaw["requirementsRevision"] === "string" ? (approvalRaw["requirementsRevision"] as string) : "",
+      planRevision: typeof approvalRaw["planRevision"] === "string" ? (approvalRaw["planRevision"] as string) : "",
+      requirementsText: typeof approvalRaw["requirementsText"] === "string" ? (approvalRaw["requirementsText"] as string) : "",
+      executionPlan: typeof approvalRaw["executionPlan"] === "string" ? (approvalRaw["executionPlan"] as string) : "",
+      expertCoversRequirements: approvalRaw["expertCoversRequirements"] === true,
+      expertCoversPlan: approvalRaw["expertCoversPlan"] === true,
+      consequentialChoices: [],
+    };
+  }
+  const compactRaw = objParam(p, "compact");
+  let compact: TinyCompactRecord | null = null;
+  if (compactRaw !== undefined) {
+    compact = {
+      revision: typeof compactRaw["revision"] === "string" ? (compactRaw["revision"] as string) : "",
+      intent: typeof compactRaw["intent"] === "string" ? (compactRaw["intent"] as string) : "",
+      boundaries: typeof compactRaw["boundaries"] === "string" ? (compactRaw["boundaries"] as string) : "",
+      acceptance: typeof compactRaw["acceptance"] === "string" ? (compactRaw["acceptance"] as string) : "",
+      tinyJustification: typeof compactRaw["tinyJustification"] === "string" ? (compactRaw["tinyJustification"] as string) : "",
+      beadsLink: typeof compactRaw["beadsLink"] === "string" ? (compactRaw["beadsLink"] as string) : "",
+      tasksMdEntry: false,
+    };
+  }
+  const impactRaw = objParam(p, "impact");
+  let impact: RevisionImpact | null = null;
+  if (impactRaw !== undefined) {
+    impact = {
+      changedRevision: typeof impactRaw["changedRevision"] === "string" ? (impactRaw["changedRevision"] as string) : "",
+      affectedBranches: Array.isArray(impactRaw["affectedBranches"]) && (impactRaw["affectedBranches"] as unknown[]).every((e) => typeof e === "string")
+        ? (impactRaw["affectedBranches"] as string[])
+        : [],
+      material: impactRaw["material"] === true,
+      linkedRevisionRecord: typeof impactRaw["linkedRevisionRecord"] === "string" ? (impactRaw["linkedRevisionRecord"] as string) : "",
+      claimedApprovalByEditAlone: impactRaw["claimedApprovalByEditAlone"] === true,
+    };
+  }
+  // Records checks live: supplied task-record references validate shape
+  // before spawn (standard/heavy record exists before spawn).
+  const recordApprovalRef = strParam(p, "recordApprovalRef");
+  const recordBeadsLink = strParam(p, "recordBeadsLink");
+  if (recordApprovalRef !== undefined || recordBeadsLink !== undefined) {
+    try {
+      const base = {
+        revision: envelope.specRevision,
+        requirements: envelope.requirements,
+        plan: approval?.executionPlan ?? "",
+        approvalRef: recordApprovalRef ?? "",
+        consequentialChoices: [] as string[],
+        beadsLink: recordBeadsLink ?? "",
+        tasksMdEntry: false,
+      };
+      if (tier === "heavy") {
+        checkHeavyRecord({
+          ...base,
+          consultRefs: arrParam(p, "recordConsultRefs") ?? [],
+          councilVerdictRef: strParam(p, "recordCouncilVerdictRef") ?? "",
+        });
+      } else if (tier === "standard") {
+        checkStandardRecord(base);
+      }
+    } catch (err) {
+      return `refuse: dispatch_task ${taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
+  const waiverKinds = arrParam(p, "waiverKinds") ?? [];
+  return { tier, approval, compact, impact, waiverKinds };
 }
 
 /** Build the dispatch_task tool. Dependencies inject for tests; the bridge
@@ -385,6 +562,53 @@ export function buildDispatchTaskTool(deps?: {
       returnContract: Type.Optional(Type.String()),
       repairCycle: Type.Optional(Type.Number()),
       specRevision: Type.Optional(Type.String()),
+      // F3 workflow fields (LIVE enforcement): the tier from the Dispatcher's
+      // classification guidance, validated against the classification signals;
+      // the approval/record references the SD-01 gate requires before the
+      // implementation spawn (standard/heavy) or the compact record (tiny).
+      tier: Type.Optional(Type.String()),
+      approval: Type.Optional(Type.Object({
+        requirementsRevision: Type.String(),
+        planRevision: Type.String(),
+        requirementsText: Type.String(),
+        executionPlan: Type.String(),
+        expertCoversRequirements: Type.Boolean(),
+        expertCoversPlan: Type.Boolean(),
+        consequentialChoicesSurfaced: Type.Boolean(),
+      })),
+      compact: Type.Optional(Type.Object({
+        revision: Type.String(),
+        intent: Type.String(),
+        boundaries: Type.String(),
+        acceptance: Type.String(),
+        tinyJustification: Type.String(),
+        beadsLink: Type.String(),
+      })),
+      impact: Type.Optional(Type.Object({
+        changedRevision: Type.String(),
+        affectedBranches: Type.Array(Type.String()),
+        material: Type.Boolean(),
+        linkedRevisionRecord: Type.String(),
+        claimedApprovalByEditAlone: Type.Boolean(),
+      })),
+      waiverKinds: Type.Optional(Type.Array(Type.String())),
+      // F3-SD-05 task-record references (standard/heavy): validated live via
+      // the records shape checks when supplied alongside the approval.
+      recordApprovalRef: Type.Optional(Type.String()),
+      recordBeadsLink: Type.Optional(Type.String()),
+      recordConsultRefs: Type.Optional(Type.Array(Type.String())),
+      recordCouncilVerdictRef: Type.Optional(Type.String()),
+      // F3-SD-05 classification signals: the execute validates the tier is
+      // present and plausible against these (the Dispatcher classifies; the
+      // gate refuses quiet downgrades).
+      ambiguous: Type.Optional(Type.Boolean()),
+      boundedTouchSet: Type.Optional(Type.Boolean()),
+      explicitTransformation: Type.Optional(Type.Boolean()),
+      reversible: Type.Optional(Type.Boolean()),
+      deterministicVerification: Type.Optional(Type.Boolean()),
+      touchesProtectedPaths: Type.Optional(Type.Boolean()),
+      externalServices: Type.Optional(Type.Boolean()),
+      irreversibleEffects: Type.Optional(Type.Boolean()),
     }),
     execute: (_toolCallId, params, _signal, _onUpdate, ctx) => {
       const seatCtx = ctx as unknown as ExtensionContext;
@@ -420,7 +644,14 @@ export function buildDispatchTaskTool(deps?: {
         repairCycle: numParam(p, "repairCycle") ?? 0,
         specRevision: strParam(p, "specRevision") ?? DEFAULT_LIVING_SPEC_POINTER,
       };
-      return runDelegate(runner, ledger, handles, { envelope, cwd: c.cwd }, ceiling).then((text) => textResult(text));
+      // F3 LIVE enforcement: thread the workflow into the dispatch path. The
+      // tier is required (fail-closed); standard/heavy need the SD-01
+      // approval record before the implementation spawn; tiny needs its
+      // compact record. The flow: the plan/requirements task spawns first,
+      // the approval records, then the implementation spawn.
+      const workflow = buildToolWorkflow(taskId, p, envelope);
+      if (typeof workflow === "string") return Promise.resolve(textResult(workflow));
+      return runDelegate(runner, ledger, handles, { envelope, cwd: c.cwd, workflow }, ceiling).then((text) => textResult(text));
     },
   };
 }

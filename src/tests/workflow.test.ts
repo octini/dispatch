@@ -3,11 +3,13 @@
 // fake spawn runner; no pi subprocess, no network.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { classifyWork, reclassify, routeTier, routeTierReview } from "../workflow/index.js";
+import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { classifyWork, reclassify, routeTier, routeTierReview, composeReviewKindForTier } from "../workflow/index.js";
 import {
   checkCombinedApproval,
   needsReapproval,
   handleDeviation,
+  resolveConflict,
   checkContinuation,
   recordExplicitRequest,
   checkVerdictBinding,
@@ -21,7 +23,8 @@ import {
 } from "../workflow/gates.js";
 import { checkStandardRecord, checkHeavyRecord, checkCompactRecord } from "../workflow/records.js";
 import { buildCouncilSink } from "../council/sink.js";
-import { createDelegateLedger, runDelegate, type SpawnRunner } from "../pi-delegate.js";
+import { createDelegateLedger, runDelegate, buildDispatchTaskTool, type SpawnRunner } from "../pi-delegate.js";
+import { buildPromptCore } from "../prompt.js";
 import * as dispatcher from "../seats/dispatcher.js";
 
 function tinyEvidence() {
@@ -75,6 +78,13 @@ describe("F3 classification: every task classified before dispatch (F3-SD-05)", 
     assert.notEqual(out.tier, "tiny");
   });
 
+  it("ambiguity escalates, never downgrades: ambiguous plus blast radius is heavy", () => {
+    assert.equal(classifyWork({ ...tinyEvidence(), ambiguous: true, externalServices: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyEvidence(), ambiguous: true, irreversibleEffects: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyEvidence(), ambiguous: true, touchesProtectedPaths: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyEvidence(), ambiguous: true }).tier, "standard");
+  });
+
   it("reclassification needs a recorded justification; tiers rise, never quietly lower", () => {
     assert.throws(() => reclassify("tiny", "standard", ""));
     assert.equal(reclassify("tiny", "standard", "scope widened").tier, "standard");
@@ -87,6 +97,13 @@ describe("F3 classification: every task classified before dispatch (F3-SD-05)", 
     assert.match(dispatcher.classificationGuide, /blast radius/);
     assert.match(dispatcher.classificationGuide, /never tiny/);
     assert.match(dispatcher.classificationGuide, /compactness never waives/);
+  });
+
+  it("the Dispatcher prompt core injects the FULL classification guide", () => {
+    const result = buildPromptCore({ seat: "dispatcher", livingSpecPointer: "dispatch-spec rev test-1" });
+    assert.equal(result.refused, false);
+    assert.ok(result.prompt.includes(dispatcher.classificationGuide), "prompt core misses the full guide");
+    assert.ok(result.coreTokens <= 1000, `dispatcher core ${result.coreTokens} exceeds the hard cap`);
   });
 });
 
@@ -152,6 +169,30 @@ describe("F3-SD-03/04 deviation pause/park with the SD-04a semantics", () => {
   it("the notice argues all four dimensions with the Dispatcher explanation and Beads link", () => {
     assert.throws(() => handleDeviation({ materiality: "nonmaterial", notice: notice({ outcomeWhy: "" }), affectedBranch: "b", parkPoint: "p", freeToContinue: "c" }));
     assert.throws(() => handleDeviation({ materiality: "nonmaterial", notice: notice({ beadsLink: "" }), affectedBranch: "b", parkPoint: "p", freeToContinue: "c" }));
+  });
+});
+
+describe("F3-SD-06 conflicting sources", () => {
+  const first = { excerpt: "compact records link from Beads", provenance: "docs/features/sdd-workflow.md", revision: "spec-r3" };
+  const second = { excerpt: "compact records link from tasks.md", provenance: "stale memo", revision: "memo-r1" };
+  const sources = [first, second];
+  it("explicit supersession governs with winner, range, and since", () => {
+    const out = resolveConflict({ sources, supersession: { winner: "Beads link", range: "all task records", since: "spec-r3" }, waits: "", moves: "" });
+    assert.deepEqual(out, { superseded: true, winner: "Beads link", range: "all task records", since: "spec-r3" });
+    assert.throws(() => resolveConflict({ sources, supersession: { winner: "", range: "all", since: "now" }, waits: "", moves: "" }));
+  });
+  it("without supersession the human is asked while unaffected work proceeds", () => {
+    const out = resolveConflict({ sources, waits: "approval wording", moves: "seeker reads" });
+    assert.deepEqual(out, { parked: true, askHuman: true, waits: "approval wording", moves: "seeker reads", park: "F3-SD-04a" });
+    assert.throws(() => resolveConflict({ sources, waits: "", moves: "x" }));
+  });
+  it("no silent precedence; originals keep excerpt, provenance, revision", () => {
+    assert.throws(() => resolveConflict({ sources, claimedSilentPrecedence: "timestamp", waits: "w", moves: "m" }));
+    assert.throws(() => resolveConflict({ sources, claimedSilentPrecedence: "detail", waits: "w", moves: "m" }));
+    assert.throws(() => resolveConflict({ sources, claimedSilentPrecedence: "summary", waits: "w", moves: "m" }));
+    assert.throws(() => resolveConflict({ sources: [first], waits: "w", moves: "m" }));
+    assert.throws(() => resolveConflict({ sources: [{ ...first, provenance: "" }, second], waits: "w", moves: "m" }));
+    assert.throws(() => resolveConflict({ sources: [{ ...first, excerpt: "" }, second], waits: "w", moves: "m" }));
   });
 });
 
@@ -238,11 +279,13 @@ describe("F3-SD-10 exceptions-noted completion; F3-SD-11 never-waive list", () =
   });
 });
 
-describe("F3-SD-12 cross-holds: roles, store, budgets, pause limits", () => {
+describe("F3-SD-12 cross-holds: roles, store, budgets, context requests, pause limits", () => {
   const holds = {
     dispatcherAuthorsWriterPersistsExpertReviews: true, beadsMutationDispatcherOnly: true,
     revisionRefsPresent: true, budgetResetClaimed: false,
-    integrationRescueOfExhaustedTask: false, pausePromisesRollback: false,
+    integrationRescueOfExhaustedTask: false, contextExpansionRecorded: true,
+    staleVerdictsOrphaned: true, contextBudgetResetClaimed: false,
+    contextPermissionWidenClaimed: false, pausePromisesRollback: false,
   };
   it("settled holds restate clean", () => {
     assert.deepEqual(checkCrossHolds(holds), { hold: true });
@@ -253,6 +296,13 @@ describe("F3-SD-12 cross-holds: roles, store, budgets, pause limits", () => {
     assert.throws(() => checkCrossHolds({ ...holds, integrationRescueOfExhaustedTask: true }));
     assert.throws(() => checkCrossHolds({ ...holds, pausePromisesRollback: true }));
     assert.throws(() => checkCrossHolds({ ...holds, beadsMutationDispatcherOnly: false }));
+  });
+
+  it("the F1-AR-14 context-request hold: expansion recorded, stale verdicts orphaned, no reset, no widen", () => {
+    assert.throws(() => checkCrossHolds({ ...holds, contextExpansionRecorded: false }));
+    assert.throws(() => checkCrossHolds({ ...holds, staleVerdictsOrphaned: false }));
+    assert.throws(() => checkCrossHolds({ ...holds, contextBudgetResetClaimed: true }));
+    assert.throws(() => checkCrossHolds({ ...holds, contextPermissionWidenClaimed: true }));
   });
 });
 
@@ -278,26 +328,32 @@ describe("F3 records: compact, standard, heavy — Beads sole tracker", () => {
 describe("F3 tier-review defaults with the council sink from src/council/", () => {
   it("tiny takes the Dispatcher's own verification, no council", () => {
     assert.deepEqual(routeTier("tiny"), { tier: "tiny", pipeline: "compact", review: "dispatcher-self" });
-    assert.deepEqual(routeTierReview("tiny", { output: "x", caseId: "c", promotion: "proposed" }), { verification: "dispatcher-self", tier: "tiny" });
+    assert.deepEqual(routeTierReview("tiny", { output: "x", caseId: "c", promotion: "proposed", kind: "routine" }), { verification: "dispatcher-self", tier: "tiny" });
   });
 
-  it("standard takes the review gate", () => {
+  it("the review kind stays F16-keyed: heavy composes designated, standard and tiny keep routine", () => {
+    assert.equal(composeReviewKindForTier("heavy"), "designated");
+    assert.equal(composeReviewKindForTier("standard"), "routine");
+    assert.equal(composeReviewKindForTier("tiny"), "routine");
+  });
+
+  it("standard takes the review gate without the council", () => {
     assert.deepEqual(routeTier("standard"), { tier: "standard", pipeline: "envelope-review", review: "review-gate" });
-    const out = routeTierReview("standard", { output: "I will check the file next.", caseId: "s", promotion: "proposed" });
+    const out = routeTierReview("standard", { output: "I will check the file next.", caseId: "s", promotion: "proposed", kind: composeReviewKindForTier("standard") });
     assert.equal(out.verification, "review-gate");
   });
 
   it("heavy convenes the council MANDATORY with the sink injected", () => {
     assert.deepEqual(routeTier("heavy"), { tier: "heavy", pipeline: "deep-council", review: "council-mandatory" });
     const sink = buildCouncilSink(({ caseId }) => ({ convened: true, caseId }));
-    const out = routeTierReview("heavy", { output: "I will check the file next.", caseId: "h", promotion: "proposed" }, sink);
+    const out = routeTierReview("heavy", { output: "I will check the file next.", caseId: "h", promotion: "proposed", kind: composeReviewKindForTier("heavy") }, sink);
     assert.equal(out.verification, "council");
     assert.equal((out as { gate: { routedTo: string } }).gate.routedTo, "council");
   });
 
   it("heavy without a live lens run records the CANDIDATE fallback with disclosure", () => {
     const sink = buildCouncilSink();
-    const out = routeTierReview("heavy", { output: "I will check the file next.", caseId: "h2", promotion: "proposed" }, sink);
+    const out = routeTierReview("heavy", { output: "I will check the file next.", caseId: "h2", promotion: "proposed", kind: composeReviewKindForTier("heavy") }, sink);
     assert.equal((out as { gate: { council: { convened: boolean } } }).gate.council.convened, false);
     assert.match((out as { disclosure: string }).disclosure, /CANDIDATE/);
     assert.match((out as { disclosure: string }).disclosure, /never hard-pinned/);
@@ -361,9 +417,88 @@ describe("F3 delegate path: the authority gates fire before spawn", () => {
     assert.match(text, /F3-SD-11/);
   });
 
-  it("the legacy path without workflow context spawns unchanged", async () => {
+  it("the legacy path without workflow context refuses fail-closed (no bypass)", async () => {
     const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req());
+    assert.match(text, /not launched/);
+    assert.match(text, /no workflow context/);
+  });
+
+  it("an approved heavy task spawns and routes designated through the live council sink", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: { tier: "heavy", approval: approval(), compact: null, impact: null, waiverKinds: [] },
+    }));
     assert.match(text, /returned report/);
+    assert.match(text, /review: council/);
+    assert.match(text, /CANDIDATE/);
+  });
+
+  it("the live seam reviews standard through the gate and tiny through dispatcher-self", async () => {
+    const standard = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: { tier: "standard", approval: approval(), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(standard, /review: review-gate/);
+    const tiny = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: {
+        tier: "tiny", approval: null,
+        compact: {
+          revision: "spec-r3", intent: "rename one flag", boundaries: "touches src/a.ts only",
+          acceptance: "unit test green", beadsLink: "bd-7a",
+          tinyJustification: "bounded-touch-set single file; explicit-transformation rename; reversibility revert-clean; deterministic-verification unit test",
+          tasksMdEntry: false,
+        },
+        impact: null, waiverKinds: [],
+      },
+    }));
+    assert.match(tiny, /review: dispatcher-self/);
+  });
+
+  it("dispatch_task requires the tier and plausible signals, then passes the workflow live", async () => {
+    function ctx(): ExtensionContext {
+      return { mode: "tui", cwd: "/tmp", hasUI: false, sessionManager: { getSessionFile: () => "/home/u/.pi/agent/sessions/x.jsonl" } } as unknown as ExtensionContext;
+    }
+    async function runToolParams(params: unknown): Promise<{ text: string; calls: number }> {
+      const started: unknown[] = [];
+      const runner: SpawnRunner = {
+        start() {
+          started.push(1);
+          return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: REPORT, err: "" }), kill() {} };
+        },
+      };
+      const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+      const exec = tool.execute as (...a: unknown[]) => Promise<{ content: Array<{ text: string }> }>;
+      const res = await exec("t", params, undefined, undefined, ctx());
+      return { text: res.content[0]?.text ?? "", calls: started.length };
+    }
+    const base = { seat: "writer", taskId: "t1", objective: "implement" };
+    const noTier = await runToolParams(base);
+    assert.match(noTier.text, /tier tiny\|standard\|heavy required/);
+    assert.equal(noTier.calls, 0);
+    const downgrade = await runToolParams({ ...base, tier: "tiny", ambiguous: true });
+    assert.match(downgrade.text, /never tiny/);
+    assert.equal(downgrade.calls, 0);
+    const noApproval = await runToolParams({ ...base, tier: "standard" });
+    assert.match(noApproval.text, /not launched/);
+    assert.match(noApproval.text, /F3-SD-01/);
+    assert.equal(noApproval.calls, 0);
+    const tinyNoCompact = await runToolParams({ ...base, tier: "tiny" });
+    assert.match(tinyNoCompact.text, /compact revision-bound record/);
+    assert.equal(tinyNoCompact.calls, 0);
+    const toolApproval = {
+      requirementsRevision: "req-r2", planRevision: "plan-r1", requirementsText: "r",
+      executionPlan: "p", expertCoversRequirements: true, expertCoversPlan: true,
+      consequentialChoicesSurfaced: true,
+    };
+    const badRecord = await runToolParams({ ...base, tier: "standard", approval: toolApproval, recordApprovalRef: "appr-1" });
+    assert.match(badRecord.text, /not launched/);
+    assert.match(badRecord.text, /beads-link/);
+    assert.equal(badRecord.calls, 0);
+    const good = await runToolParams({
+      ...base, tier: "standard", approval: toolApproval,
+      recordApprovalRef: "appr-1", recordBeadsLink: "bd-9",
+    });
+    assert.match(good.text, /returned report/);
+    assert.match(good.text, /review: review-gate/);
+    assert.equal(good.calls, 1);
   });
 
   it("authorizeDispatch joins approval, continuation, and waiver bar", () => {

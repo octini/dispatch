@@ -161,10 +161,25 @@ describe("report contract: STATUS/CHANGES/VERIFIED/GAPS or park", () => {
 });
 
 describe("runDelegate: budget → spawn → report, every outcome has text", () => {
+  // F3 live enforcement: direct runDelegate callers carry the workflow
+  // context (tiny plan-task with its compact record here); absent workflow
+  // refuses fail-closed before budget/spawn (covered in workflow.test.ts).
+  function tinyWorkflow(): { tier: "tiny"; approval: null; compact: { revision: string; intent: string; boundaries: string; acceptance: string; tinyJustification: string; beadsLink: string; tasksMdEntry: false }; impact: null; waiverKinds: string[] } {
+    return {
+      tier: "tiny", approval: null,
+      compact: {
+        revision: "spec-r1", intent: "read the named file and report", boundaries: "touches named.txt only",
+        acceptance: "report carries STATUS/CHANGES/VERIFIED/GAPS", beadsLink: "bd-1",
+        tinyJustification: "bounded-touch-set named file; explicit-transformation read; reversibility revert-clean; deterministic-verification report sections",
+        tasksMdEntry: false,
+      },
+      impact: null, waiverKinds: [],
+    };
+  }
   it("happy path spawns pi --no-session with DISPATCH_SEAT and returns the report", async () => {
     const runner = fakeRunner(() => ({ code: 0, out: REPORT, err: "" }));
     const ledger = createDelegateLedger();
-    const text = await runDelegate(runner, ledger, new Map(), { envelope: envelope(), cwd: "/repo" });
+    const text = await runDelegate(runner, ledger, new Map(), { envelope: envelope(), cwd: "/repo", workflow: tinyWorkflow() });
     assert.match(text, /^ok: dispatch_task t1 \(seeker\) returned report:/);
     assert.ok(text.includes("STATUS: done"));
     assert.equal(runner.calls.length, 1);
@@ -177,10 +192,10 @@ describe("runDelegate: budget → spawn → report, every outcome has text", () 
 
   it("non-zero exit errors with reason; section-less output parks", async () => {
     const failing = fakeRunner(() => ({ code: 1, out: "", err: "boom" }));
-    const t1 = await runDelegate(failing, createDelegateLedger(), new Map(), { envelope: envelope(), cwd: "/repo" });
+    const t1 = await runDelegate(failing, createDelegateLedger(), new Map(), { envelope: envelope(), cwd: "/repo", workflow: tinyWorkflow() });
     assert.match(t1, /^error: dispatch_task t1.*exited 1/);
     const thin = fakeRunner(() => ({ code: 0, out: "did the thing", err: "" }));
-    const t2 = await runDelegate(thin, createDelegateLedger(), new Map(), { envelope: envelope(), cwd: "/repo" });
+    const t2 = await runDelegate(thin, createDelegateLedger(), new Map(), { envelope: envelope(), cwd: "/repo", workflow: tinyWorkflow() });
     assert.match(t2, /^park:.*misses STATUS,CHANGES,VERIFIED,GAPS/);
   });
 
@@ -188,7 +203,7 @@ describe("runDelegate: budget → spawn → report, every outcome has text", () 
     const runner = fakeRunner(() => ({ code: 0, out: REPORT, err: "" }));
     const ledger = createDelegateLedger();
     recordSpawn(ledger, "seeker", "m0", 0);
-    const text = await runDelegate(runner, ledger, new Map(), { envelope: envelope(), cwd: "/repo" }, 1);
+    const text = await runDelegate(runner, ledger, new Map(), { envelope: envelope(), cwd: "/repo", workflow: tinyWorkflow() }, 1);
     assert.match(text, /^park:.*global-1 ceiling binds/);
     assert.equal(runner.calls.length, 0, "bound work launches nothing");
   });
