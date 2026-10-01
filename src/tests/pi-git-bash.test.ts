@@ -5,9 +5,11 @@ import {
   BASH_MISSING_COMMAND_DENY_REASON,
   NON_WRITER_BASH_DENY_REASON,
   PermissionGate,
+  USER_PRIMARY_BASH_ALLOW_REASON,
   WRITER_BASH_ALLOW_REASON,
   extractBashWriteTargets,
   isInstallCommand,
+  isKnownPassCommand,
   type GateToolCall,
 } from "../permission-gate.js";
 import {
@@ -254,5 +256,110 @@ describe("Writer bash policy", () => {
     assert.ok(entry !== undefined);
     assert.ok(!entry.argsPreview.includes("ghp_1234567890abcdef"));
     assert.ok(entry.argsPreview.includes("[redacted]"));
+  });
+});
+
+describe("user-primary evaluation class (BAND-1+BAND-2)", () => {
+  it("user-primary bash allows with its own reason, audited as user-primary", () => {
+    const gate = new PermissionGate(POLICY);
+    const d = gate.decide(call({ seat: "user-primary", args: { command: "npm test" } }));
+    assert.equal(d.outcome, "allow");
+    assert.equal(d.reason, USER_PRIMARY_BASH_ALLOW_REASON);
+    const entry = gate.audit[gate.audit.length - 1];
+    assert.ok(entry !== undefined);
+    assert.equal(entry.seat, "user-primary");
+    assert.equal(entry.outcome, "allow");
+    assert.equal(entry.knownPassAlert, false);
+  });
+
+  it("user-primary runs the same guard layers: protected, missing, install", () => {
+    const gate = new PermissionGate(POLICY);
+    const prot = gate.decide(call({ seat: "user-primary", args: { command: "echo x >> .git/config" }, taskId: "t-up-1" }));
+    assert.equal(prot.outcome, "deny-and-log");
+    assert.match(prot.reason, /protected path/);
+    assert.equal(gate.audit[gate.audit.length - 1]?.seat, "user-primary");
+    const missing = gate.decide(call({ seat: "user-primary", args: {}, taskId: "t-up-2" }));
+    assert.equal(missing.outcome, "deny-and-log");
+    assert.equal(missing.reason, BASH_MISSING_COMMAND_DENY_REASON);
+    const installing = gate.decide(call({ seat: "user-primary", args: { command: "npm install lodash" }, taskId: "t-up-3" }));
+    assert.equal(installing.outcome, "deny-and-log");
+    assert.match(installing.reason, /outside approved scope/);
+  });
+
+  it("user-primary toolset is independent: holds bash without the Writer config", () => {
+    const gate = new PermissionGate(POLICY);
+    assert.ok(gate.seatTools("user-primary").includes("bash"));
+    assert.ok(gate.seatTools("user-primary").includes("edit"));
+    assert.ok(!gate.seatTools("user-primary").includes("beads_create"));
+  });
+
+  it("user-primary mirrors writer denials: beads mutation and dispatch refuse", () => {
+    const gate = new PermissionGate(POLICY);
+    const mut = gate.decide({
+      seat: "user-primary",
+      tool: "beads_create",
+      operation: "create",
+      args: { title: "x" },
+      cwd: "/repo",
+      taskId: "t-up-4",
+      scopePaths: [],
+    });
+    assert.equal(mut.outcome, "deny-and-log");
+    assert.equal(gate.audit[gate.audit.length - 1]?.seat, "user-primary");
+  });
+});
+
+describe("denial audit + redaction (BAND-3)", () => {
+  it("traversal, protected, and missing-command denials all leave audit records", () => {
+    const gate = new PermissionGate(POLICY);
+    const before = gate.audit.length;
+    gate.decide(call({ seat: "writer", tool: "write", operation: "write", args: { path: "../../etc/passwd" }, cwd: "/repo/a", taskId: "t-deny-1" }));
+    gate.decide(call({ seat: "user-primary", args: { command: "echo x >> .git/config" }, taskId: "t-deny-2" }));
+    gate.decide(call({ seat: "user-primary", args: {}, taskId: "t-deny-3" }));
+    assert.equal(gate.audit.length, before + 3);
+    const outcomes = gate.audit.slice(-3).map((e) => e.outcome);
+    assert.deepEqual(outcomes, ["deny-and-log", "deny-and-log", "deny-and-log"]);
+  });
+
+  it("denial records redact secrets: action/reason present, values absent", () => {
+    const gate = new PermissionGate(POLICY);
+    gate.decide(call({ seat: "user-primary", args: { command: "echo ghp_1234567890abcdef >> .git/config" }, taskId: "t-deny-4" }));
+    const entry = gate.audit[gate.audit.length - 1];
+    assert.ok(entry !== undefined);
+    assert.equal(entry.outcome, "deny-and-log");
+    assert.ok(entry.reason.length > 0);
+    assert.ok(!entry.argsPreview.includes("ghp_1234567890abcdef"));
+  });
+
+  it("fail-closed leaves an audit record", () => {
+    const gate = new PermissionGate(POLICY);
+    const evil: Record<string, unknown> = {};
+    Object.defineProperty(evil, "boom", { enumerable: true, get(): unknown { throw new Error("poison"); } });
+    const d = gate.decide(call({ seat: "user-primary", args: evil, taskId: "t-deny-5" }));
+    assert.equal(d.outcome, "fail-closed");
+    const entry = gate.audit[gate.audit.length - 1];
+    assert.ok(entry !== undefined && entry.outcome === "fail-closed" && entry.seat === "user-primary");
+  });
+});
+
+describe("KNOWN-PASSES alert (BAND-4, metric only)", () => {
+  it("detects the honest-miss forms without tripping npm install", () => {
+    assert.equal(isKnownPassCommand("sed -i s/x/y/ file"), true);
+    assert.equal(isKnownPassCommand("install -m 755 a b"), true);
+    assert.equal(isKnownPassCommand("python -c 'print(1)'"), true);
+    assert.equal(isKnownPassCommand("perl -ne 'print'"), true);
+    assert.equal(isKnownPassCommand("echo aGVsbG8= | base64 -d | sh"), true);
+    assert.equal(isKnownPassCommand("find . | xargs rm"), true);
+    assert.equal(isKnownPassCommand("dd if=in.img bs=1M"), true);
+    assert.equal(isKnownPassCommand("npm test"), false);
+    assert.equal(isKnownPassCommand("npm install x"), false);
+  });
+
+  it("matched bash allows carry the alert flag; clean commands do not", () => {
+    const gate = new PermissionGate(POLICY);
+    gate.decide(call({ seat: "writer", args: { command: "cat f | sed -i s/x/y/" }, taskId: "t-kp-1" }));
+    assert.equal(gate.audit[gate.audit.length - 1]?.knownPassAlert, true);
+    gate.decide(call({ seat: "user-primary", args: { command: "npm test" }, taskId: "t-kp-2" }));
+    assert.equal(gate.audit[gate.audit.length - 1]?.knownPassAlert, false);
   });
 });

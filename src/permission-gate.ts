@@ -18,8 +18,20 @@ import * as expertSeat from "./seats/expert.js";
 export const RECURRING_THRESHOLD = 3;
 export const PREVIEW_BOUND = 120;
 
+/** Fifth evaluation class (BAND-1+BAND-2, tgo-88fa): the primary session's
+ * non-beads calls (incl. bash) evaluate as "user-primary" — NOT the writer
+ * seat. Authorization source = the user's recorded keep-decision (F2-PE-01
+ * explicit user instruction, dated in docs/PIN-RECORD.md §§15-17) — never
+ * the writer-config membership, so dropping bash from the Writer seat config
+ * does NOT silently kill the user's own primary-session shell (no hidden
+ * coupling). Revocation path = a new user instruction, per F2-PE-06.
+ * Guard layers = the same screening in full (traversal, missing-command
+ * fail-closed, protected-path write-intent, install-scope, audit).
+ * Audit attribution keys to "user-primary", never writer-seat actions. */
+export type GateSeat = SeatId | "user-primary";
+
 export interface GateToolCall {
-  seat: SeatId;
+  seat: GateSeat;
   /** Tool capability name. Never sufficient alone (F2-PE-13). */
   tool: string;
   operation: string;
@@ -43,15 +55,17 @@ export interface GateDecision {
 export interface AuditEntry {
   seq: number;
   taskId: string;
-  seat: SeatId;
+  seat: GateSeat;
   tool: string;
   operation: string;
   outcome: PolicyOutcome;
   reason: string;
   targetsPreview: string;
-  /** Bounded preview of raw inputs: fixed key allowlist + value-pattern best-effort (P-RED-17, never leak-proof). */
+  /** Bounded preview of raw inputs: fixed key allowlist + value-pattern best-effort (P-RED-17, never leak-proof). F2-PE-12 redaction applies to ALL audit records incl. denials: action/reason present, secret values absent. */
   argsPreview: string;
   attemptCount: number;
+  /** BAND-4 KNOWN-PASSES alert (metric only, no behavior change): true when a bash command matches a KNOWN-PASSES pattern — the evidence trigger for the OS-sandbox enhancement. */
+  knownPassAlert: boolean;
 }
 
 const REDACT_KEYS = new Set([
@@ -222,8 +236,12 @@ const SEAT_TOOLSETS: Record<SeatId, { tools: Array<{ name: string }> }> = {
 
 /** Seat tool names in seat-config order (retrieval-first per F10-WR-14).
  * The single source for the gate AND the Pi per-seat tool exposure
- * (pi-entry.ts setActiveTools narrowing) — no second list lives anywhere. */
-export function seatToolNames(seat: SeatId): string[] {
+ * (pi-entry.ts setActiveTools narrowing) — no second list lives anywhere.
+ * EXCEPTION (BAND-1): user-primary reads its explicit USER_PRIMARY_TOOLS
+ * list (user keep-decision source), never the Writer config — no hidden
+ * coupling. */
+export function seatToolNames(seat: GateSeat): string[] {
+  if (seat === USER_PRIMARY_SEAT) return [...USER_PRIMARY_TOOLS];
   return SEAT_TOOLSETS[seat].tools.map((t) => t.name);
 }
 
@@ -283,14 +301,85 @@ export const NON_WRITER_BASH_DENY_REASON =
 /** Fail-closed reason for bash without a classifiable command string (F2-PE-02 deny floor). */
 export const BASH_MISSING_COMMAND_DENY_REASON = "unclassifiable invocation: command missing";
 
+/** User-primary bash allow reason (BAND-1+BAND-2; F13-VH-11 signed string —
+ * listed in docs/PIN-RECORD.md §17; never print credential values). Names
+ * the class (user-primary) and the source (user keep-decision, not
+ * writer-config membership). */
+export const USER_PRIMARY_BASH_ALLOW_REASON =
+  "user-primary bash allowed: the user's own shell under guard (F2-PE-01 keep-decision; supervised pilot + audit; static write-intent screen only, dynamic effects not statically provable)";
+
+/** User-primary evaluation class id (BAND-1+BAND-2). Primary-session
+ * non-beads audit attribution keys here, never as writer-seat actions. */
+export const USER_PRIMARY_SEAT = "user-primary" as const;
+
+/** User-primary toolset (BAND-1): explicit list authorized by the user's
+ * keep-decision — NEVER derived from the Writer seat config, so Writer
+ * config edits cannot silently revoke the user's own shell (no hidden
+ * coupling). Mirrors the Writer's current non-mutation surface by value;
+ * drift is a conscious record update, not a silent grant change. */
+export const USER_PRIMARY_TOOLS: readonly string[] = [
+  "web_search",
+  "web_fetch",
+  "edit",
+  "write",
+  "read",
+  "dispatch_status",
+  "dispatch_git_log",
+  "dispatch_git_show",
+  "dispatch_git_status",
+  "dispatch_git_rev_parse",
+  "dispatch_git_ls_files",
+  "bash",
+  "beads_show",
+  "beads_list",
+  "beads_search",
+  "beads_ready",
+  "beads_blocked",
+  "beads_memories",
+];
+
+/** KNOWN-PASSES patterns (BAND-4, honest-misses record §16): best-effort
+ * static screen passes — sed -i, install(1), python/perl inline
+ * interpreters, base64|sh, xargs, residual dd forms beyond of=. Matched
+ * bash audit records carry knownPassAlert=true (metric only; still allowed
+ * for writer/user-primary). Evidence trigger for the OS-sandbox
+ * enhancement (per grohl's pricing: evidence, not schedule). */
+const KNOWN_PASS_BASE64_PIPE = /base64\b[^|;]*\|\s*(?:sh|bash|zsh)\b/i;
+
+/** Evidence-only KNOWN-PASSES detector (BAND-4): true when the command
+ * matches a KNOWN-PASSES pattern. Verb-aware (segment verbs, not
+ * substrings) so `npm install` never trips the install(1) pattern.
+ * No behavior change — callers set the audit alert flag only. */
+export function isKnownPassCommand(command: string): boolean {
+  if (KNOWN_PASS_BASE64_PIPE.test(command)) return true;
+  const segments = command.split(/[\n;]+/).flatMap((s) => s.split(/&&|\|\|/)).flatMap((s) => s.split("|"));
+  for (const seg of segments) {
+    const tokens = seg.trim().split(/\s+/).filter((t) => t.length > 0);
+    if (tokens.length === 0) continue;
+    let idx = 0;
+    while (idx < tokens.length && (/^(?:sudo|env)\b/i.test(tokens[idx] ?? "") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx] ?? ""))) idx += 1;
+    const verb = (tokens[idx] ?? "").split("/").pop()?.toLowerCase() ?? "";
+    const rest = tokens.slice(idx + 1).join(" ");
+    if (verb === "sed" && /(^|\s)-i\b/.test(` ${rest}`)) return true;
+    if (verb === "install") return true;
+    if ((verb === "python" || verb === "python3") && /(^|\s)-(c|m)\b/i.test(` ${rest}`)) return true;
+    if (verb === "perl" && /(^|\s)-.*e\b/.test(` ${rest}`)) return true;
+    if (verb === "xargs") return true;
+    if (verb === "dd" && !/\bof=/.test(rest)) return true;
+  }
+  return false;
+}
+
 /** Best-effort static write-target extraction from a bash command string
  * (tgo-88fa evasion-battery-lite). Captures redirect targets (>/<</>>),
  * rm/mv/cp/tee/dd/touch/chmod/chown/ln/mkdir operands (flags skipped),
  * and synthesizes <cwd>/node_modules for package-install verbs.
  *
- * HONEST LIMIT (indirection limit): this is syntactic only — command
- * substitution, variable indirection, eval/exec wrappers, and runtime
- * effects are NOT statically provable. The OS-sandbox containment
+ * HONEST LIMIT (indirection limit + TOCTOU): this is syntactic only —
+ * command substitution, variable indirection, eval/exec wrappers, and
+ * runtime expansion are NOT statically provable, and check-time resolution
+ * races use-time reality (TOCTOU) — the known static-analysis limit.
+ * The OS-sandbox containment
  * (sandbox-exec/bwrap) is the NAMED ENHANCEMENT, not v1; the v1
  * compensating control is supervision (the pilot is user-watched) + the
  * full redacted audit. */
@@ -370,18 +459,18 @@ export class PermissionGate {
   constructor(private readonly policy: PolicyConfig) {}
 
   /** before_agent_start narrowing: restrict-only. Returns a subset — never adds. */
-  narrowTools(seat: SeatId, current: string[]): string[] {
+  narrowTools(seat: GateSeat, current: string[]): string[] {
     const allowed = new Set(this.seatTools(seat));
     return current.filter((t) => allowed.has(t));
   }
 
-  /** Single source of truth: the gate DERIVES its per-seat toolset from the seat config (F15 one-home) — no second list lives here. The gate holds NO fallback toolset list; the seat config is the sole source (a missing seat config fails closed under the deny floor). */
-  seatTools(seat: SeatId): string[] {
+  /** Single source of truth: the gate DERIVES its per-seat toolset from the seat config (F15 one-home) — no second list lives here. The gate holds NO fallback toolset list; the seat config is the sole source (a missing seat config fails closed under the deny floor). EXCEPTION (BAND-1): user-primary reads USER_PRIMARY_TOOLS (user keep-decision source), never the Writer config. */
+  seatTools(seat: GateSeat): string[] {
     return seatToolNames(seat);
   }
 
-  /** Structured audit note for a completed tool result (redacted, bounded). */
-  logResult(taskId: string, seat: SeatId, tool: string, outcome: PolicyOutcome, detail: string): void {
+  /** Structured audit note for a completed tool result (redacted, bounded). F2-PE-12 redaction applies here too: action/reason present, secret values absent. */
+  logResult(taskId: string, seat: GateSeat, tool: string, outcome: PolicyOutcome, detail: string): void {
     this.seq += 1;
     this.audit.push({
       seq: this.seq,
@@ -394,6 +483,7 @@ export class PermissionGate {
       targetsPreview: "",
       argsPreview: "",
       attemptCount: 1,
+      knownPassAlert: false,
     });
   }
 
@@ -438,34 +528,42 @@ export class PermissionGate {
       }
     }
 
-    // Writer bash policy (tgo-88fa shell-hurdle clearance). Guard layers:
+    // Writer + user-primary bash policy (tgo-88fa shell-hurdle clearance;
+    // BAND-1+BAND-2: user-primary is the fifth evaluation class for the
+    // primary session's non-beads calls, authorized by the user's
+    // keep-decision — never the Writer config). Guard layers:
     // envelope authority (traversal/scope above) -> protected-path
     // integrity floor on statically-extractable write-intent targets BEFORE
     // the per-seat ceiling (conservative deviation from F2-PE-12's
     // ceilings-then-integrity order; both layers deny, the integrity reason
-    // surfaces first) -> per-seat ceiling (writer seat only;
+    // surfaces first) -> per-seat ceiling (writer + user-primary allow;
     // Seeker/Expert/Dispatcher SEATS deny-log per the Seeker matrix
     // deny-unclassifiable rule; the typed wrappers cover its gaps; the
-    // Dispatcher routes execution through the Writer by design;
-    // PRIMARY-SESSION NOTE: the live bridge evaluates non-beads calls in
-    // the primary session under the writer audit seat — see the
-    // docs/PIN-RECORD.md primary-session carve-out disclosure) -> the full
-    // redacted audit (record). Compound/redirection/interpreter forms are
-    // NOT denied here (that battery governs shell-bounded only): the
-    // writer's shell is the implementer's shell under guard.
+    // Dispatcher routes execution through the Writer by design) -> the full
+    // redacted audit (record; BAND-3: denials audit too, redacted).
+    // Compound/redirection/interpreter forms are NOT denied here (that
+    // battery governs shell-bounded only): the writer/user-primary shell is
+    // the implementer's shell under guard. BAND-4: KNOWN-PASSES matches set
+    // knownPassAlert (metric only). BAND-5: the in-scope-install carve-out
+    // below is RESERVED for a future envelope install-scope field — not yet
+    // specified; installs deny by default in v1.
     if (toolClass === "shell-arbitrary") {
       const rawCommand = call.args["command"] ?? call.args["cmd"];
       if (typeof rawCommand !== "string" || rawCommand.trim().length === 0) {
         return this.record(call, [], "deny-and-log", BASH_MISSING_COMMAND_DENY_REASON);
       }
       const command = rawCommand;
+      const knownPass = isKnownPassCommand(command);
       const writeTargets = extractBashWriteTargets(command, call.cwd);
       // Installs deny only outside scope (the named pattern): an in-scope
       // install's synthesized node_modules target is exempt from the
       // protected screen below; every other write target is still screened.
+      // RESERVED (BAND-5): the in-scope-install carve-out is reserved for a
+      // future envelope install-scope field — not yet specified; installs
+      // deny by default in v1.
       const installing = isInstallCommand(command);
       if (installing && !inScope(writeTargets, call.scopePaths)) {
-        return this.record(call, writeTargets, "deny-and-log", "node_modules install outside approved scope denied");
+        return this.record(call, writeTargets, "deny-and-log", "node_modules install outside approved scope denied", false, knownPass);
       }
       const screened = installing ? writeTargets.filter((t) => !t.endsWith("/node_modules")) : writeTargets;
       const protectedWrite = screened.find(
@@ -477,15 +575,18 @@ export class PermissionGate {
           writeTargets,
           "deny-and-log",
           `bash write-intent to protected path ${protectedWrite} denied: static screen hit; use a typed alternative`,
+          false,
+          knownPass,
         );
       }
-      if (call.seat !== "writer") {
-        return this.record(call, writeTargets, "deny-and-log", NON_WRITER_BASH_DENY_REASON);
+      if (call.seat !== "writer" && call.seat !== USER_PRIMARY_SEAT) {
+        return this.record(call, writeTargets, "deny-and-log", NON_WRITER_BASH_DENY_REASON, false, knownPass);
       }
       if (!this.seatTools(call.seat).includes(call.tool)) {
-        return this.record(call, writeTargets, "deny-and-log", `${call.seat} holds no ${call.tool} grant: outside the seat toolset`);
+        return this.record(call, writeTargets, "deny-and-log", `${call.seat} holds no ${call.tool} grant: outside the seat toolset`, false, knownPass);
       }
-      return this.record(call, writeTargets, "allow", WRITER_BASH_ALLOW_REASON);
+      const allowReason = call.seat === USER_PRIMARY_SEAT ? USER_PRIMARY_BASH_ALLOW_REASON : WRITER_BASH_ALLOW_REASON;
+      return this.record(call, writeTargets, "allow", allowReason, false, knownPass);
     }
 
     // Shell-evasion battery (P-SHELL-15): compound, redirection, interpreter,
@@ -500,9 +601,11 @@ export class PermissionGate {
 
     // F2-Q6 explicit-instruction exception: config edits flow ONLY through the
     // validated mechanism — Dispatcher interprets, Writer applies, user-direct.
+    // BAND-1: user-primary (user keep-decision source) applies via the same
+    // validated mechanism; revocation rides a new user instruction (F2-PE-06).
     if (toolClass === "config") {
-      // F2-PE-06/08: Dispatcher interprets, WRITER applies. No other seat applies.
-      if (call.seat !== "writer") {
+      // F2-PE-06/08: Dispatcher interprets, WRITER or USER-PRIMARY applies. No other seat applies.
+      if (call.seat !== "writer" && call.seat !== USER_PRIMARY_SEAT) {
         return this.record(call, targets, "deny-and-log", `config change refused: ${call.seat} holds no apply authority; writer applies via the validated mechanism only`);
       }
       if (call.configChange !== undefined && this.validConfigChange(call.configChange, targets)) {
@@ -535,7 +638,10 @@ export class PermissionGate {
     return this.record(call, targets, "allow", `${call.seat} ${call.tool}/${call.operation} within verified mapping`);
   }
 
-  /** Returns a decision when the seat policy settles the call, else null. */
+  /** Returns a decision when the seat policy settles the call, else null.
+   * BAND-1: user-primary mirrors the writer policy branch (sole-editing
+   * semantics) under its own audit seat — authorization source stays the
+   * user keep-decision, never the Writer config. */
   private seatPolicy(call: GateToolCall, toolClass: ToolClass, targets: string[]): GateDecision | null {
     switch (call.seat) {
       case "dispatcher":
@@ -551,6 +657,15 @@ export class PermissionGate {
         }
         if (toolClass === "shell-bounded" || toolClass === "dispatch") {
           return this.record(call, targets, "deny-and-log", `writer holds no ${toolClass} authority`);
+        }
+        return null;
+      case "user-primary":
+        // User's own shell: writer-mirroring policy, user-decision source.
+        if (toolClass === "beads-mutation") {
+          return this.record(call, targets, "deny-and-log", "user-primary holds Beads reads only; mutation is dispatcher-exclusive");
+        }
+        if (toolClass === "shell-bounded" || toolClass === "dispatch") {
+          return this.record(call, targets, "deny-and-log", `user-primary holds no ${toolClass} authority`);
         }
         return null;
       case "seeker":
@@ -582,12 +697,18 @@ export class PermissionGate {
     );
   }
 
+  /** BAND-3: ALL gate outcomes leave audit records via this single choke
+   * point — allow, deny-and-log, deny-log-and-park, fail-closed — incl.
+   * traversal, protected-path, and missing-command denials. F2-PE-12
+   * redaction applies to denial records too: action/reason present,
+   * secret values absent (fixed key allowlist + value-pattern best-effort). */
   private record(
     call: GateToolCall,
     targets: string[],
     outcome: PolicyOutcome,
     reason: string,
     forcePark = false,
+    knownPassAlert = false,
   ): GateDecision {
     // Recurring-pattern escalation (F2-PE-04): threshold 3 same-DENIED attempts
     // per task parks. Only non-allow outcomes count — allows never increment.
@@ -616,6 +737,7 @@ export class PermissionGate {
       targetsPreview: redact(targets.join(", ")),
       argsPreview: safeArgsPreview(call.args),
       attemptCount: attempts,
+      knownPassAlert,
     });
     return { outcome: finalOutcome, reason: finalReason, parked, targets };
   }

@@ -7,14 +7,19 @@
 // Enforcement delegates to PermissionGate; this file only translates host
 // events into gate calls. It starts no processes, sockets, watchers, or timers.
 //
-// Seat model (tgo-88fa): the session seat is detected per call (pi-seat.ts).
-// A primary (user) session runs the Dispatcher seat: it gets the assembled
-// Dispatcher prompt core and the F9 bootstrap. Tool-call enforcement keeps
-// auditing as the writer seat (PI_TOOL_SEAT): Pi runs one model that both
-// edits artifacts and manages beads, so flipping the gate seat to dispatcher
-// would deny every edit/write call in a primary session. The probe reports
-// both seats to keep the split visible. Beads calls alone evaluate under
-// the session seat (Dispatcher-owned typed mutations, F4-BS-03); the F18
+// Seat model (tgo-88fa; BAND-1+BAND-2): the session seat is detected per
+// call (pi-seat.ts). A primary (user) session runs the Dispatcher seat:
+// it gets the assembled Dispatcher prompt core and the F9 bootstrap.
+// Tool-call enforcement audits primary-session non-beads calls (incl. bash)
+// as the fifth evaluation class "user-primary" — authorized by the user's
+// recorded keep-decision (F2-PE-01, PIN-RECORD.md §§15-17), never the Writer
+// config; revocation rides a new user instruction (F2-PE-06). Guard layers
+// match the writer screen in full; audit keys to user-primary, never writer.
+// Pi runs one model that both edits artifacts and manages beads, so flipping
+// the gate seat to dispatcher would deny every edit/write call in a primary
+// session. The probe reports both seats to keep the split visible. Beads
+// calls alone evaluate under the session seat (Dispatcher-owned typed
+// mutations, F4-BS-03); the F18
 // tracker statusline refreshes on session events plus manual probe runs.
 // Per-seat tool exposure (Pi 0.99.x): session_start narrows the active
 // (model-declared) tools to the session seat's seat-config set via
@@ -34,7 +39,7 @@ import { appendFileSync } from "node:fs";
 import { Type } from "typebox";
 import { BEADS_MUTATION_TOOLS } from "./beads/index.js";
 import type { PolicyConfig, SeatId } from "./config.js";
-import { PermissionGate, seatToolNames } from "./permission-gate.js";
+import { PermissionGate, USER_PRIMARY_SEAT, seatToolNames } from "./permission-gate.js";
 import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
 import { buildDispatchTaskTool } from "./pi-delegate.js";
 import { buildGitTools } from "./pi-git.js";
@@ -49,8 +54,9 @@ const PI_BRIDGE_POLICY: PolicyConfig = {
   scopedExceptions: [],
 };
 
-/** Acting tool seat for gate audit/enforcement (see module note). */
-const PI_TOOL_SEAT = "writer" as const;
+/** Primary-session non-beads audit seat (BAND-1+BAND-2): the user-primary
+ * evaluation class — user keep-decision source, never the Writer config. */
+const PI_TOOL_SEAT = USER_PRIMARY_SEAT;
 
 /** Living-spec pointer: revision pending, never invented (mirrors index.ts). */
 const LIVING_SPEC_POINTER = "dispatch-spec rev pending";
@@ -235,7 +241,8 @@ function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext)
 function onToolCall(event: ToolCallEvent, ctx: ExtensionContext): { block: boolean; reason: string } | undefined {
   // Primary: beads calls evaluate under the SESSION seat (Dispatcher owns
   // the typed mutations, F4-BS-03) with the current-project tracker scope
-  // (F18-VT-06); every other tool keeps the writer audit seat. Spawned
+  // (F18-VT-06); every other tool evaluates as user-primary (BAND-1+BAND-2:
+  // user keep-decision source, audit keys to user-primary). Spawned
   // (--no-session + DISPATCH_SEAT): EVERY call evaluates under the spawn
   // seat, so the seat policy holds in the spawned session.
   const primary = isPrimarySession(ctx);
@@ -268,9 +275,15 @@ function onToolResult(event: ToolResultEvent, ctx: ExtensionContext): void {
   if ((BEADS_MUTATION_TOOLS as readonly string[]).includes(event.toolName)) {
     pokeTrackerStatus(ctx, ctx.cwd, false);
   }
+  // BAND-2 attribution: primary non-beads results key to user-primary,
+  // primary beads to the session seat, spawned calls to the spawn seat —
+  // never recorded as writer-seat actions.
+  const primary = isPrimarySession(ctx);
+  const sessionSeat = seatForSession(ctx);
+  const isBeadsTool = event.toolName.startsWith("beads_");
   attachedGate().logResult(
     event.toolCallId,
-    PI_TOOL_SEAT,
+    primary ? (isBeadsTool ? sessionSeat : PI_TOOL_SEAT) : sessionSeat,
     event.toolName,
     event.isError ? "deny-and-log" : "allow",
     `pi tool_result isError=${String(event.isError)}`,
@@ -325,7 +338,7 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
         content: [
           {
             type: "text",
-            text: `${base}; session seat=${seat} (tool audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}`,
+            text: `${base}; session seat=${seat} (primary non-beads audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}`,
           },
         ],
         details: undefined,
