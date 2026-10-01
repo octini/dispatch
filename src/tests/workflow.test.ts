@@ -3,8 +3,11 @@
 // fake spawn runner; no pi subprocess, no network.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { classifyWork, reclassify, routeTier, routeTierReview, composeReviewKindForTier } from "../workflow/index.js";
+import { classifyWork, reclassify, routeTier, routeTierReview, composeReviewKindForTier, composeBaseTier, recomputeEffectiveTier, SIGNAL_BASE_TIERS, type TierSignal } from "../workflow/index.js";
 import {
   checkCombinedApproval,
   needsReapproval,
@@ -17,13 +20,14 @@ import {
   checkWaiverScope,
   checkCrossHolds,
   authorizeDispatch,
+  invalidateOrphanedVerdicts,
   type CombinedApproval,
   type DeviationNotice,
   NEVER_WAIVE,
 } from "../workflow/gates.js";
 import { checkStandardRecord, checkHeavyRecord, checkCompactRecord } from "../workflow/records.js";
 import { buildCouncilSink } from "../council/sink.js";
-import { createDelegateLedger, runDelegate, buildDispatchTaskTool, type SpawnRunner } from "../pi-delegate.js";
+import { createDelegateLedger, runDelegate, buildDispatchTaskTool, probeGitReversible, type SpawnRunner } from "../pi-delegate.js";
 import { buildPromptCore } from "../prompt.js";
 import * as dispatcher from "../seats/dispatcher.js";
 
@@ -37,6 +41,7 @@ function tinyEvidence() {
 
 function approval(over: Partial<CombinedApproval> = {}): CombinedApproval {
   return {
+    taskId: "t1", specRevision: "dispatch-spec rev pending",
     requirementsRevision: "req-r2", planRevision: "plan-r1",
     requirementsText: "requirements", executionPlan: "plan",
     expertCoversRequirements: true, expertCoversPlan: true,
@@ -480,8 +485,11 @@ describe("F3 delegate path: the authority gates fire before spawn", () => {
     assert.match(noApproval.text, /not launched/);
     assert.match(noApproval.text, /F3-SD-01/);
     assert.equal(noApproval.calls, 0);
+    // F3-TIER-01: tiny with no stated touch set raises to standard first, so
+    // the park names the SD-01 approval (fail-closed before the compact path).
     const tinyNoCompact = await runToolParams({ ...base, tier: "tiny" });
-    assert.match(tinyNoCompact.text, /compact revision-bound record/);
+    assert.match(tinyNoCompact.text, /tier raised tiny to standard/);
+    assert.match(tinyNoCompact.text, /F3-SD-01/);
     assert.equal(tinyNoCompact.calls, 0);
     const toolApproval = {
       requirementsRevision: "req-r2", planRevision: "plan-r1", requirementsText: "r",
@@ -504,5 +512,314 @@ describe("F3 delegate path: the authority gates fire before spawn", () => {
   it("authorizeDispatch joins approval, continuation, and waiver bar", () => {
     assert.deepEqual(authorizeDispatch({ tier: "standard", approval: approval(), compact: null, impact: null, waiverKinds: [] }), { proceed: true });
     assert.throws(() => authorizeDispatch({ tier: "standard", approval: null, compact: null, impact: null, waiverKinds: [] }));
+  });
+});
+
+describe("F3-TIER-01: the execute path recomputes the tier (raise-only)", () => {
+  function sig(over: Record<string, unknown> = {}) {
+    return {
+      touchSetText: "src/a.ts", envelopeText: "src/a.ts\nimplement\nr\nc", externalServices: false,
+      irreversibleEffects: false, ambiguous: false, gitReversible: null as boolean | null, ...over,
+    };
+  }
+  it("a tiny claim over a wide touch set RAISES to standard (the bypass fails closed)", () => {
+    const r = recomputeEffectiveTier("tiny", sig({ touchSetText: "src/a.ts, src/b.ts, src/c.ts" }));
+    assert.equal(r.tier, "standard");
+    assert.equal(r.raised, true);
+  });
+  it("a tiny claim over an unstated touch set RAISES (no named set, no tiny)", () => {
+    const r = recomputeEffectiveTier("tiny", sig({ touchSetText: "(touch set unstated — scope stays shut until stated)" }));
+    assert.equal(r.tier, "standard");
+    assert.equal(r.raised, true);
+  });
+  it("protected-path overlap RAISES a tiny claim to heavy", () => {
+    const r = recomputeEffectiveTier("tiny", sig({ envelopeText: "src/a.ts\nwrite /.env\nr\nc" }));
+    assert.equal(r.tier, "heavy");
+    assert.equal(r.raised, true);
+  });
+  it("a non-revert-clean tree RAISES a tiny claim (the git-state signal)", () => {
+    const r = recomputeEffectiveTier("tiny", sig({ gitReversible: false }));
+    assert.equal(r.tier, "standard");
+    assert.equal(r.raised, true);
+  });
+  it("attested blast/ambiguity flags raise through MAX composition", () => {
+    assert.equal(recomputeEffectiveTier("tiny", sig({ externalServices: true })).tier, "heavy");
+    assert.equal(recomputeEffectiveTier("tiny", sig({ irreversibleEffects: true })).tier, "heavy");
+    assert.equal(recomputeEffectiveTier("tiny", sig({ ambiguous: true })).tier, "standard");
+  });
+  it("recomputation never LOWERS: heavy stays heavy on tiny signals", () => {
+    const r = recomputeEffectiveTier("heavy", sig());
+    assert.equal(r.tier, "heavy");
+    assert.equal(r.raised, false);
+    assert.equal(recomputeEffectiveTier("standard", sig()).tier, "standard");
+  });
+  it("a clean single-file claim passes through unraised", () => {
+    const r = recomputeEffectiveTier("tiny", sig({ gitReversible: true }));
+    assert.equal(r.tier, "tiny");
+    assert.equal(r.raised, false);
+  });
+  it("the git probe abstains outside a repo (never blocks on its own)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "probe-"));
+    try {
+      assert.equal(probeGitReversible(dir, ["f.ts"]), null);
+      assert.equal(probeGitReversible(dir, []), null);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("runDelegate raises a tiny-labeled wide-touch spawn before the gates (fail-closed)", async () => {
+    const REPORT = "STATUS: done\nCHANGES: none\nVERIFIED: file bytes\nGAPS: none";
+    const runner: SpawnRunner = {
+      start() {
+        return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: REPORT, err: "" }), kill() {} };
+      },
+    };
+    const text = await runDelegate(runner, createDelegateLedger(), new Map(), {
+      envelope: {
+        taskId: "t1", seat: "writer" as const, objective: "implement", touchSet: "src/a.ts, src/b.ts, src/c.ts",
+        requirements: "r", evidence: "e", omissions: "o", constraints: "c",
+        returnContract: "", repairCycle: 0, specRevision: "dispatch-spec rev pending",
+      },
+      cwd: "/tmp",
+      workflow: {
+        tier: "tiny", approval: null,
+        compact: {
+          revision: "dispatch-spec rev pending", intent: "rename flags", boundaries: "touches three files",
+          acceptance: "unit test green", beadsLink: "bd-7a",
+          tinyJustification: "bounded-touch-set files; explicit-transformation rename; reversibility revert-clean; deterministic-verification unit test",
+          tasksMdEntry: false,
+        },
+        impact: null, waiverKinds: [],
+      },
+    });
+    assert.match(text, /not launched/);
+    assert.match(text, /tier raised tiny to standard/);
+    assert.match(text, /F3-SD-01/);
+  });
+  it("dispatch_task refuses the tiny bypass at the tool path (no spawn)", async () => {
+    function ctx(): ExtensionContext {
+      return { mode: "tui", cwd: "/tmp", hasUI: false, sessionManager: { getSessionFile: () => "/home/u/.pi/agent/sessions/x.jsonl" } } as unknown as ExtensionContext;
+    }
+    let calls = 0;
+    const runner: SpawnRunner = {
+      start() {
+        calls += 1;
+        return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: "STATUS: x\nCHANGES: y\nVERIFIED: z\nGAPS: w", err: "" }), kill() {} };
+      },
+    };
+    const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+    const exec = tool.execute as (...a: unknown[]) => Promise<{ content: Array<{ text: string }> }>;
+    const res = await exec("t", {
+      seat: "writer", taskId: "t1", objective: "implement", tier: "tiny",
+      touchSet: "src/a.ts, src/b.ts",
+      compact: {
+        revision: "dispatch-spec rev pending", intent: "rename", boundaries: "two files",
+        acceptance: "unit green", tinyJustification: "bounded-touch-set files; explicit-transformation rename; reversibility revert-clean; deterministic-verification unit test", beadsLink: "bd-7a",
+      },
+    }, undefined, undefined, ctx());
+    const text = res.content[0]?.text ?? "";
+    assert.match(text, /not launched/);
+    assert.match(text, /tier raised tiny to standard/);
+    assert.equal(calls, 0, "the bypass attempt launches nothing");
+  });
+});
+
+describe("F3-PREC-04: per-signal base tiers compose by MAX (spec-grounded)", () => {
+  it("the composition table grounds every base in the spec tier text", () => {
+    assert.deepEqual(SIGNAL_BASE_TIERS, {
+      "wide-touch-set": "standard",
+      "protected-paths": "heavy",
+      "external-services": "heavy",
+      "irreversible-effects": "heavy",
+      "ambiguity": "standard",
+      "transformation-unstated": "standard",
+      "no-deterministic-verification": "standard",
+      "not-revert-clean": "standard",
+    });
+  });
+  it("MAX composition: no signal lowers another signal's requirement", () => {
+    const cases: Array<[TierSignal[], "tiny" | "standard" | "heavy"]> = [
+      [[], "tiny"],
+      [["wide-touch-set"], "standard"],
+      [["ambiguity"], "standard"],
+      [["transformation-unstated"], "standard"],
+      [["no-deterministic-verification"], "standard"],
+      [["not-revert-clean"], "standard"],
+      [["protected-paths"], "heavy"],
+      [["external-services"], "heavy"],
+      [["irreversible-effects"], "heavy"],
+      [["wide-touch-set", "external-services"], "heavy"],
+      [["ambiguity", "protected-paths"], "heavy"],
+    ];
+    for (const [signals, expected] of cases) {
+      assert.equal(composeBaseTier(signals), expected, signals.join("+") || "no signals");
+    }
+  });
+  it("classifyWork agrees with the table on every signal alone", () => {
+    const tinyLike = {
+      touchSet: ["src/a.ts"], boundedTouchSet: true, explicitTransformation: true,
+      reversible: true, deterministicVerification: true, touchesProtectedPaths: false,
+      externalServices: false, irreversibleEffects: false, ambiguous: false,
+    };
+    assert.equal(classifyWork({ ...tinyLike, boundedTouchSet: false, touchSet: ["src/a.ts", "src/b.ts"] }).tier, "standard");
+    assert.equal(classifyWork({ ...tinyLike, touchesProtectedPaths: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyLike, externalServices: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyLike, irreversibleEffects: true }).tier, "heavy");
+    assert.equal(classifyWork({ ...tinyLike, ambiguous: true }).tier, "standard");
+    assert.equal(classifyWork({ ...tinyLike, explicitTransformation: false }).tier, "standard");
+    assert.equal(classifyWork({ ...tinyLike, deterministicVerification: false }).tier, "standard");
+    assert.equal(classifyWork({ ...tinyLike, reversible: false }).tier, "standard");
+  });
+});
+
+describe("F3-APPR-02: the approval record re-validates at spawn", () => {
+  const REPORT = "STATUS: done\nCHANGES: none\nVERIFIED: file bytes\nGAPS: none";
+  function fakeRunner(): SpawnRunner {
+    return {
+      start() {
+        return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: REPORT, err: "" }), kill() {} };
+      },
+    };
+  }
+  function req(over: Record<string, unknown> = {}) {
+    return {
+      envelope: {
+        taskId: "t1", seat: "writer" as const, objective: "implement", touchSet: "src/a.ts",
+        requirements: "r", evidence: "e", omissions: "o", constraints: "c",
+        returnContract: "", repairCycle: 0, specRevision: "dispatch-spec rev pending",
+      },
+      cwd: "/tmp",
+      ...over,
+    };
+  }
+  it("a record bound to another task DENIES as stale", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: { tier: "standard", approval: approval({ taskId: "other-task" }), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(text, /not launched/);
+    assert.match(text, /stale approval/);
+  });
+  it("a record bound to another revision DENIES as stale", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: { tier: "standard", approval: approval({ specRevision: "old-rev" }), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(text, /not launched/);
+    assert.match(text, /stale approval/);
+  });
+  it("an unbound record (empty task/revision) DENIES at the gate", () => {
+    assert.throws(() => authorizeDispatch({
+      tier: "standard", approval: approval({ taskId: "", specRevision: "" }), compact: null, impact: null, waiverKinds: [],
+    }), /task id and the spec revision/);
+  });
+  it("a replayed record DENIES: the second spawn on the same record refuses", async () => {
+    const ledger = createDelegateLedger();
+    const first = await runDelegate(fakeRunner(), ledger, new Map(), req({
+      workflow: { tier: "standard", approval: approval(), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(first, /returned report/);
+    const second = await runDelegate(fakeRunner(), ledger, new Map(), req({
+      workflow: { tier: "standard", approval: approval(), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(second, /not launched/);
+    assert.match(second, /approval already consumed — re-approve/);
+  });
+  it("a fresh approval for the same task and revision spawns (no false replay)", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(), req({
+      workflow: { tier: "standard", approval: approval(), compact: null, impact: null, waiverKinds: [] },
+    }));
+    assert.match(text, /returned report/);
+  });
+});
+
+describe("F3-HOLD-05: INVALIDATED markers and the headless fallback proof", () => {
+  it("orphaned verdicts carry the EXPLICIT INVALIDATED marker (never live)", () => {
+    const marked = invalidateOrphanedVerdicts(
+      [{ verdictId: "v1", revision: "spec-r2" }, { verdictId: "v2", revision: "spec-r2" }],
+      "context expansion recorded",
+    );
+    assert.equal(marked.length, 2);
+    for (const m of marked) {
+      assert.equal(m.status, "INVALIDATED");
+      assert.match(m.reason, /INVALIDATED/);
+      assert.match(m.reason, /never reads as live/);
+    }
+  });
+  it("headless council fallback: temp-dir exercise denies by default with CANDIDATE disclosure, never approves", () => {
+    const dir = mkdtempSync(join(tmpdir(), "council-fallback-"));
+    try {
+      const caseFile = join(dir, "case-t9.json");
+      writeFileSync(caseFile, JSON.stringify({ caseId: "t9", findings: [{ claim: "wide touch set", attribution: "none" as const, sources: [] }] }));
+      const live = JSON.parse(readFileSync(caseFile, "utf-8")) as { caseId: string; findings: Array<{ claim: string; attribution: "none"; sources: string[] }> };
+      const sink = buildCouncilSink();
+      const out = sink.conveneDesignated({ caseId: live.caseId, findings: live.findings });
+      assert.equal(out.convened, false, "deny by default: no verdict without live lenses");
+      const disclosure = sink.lastDisclosure() ?? "";
+      assert.match(disclosure, /CANDIDATE/);
+      assert.match(disclosure, /escalates to the user/);
+      assert.match(disclosure, /never approves/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SD-05 Beads-link validation: broken/forged links deny the tiny path", () => {
+  const REPORT = "STATUS: done\nCHANGES: none\nVERIFIED: file bytes\nGAPS: none";
+  function fakeRunner(): SpawnRunner {
+    return {
+      start() {
+        return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: REPORT, err: "" }), kill() {} };
+      },
+    };
+  }
+  function tinyReq(beadsLink: string, compactOver: Record<string, unknown> = {}, lookup: (id: string) => { reachable: boolean; exists: boolean; linkedTaskRef: string | null }) {
+    return {
+      envelope: {
+        taskId: "t1", seat: "writer" as const, objective: "implement", touchSet: "src/a.ts",
+        requirements: "r", evidence: "e", omissions: "o", constraints: "c",
+        returnContract: "", repairCycle: 0, specRevision: "dispatch-spec rev pending",
+      },
+      cwd: "/tmp",
+      beadsLinkLookup: lookup,
+      workflow: {
+        tier: "tiny" as const, approval: null,
+        compact: {
+          revision: "dispatch-spec rev pending", intent: "rename one flag", boundaries: "touches src/a.ts only",
+          acceptance: "unit test green", beadsLink,
+          tinyJustification: "bounded-touch-set single file; explicit-transformation rename; reversibility revert-clean; deterministic-verification unit test",
+          tasksMdEntry: false as const, ...compactOver,
+        },
+        impact: null, waiverKinds: [] as string[],
+      },
+    };
+  }
+  it("a broken link (no such issue) DENIES the tiny path", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(),
+      tinyReq("bd-gone", {}, () => ({ reachable: true, exists: false, linkedTaskRef: null })));
+    assert.match(text, /not launched/);
+    assert.match(text, /broken/);
+  });
+  it("a forged link (another task's issue) DENIES the tiny path", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(),
+      tinyReq("bd-9", {}, () => ({ reachable: true, exists: true, linkedTaskRef: "other-task" })));
+    assert.match(text, /not launched/);
+    assert.match(text, /forgery refused/);
+  });
+  it("an unreachable Beads store DENIES the tiny path (fail-closed)", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(),
+      tinyReq("bd-9", {}, () => ({ reachable: false, exists: false, linkedTaskRef: null })));
+    assert.match(text, /not launched/);
+    assert.match(text, /unreachable/);
+  });
+  it("a stale compact revision DENIES the tiny path", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(),
+      tinyReq("bd-9", { revision: "old-rev" }, () => ({ reachable: true, exists: true, linkedTaskRef: "t1" })));
+    assert.match(text, /not launched/);
+    assert.match(text, /stale/);
+  });
+  it("a live matching link OPENS the tiny path", async () => {
+    const text = await runDelegate(fakeRunner(), createDelegateLedger(), new Map(),
+      tinyReq("bd-9", {}, () => ({ reachable: true, exists: true, linkedTaskRef: "t1" })));
+    assert.match(text, /returned report/);
   });
 });

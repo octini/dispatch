@@ -1592,4 +1592,4 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 
 ## F3 live-path enforcement — designated composition (2026-10-01)
 
-- F16 designated-class expansion approved by user directive 2026-09-30 ("large projects should be subjected to all of that and maybe even more" — the user message): heavy-tier task reviews are designated-class; standard/tiny reviews keep their existing classes. The council convenes for heavy reviews per F16-RC-04; standard keeps the review gate without the council; tiny keeps the Dispatcher's own verification. Recorded composition only — no invented rules beyond it (issue tgo-zquf).
+- F16-Q8 designated-class expansion — EXPLICIT USER GRANT: the user's directive 2026-09-30 ('large projects should be subjected to all of that and maybe even more') is recorded as the user's explicit approval for heavy-tier task reviews joining the designated review class (the council convenes for them); standard/tiny reviews keep their existing classes (routine — the review gate without the council; tiny — the Dispatcher's own verification). Recorded composition only — no invented rules beyond it (issue tgo-zquf).

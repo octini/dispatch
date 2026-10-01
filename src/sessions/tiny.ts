@@ -45,6 +45,55 @@ export function checkCompactRecord(rec: TinyCompactRecord): { present: true } {
   return { present: true };
 }
 
+// --- Beads-link validation (F3-SD-05; band proof SD-05) ---------------------------
+// The tiny compact record's Beads-link field is validated live at spawn: the
+// linked issue must exist AND match the task. A broken or forged link denies
+// the tiny path — fail closed, never a silent bypass.
+/** Live Beads-link state behind the forgery check (tests inject fakes; the
+ * tool path reads it live via `bd show`). */
+export interface BeadsLinkLive {
+  reachable: boolean;
+  exists: boolean;
+  /** Task token the live issue names (the `task:<id>` convention), if any. */
+  linkedTaskRef: string | null;
+}
+
+/** Parse the link field to a Beads issue id; null when malformed. */
+export function parseBeadsId(beadsLink: string): string | null {
+  const id = beadsLink.trim();
+  if (id === "" || !/^[A-Za-z0-9][\w.:/-]*$/.test(id)) return null;
+  return id;
+}
+
+/** Validate the compact record's Beads link at spawn: malformed, unreachable,
+ * broken, stale (record revision != spawn revision), or forged (the live
+ * issue names another task) links all DENY the tiny path. */
+export function validateTinyBeadsLink(
+  compact: TinyCompactRecord,
+  taskId: string,
+  specRevision: string,
+  lookup: (issueId: string) => BeadsLinkLive,
+): { verified: true } {
+  const id = parseBeadsId(compact.beadsLink);
+  if (id === null) {
+    throw new Error(`tiny path denied: malformed Beads link ${JSON.stringify(compact.beadsLink)} — the compact record must link its Beads issue (F3-SD-05)`);
+  }
+  const live = lookup(id);
+  if (!live.reachable) {
+    throw new Error(`tiny path denied: Beads unreachable for link ${id} — the link verifies before the tiny path opens (F3-SD-05)`);
+  }
+  if (!live.exists) {
+    throw new Error(`tiny path denied: Beads link ${id} is broken — no such issue, the forgery check fails (F3-SD-05)`);
+  }
+  if (compact.revision !== specRevision) {
+    throw new Error(`tiny path denied: compact record revision ${compact.revision} is stale for spawn revision ${specRevision} — re-file (F3-SD-05/F3-SD-07)`);
+  }
+  if (live.linkedTaskRef !== null && live.linkedTaskRef !== taskId) {
+    throw new Error(`tiny path denied: Beads link ${id} names task ${live.linkedTaskRef}, not ${taskId} — forgery refused (F3-SD-05)`);
+  }
+  return { verified: true };
+}
+
 /** Deviation signal: wider scope, new acceptance, or changed consequences. */
 export interface DeviationSignal {
   widerScope: boolean;

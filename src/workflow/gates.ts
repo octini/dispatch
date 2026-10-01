@@ -18,8 +18,15 @@ export interface ConsequentialChoice {
 /** F3-SD-01 combined requirements-plus-execution-plan approval. The gate
  * packet holds the requirements text, the execution plan, the consequential
  * choices, and Expert review(s) covering BOTH artifacts. The approval
- * record names the covered revisions of requirements and plan. */
+ * record names the covered revisions of requirements and plan. F3-APPR-02:
+ * the record is bound to the task id AND the spec revision it was granted
+ * for — the spawn re-validates the binding (staleness check), and the record
+ * is consumed at spawn (replay protection). */
 export interface CombinedApproval {
+  /** Task the approval was granted for (host-bound at the tool path). */
+  taskId: string;
+  /** Spec revision the approval was granted for (host-bound at the tool path). */
+  specRevision: string;
   requirementsRevision: string;
   planRevision: string;
   requirementsText: string;
@@ -48,6 +55,9 @@ export function checkCombinedApproval(tier: WorkTier, approval: CombinedApproval
   }
   if (approval.requirementsRevision === "" || approval.planRevision === "") {
     throw new Error("approval refused: the record must name the covered revisions of requirements and plan (F3-SD-01)");
+  }
+  if (approval.taskId === "" || approval.specRevision === "") {
+    throw new Error("approval refused: the record must bind the task id and the spec revision it was granted for (F3-SD-01/F3-APPR-02)");
   }
   if (!approval.expertCoversRequirements || !approval.expertCoversPlan) {
     throw new Error("implementation refused: Expert review must cover BOTH requirements and plan (F3-SD-01)");
@@ -407,7 +417,36 @@ export function checkCrossHolds(holds: CrossHolds): { hold: true } {
   return { hold: true };
 }
 
+// --- Orphaned-verdict invalidation (F3-HOLD-05) ----------------------------------
+// Expansion-orphaned verdicts carry the EXPLICIT INVALIDATED marker — never
+// just "orphaned" — so a stale verdict never reads as live.
+
+export interface OrphanedVerdict {
+  verdictId: string;
+  revision: string;
+}
+
+export interface InvalidatedVerdict {
+  verdictId: string;
+  status: "INVALIDATED";
+  reason: string;
+}
+
+/** Stamp every orphaned verdict INVALIDATED with the cause named. Pure. */
+export function invalidateOrphanedVerdicts(verdicts: OrphanedVerdict[], cause: string): InvalidatedVerdict[] {
+  return verdicts.map((v) => ({
+    verdictId: v.verdictId,
+    status: "INVALIDATED" as const,
+    reason: `INVALIDATED — verdict ${v.verdictId} for revision ${v.revision} no longer stands: ${cause} (F3-SD-12/F1-AR-14; a stale verdict never reads as live)`,
+  }));
+}
+
 // --- Delegate-path authorization ------------------------------------------------
+
+/** Spawn-consumption key for an approval record (F3-APPR-02 replay protection). */
+export function approvalKey(taskId: string, approval: CombinedApproval): string {
+  return `approval:${taskId}:${approval.specRevision}:${approval.requirementsRevision}:${approval.planRevision}`;
+}
 
 export interface DispatchGateContext {
   tier: WorkTier;
@@ -415,6 +454,8 @@ export interface DispatchGateContext {
   compact: TinyCompactRecord | null;
   impact: RevisionImpact | null;
   waiverKinds: string[];
+  /** F3-TIER-01: set when the execute path raised the claimed tier. */
+  tierRaiseNote?: string | undefined;
 }
 
 /** The combined delegate-path check: SD-01 approval, SD-07 continuation,

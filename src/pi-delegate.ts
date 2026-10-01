@@ -15,22 +15,23 @@
 // Writer = edit/write/read/beads-read; Seeker = read-only + bounded shell;
 // Expert = read + review. SECURITY: spawn env passes through untouched and
 // is never logged — credential values never print.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
 import {
+  approvalKey,
   authorizeDispatch,
   type CombinedApproval,
   type DispatchGateContext,
   type RevisionImpact,
 } from "./workflow/gates.js";
-import { classifyWork, WORK_TIERS, type ClassificationEvidence, type WorkTier } from "./workflow/classification.js";
+import { classifyWork, WORK_TIERS, parseTouchEntries, recomputeEffectiveTier, type ClassificationEvidence, type WorkTier } from "./workflow/classification.js";
 import { checkHeavyRecord, checkStandardRecord } from "./workflow/records.js";
 import { composeReviewKindForTier, routeTierReview } from "./workflow/routing.js";
 import { buildCouncilSink } from "./council/sink.js";
-import type { TinyCompactRecord } from "./sessions/tiny.js";
-import { BD_OUTPUT_BOUND } from "./pi-beads.js";
+import { validateTinyBeadsLink, type BeadsLinkLive, type TinyCompactRecord } from "./sessions/tiny.js";
+import { BD_OUTPUT_BOUND, parseBdIssues, realBdRunner } from "./pi-beads.js";
 import { seatToolNames } from "./permission-gate.js";
 import { seatForSession } from "./pi-seat.js";
 
@@ -106,10 +107,50 @@ export interface DelegateLedger {
   completed: number;
   repairUsed: Record<string, number>;
   cancelled: string[];
+  /** F3-APPR-02 replay protection: approval keys consumed at spawn. */
+  consumedApprovals: string[];
 }
 
 export function createDelegateLedger(): DelegateLedger {
-  return { active: [], completed: 0, repairUsed: {}, cancelled: [] };
+  return { active: [], completed: 0, repairUsed: {}, cancelled: [], consumedApprovals: [] };
+}
+
+/** Live git reversibility probe (F3-TIER-01): true = the touch entries are
+ * tracked and unmodified (a clean tracked revert restores them); false = dirty
+ * or untracked; null = unknown (not a repo, git missing — abstains, never
+ * lowers, never blocks on its own). SECURITY: no output printed. */
+export function probeGitReversible(cwd: string, touchEntries: string[]): boolean | null {
+  if (touchEntries.length === 0) return null;
+  try {
+    const status = spawnSync("git", ["status", "--porcelain", "--", ...touchEntries], { cwd, encoding: "utf-8", timeout: 5000 });
+    if (status.status !== 0) return null;
+    const tracked = spawnSync("git", ["ls-files", "--", ...touchEntries], { cwd, encoding: "utf-8", timeout: 5000 });
+    if (tracked.status !== 0) return null;
+    const dirty = String(status.stdout ?? "").trim() !== "";
+    const trackedSet = new Set(String(tracked.stdout ?? "").split("\n").map((s) => s.trim()).filter((s) => s.length > 0));
+    const allTracked = touchEntries.every((e) => trackedSet.has(e) || trackedSet.has(e.replace(/^\.\//, "")));
+    if (dirty || !allTracked) return false;
+    return true;
+  } catch {
+    return null;
+  }
+}
+
+/** Live Beads-link lookup for the tiny path (band proof SD-05): `bd show`
+ * against the real runner; the linked issue must exist with the exact claimed
+ * id. The task token follows the `task:<id>` title convention when present.
+ * SECURITY: bd output is matched, never printed. */
+export function liveBeadsLinkLookup(cwd: string): (issueId: string) => BeadsLinkLive {
+  return (issueId: string) => {
+    const r = realBdRunner.run(["show", issueId, "--json"], cwd);
+    const found = parseBdIssues(r.out).find((i) => i.id === issueId) ?? null;
+    if (found === null) {
+      if (!r.ok) return { reachable: false, exists: false, linkedTaskRef: null };
+      return { reachable: true, exists: false, linkedTaskRef: null };
+    }
+    const m = /task:([A-Za-z0-9][\w.-]*)/.exec(found.title);
+    return { reachable: true, exists: true, linkedTaskRef: m?.[1] ?? null };
+  };
 }
 
 export type BudgetVerdict = { spawn: true } | { parked: string };
@@ -289,6 +330,9 @@ export interface DelegateRequest {
    * plan/requirements task spawns first (tiny with its compact record); the
    * approval records per SD-01; then the implementation spawn carries it. */
   workflow?: DispatchGateContext;
+  /** SD-05 Beads-link forgery check for the tiny path (tests inject fakes;
+   * the tool path reads live). Absent = shape-only check as before. */
+  beadsLinkLookup?: (issueId: string) => BeadsLinkLive;
 }
 
 export async function runDelegate(
@@ -307,10 +351,47 @@ export async function runDelegate(
   if (req.workflow === undefined) {
     return `refuse: dispatch_task ${env.taskId} not launched — no workflow context: the Dispatcher classifies every task tiny|standard|heavy with the approval/record references before dispatching (F3-SD-01/SD-05)`;
   }
+  // F3-TIER-01: independently recompute the tier floor from the envelope
+  // observables (touch-set size, protected-path overlap; unattested flags
+  // abstain here — the tool path enforces those). The effective tier is the
+  // MAX: a claimed tier can only be RAISED, never lowered.
+  const recomputed = recomputeEffectiveTier(req.workflow.tier, {
+    touchSetText: env.touchSet,
+    envelopeText: [env.touchSet, env.objective, env.requirements, env.constraints].join("\n"),
+    externalServices: false,
+    irreversibleEffects: false,
+    ambiguous: false,
+    gitReversible: null,
+  });
+  const workflow: DispatchGateContext = recomputed.raised
+    ? { ...req.workflow, tier: recomputed.tier, tierRaiseNote: `tier raised ${req.workflow.tier} to ${recomputed.tier} on recomputed signals (${recomputed.reasons.join("; ")}) (F3-TIER-01)` }
+    : req.workflow;
+  const raiseSuffix = workflow.tierRaiseNote !== undefined ? ` — ${workflow.tierRaiseNote}` : "";
+  // F3-APPR-02: re-validate the approval binding at spawn (task id AND
+  // revision must match the current spawn; a mismatch denies as stale).
+  if (workflow.approval !== null) {
+    if (workflow.approval.taskId !== env.taskId || workflow.approval.specRevision !== env.specRevision) {
+      return `refuse: dispatch_task ${env.taskId} not launched — stale approval: the record binds task ${workflow.approval.taskId} revision ${workflow.approval.specRevision}, the spawn is task ${env.taskId} revision ${env.specRevision} — re-approve (F3-SD-01/F3-APPR-02)`;
+    }
+    // F3-APPR-02 replay protection: the record is consumed at spawn — a
+    // second spawn on the same record denies.
+    if (ledger.consumedApprovals.includes(approvalKey(env.taskId, workflow.approval))) {
+      return `refuse: dispatch_task ${env.taskId} not launched — approval already consumed — re-approve (F3-SD-01/F3-APPR-02)`;
+    }
+  }
+  // SD-05: the tiny compact record's Beads link validates live (existence +
+  // task match); a broken or forged link denies the tiny path.
+  if (workflow.tier === "tiny" && workflow.compact !== null && req.beadsLinkLookup !== undefined) {
+    try {
+      validateTinyBeadsLink(workflow.compact, env.taskId, env.specRevision, req.beadsLinkLookup);
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
   try {
-    authorizeDispatch(req.workflow);
+    authorizeDispatch(workflow);
   } catch (err) {
-    return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}${raiseSuffix}`;
   }
   const budget = checkDelegateBudget(ledger, env.seat, env.taskId, env.repairCycle, globalCeiling);
   if (!("spawn" in budget)) return `park: dispatch_task ${env.taskId} not launched — ${budget.parked}`;
@@ -320,6 +401,8 @@ export async function runDelegate(
   } catch (err) {
     return `refuse: dispatch_task ${env.taskId} — ${err instanceof Error ? err.message : "unknown"}`;
   }
+  // F3-APPR-02: consume the approval record at spawn (replay protection).
+  if (workflow.approval !== null) ledger.consumedApprovals.push(approvalKey(env.taskId, workflow.approval));
   recordSpawn(ledger, env.seat, env.taskId, env.repairCycle);
   const handle = runner.start("pi", ["-p", "--no-session", "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
     cwd: req.cwd,
@@ -340,9 +423,9 @@ export async function runDelegate(
     // are designated-class per the recorded 2026-09-30 composition, so the
     // council convenes per F16-RC-04; standard keeps the review gate without
     // the council; tiny keeps the Dispatcher's own verification).
-    const kind = composeReviewKindForTier(req.workflow.tier);
+    const kind = composeReviewKindForTier(workflow.tier);
     const review = routeTierReview(
-      req.workflow.tier,
+      workflow.tier,
       { output: done.out, caseId: env.taskId, promotion: "proposed", kind },
       buildCouncilSink(),
     );
@@ -350,7 +433,7 @@ export async function runDelegate(
       review.verification === "dispatcher-self"
         ? `review: dispatcher-self (tiny compact, F3-SD-05)`
         : `review: ${review.verification} — ${review.disclosure}`;
-    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}`;
+    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}`;
   } finally {
     handles.delete(env.taskId);
     settleSpawn(ledger, env.taskId);
@@ -397,11 +480,15 @@ function objParam(p: Record<string, unknown>, key: string): Record<string, unkno
  * The tier is required and validated plausible against supplied signals
  * (quiet downgrades refused); the SD-01 approval/compact record check runs
  * in runDelegate via authorizeDispatch; supplied task-record references are
- * validated live via the records shape checks. */
+ * validated live via the records shape checks. F3-TIER-01: the effective tier
+ * recomputes from the envelope observables plus the supplied flags (raise-
+ * only); F3-APPR-02: the approval binds the host-side task id and revision
+ * (never caller-supplied). */
 function buildToolWorkflow(
   taskId: string,
   p: Record<string, unknown>,
   envelope: DispatchEnvelope,
+  opts?: { gitReversible?: boolean | null },
 ): DispatchGateContext | string {
   const tierRaw = strParam(p, "tier");
   if (tierRaw === undefined || !(WORK_TIERS as readonly string[]).includes(tierRaw)) {
@@ -447,6 +534,22 @@ function buildToolWorkflow(
       return `refuse: dispatch_task ${taskId} not launched — tier standard contradicts blast-radius signals; escalate to heavy (F3-SD-05)`;
     }
   }
+  // F3-TIER-01: recompute the effective tier from the envelope observables
+  // plus the Dispatcher-attested flags. MAX-composition: the claimed tier can
+  // only be RAISED, never lowered — a tiny claim over a wide touch set, blast
+  // radius, ambiguity, or a non-revert-clean tree raises (fail closed).
+  const recomputed = recomputeEffectiveTier(tier, {
+    touchSetText: envelope.touchSet,
+    envelopeText: [envelope.touchSet, envelope.objective, envelope.requirements, envelope.constraints].join("\n"),
+    externalServices: boolParam(p, "externalServices") === true,
+    irreversibleEffects: boolParam(p, "irreversibleEffects") === true,
+    ambiguous: boolParam(p, "ambiguous") === true,
+    gitReversible: opts?.gitReversible ?? null,
+  });
+  const effectiveTier = recomputed.tier;
+  const tierRaiseNote = recomputed.raised
+    ? `tier raised ${tier} to ${effectiveTier} on recomputed signals (${recomputed.reasons.join("; ")}) (F3-TIER-01)`
+    : undefined;
   const approvalRaw = objParam(p, "approval");
   let approval: CombinedApproval | null = null;
   if (approvalRaw !== undefined) {
@@ -454,7 +557,11 @@ function buildToolWorkflow(
     if (surfaced !== true) {
       return `refuse: dispatch_task ${taskId} not launched — approval refused until consequential choices surface first (F3-SD-02)`;
     }
+    // F3-APPR-02: the binding is host-side (the tool's own task id and the
+    // envelope revision) — never caller-supplied, never forgeable.
     approval = {
+      taskId,
+      specRevision: envelope.specRevision,
       requirementsRevision: typeof approvalRaw["requirementsRevision"] === "string" ? (approvalRaw["requirementsRevision"] as string) : "",
       planRevision: typeof approvalRaw["planRevision"] === "string" ? (approvalRaw["planRevision"] as string) : "",
       requirementsText: typeof approvalRaw["requirementsText"] === "string" ? (approvalRaw["requirementsText"] as string) : "",
@@ -505,13 +612,13 @@ function buildToolWorkflow(
         beadsLink: recordBeadsLink ?? "",
         tasksMdEntry: false,
       };
-      if (tier === "heavy") {
+      if (effectiveTier === "heavy") {
         checkHeavyRecord({
           ...base,
           consultRefs: arrParam(p, "recordConsultRefs") ?? [],
           councilVerdictRef: strParam(p, "recordCouncilVerdictRef") ?? "",
         });
-      } else if (tier === "standard") {
+      } else if (effectiveTier === "standard") {
         checkStandardRecord(base);
       }
     } catch (err) {
@@ -519,7 +626,7 @@ function buildToolWorkflow(
     }
   }
   const waiverKinds = arrParam(p, "waiverKinds") ?? [];
-  return { tier, approval, compact, impact, waiverKinds };
+  return { tier: effectiveTier, approval, compact, impact, waiverKinds, tierRaiseNote };
 }
 
 /** Build the dispatch_task tool. Dependencies inject for tests; the bridge
@@ -648,10 +755,14 @@ export function buildDispatchTaskTool(deps?: {
       // tier is required (fail-closed); standard/heavy need the SD-01
       // approval record before the implementation spawn; tiny needs its
       // compact record. The flow: the plan/requirements task spawns first,
-      // the approval records, then the implementation spawn.
-      const workflow = buildToolWorkflow(taskId, p, envelope);
+      // the approval records, then the implementation spawn. F3-TIER-01: the
+      // git reversibility probe runs live here (host-side, abstains outside a
+      // repo); SD-05: the tiny Beads link reads live (fail-closed).
+      // SECURITY: probe/lookup outputs never print — only match, never log.
+      const { entries } = parseTouchEntries(envelope.touchSet);
+      const workflow = buildToolWorkflow(taskId, p, envelope, { gitReversible: probeGitReversible(c.cwd, entries) });
       if (typeof workflow === "string") return Promise.resolve(textResult(workflow));
-      return runDelegate(runner, ledger, handles, { envelope, cwd: c.cwd, workflow }, ceiling).then((text) => textResult(text));
+      return runDelegate(runner, ledger, handles, { envelope, cwd: c.cwd, workflow, beadsLinkLookup: liveBeadsLinkLookup(c.cwd) }, ceiling).then((text) => textResult(text));
     },
   };
 }

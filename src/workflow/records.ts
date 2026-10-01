@@ -4,7 +4,7 @@
 // Beads is the sole tracker: every record links from Beads — there is no
 // tasks.md parallel tracker.
 export type { TinyCompactRecord } from "../sessions/tiny.js";
-export { checkCompactRecord, requirePromotion, TINY_CRITERIA } from "../sessions/tiny.js";
+export { checkCompactRecord, requirePromotion, TINY_CRITERIA, validateTinyBeadsLink, parseBeadsId, type BeadsLinkLive } from "../sessions/tiny.js";
 
 /** Standard task record: the fuller structure under the same gates. */
 export interface StandardTaskRecord {
