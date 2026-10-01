@@ -37,6 +37,7 @@ const rawTools: ToolRef[] = [
   { name: "dispatch_git_show", kind: "read" },
   { name: "dispatch_git_status", kind: "read" },
   { name: "dispatch_git_rev_parse", kind: "read" },
+  { name: "dispatch_git_ls_files", kind: "read" },
   { name: "beads_show", kind: "beads-read" },
 ];
 

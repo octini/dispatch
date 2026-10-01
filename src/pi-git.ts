@@ -1,8 +1,8 @@
 // Pi bridge typed git wrappers (tgo-88fa shell-hurdle clearance).
 //
-// Four read-only typed tools, available to ALL seats (read-class):
+// Five read-only typed tools, available to ALL seats (read-class):
 // dispatch_git_log / dispatch_git_show / dispatch_git_status /
-// dispatch_git_rev_parse. They cover the Seeker matrix's git-metadata row
+// dispatch_git_rev_parse / dispatch_git_ls_files. They cover the Seeker matrix's git-metadata row
 // (docs/features/permissions.md 2.5) so unclassifiable shell stays denied.
 //
 // Read-only by construction (never by name trust, F2-PE-13): each tool maps
@@ -116,6 +116,14 @@ export function gitRevParseArgs(p: Record<string, unknown>): string[] {
   return ["rev-parse", checkRev(p["ref"], tool)];
 }
 
+export function gitLsFilesArgs(p: Record<string, unknown>): string[] {
+  const tool = "dispatch_git_ls_files";
+  checkKeys(p, ["path"], tool);
+  const path = p["path"];
+  if (path === undefined) return ["ls-files"];
+  return ["ls-files", "--", checkPath(path, tool)];
+}
+
 /** Execute git with a fixed argv (no shell). Default cwd = the session cwd. */
 export function runGit(argv: string[], cwd: string): string {
   try {
@@ -148,7 +156,7 @@ function gitExecute(tool: string, argsOf: (p: Record<string, unknown>) => string
   };
 }
 
-/** The four typed git tools: read-only, all seats, explicit direct exposure. */
+/** The five typed git tools: read-only, all seats, explicit direct exposure. */
 export function buildGitTools(): ToolDefinition[] {
   return [
     {
@@ -193,6 +201,16 @@ export function buildGitTools(): ToolDefinition[] {
       }),
       annotations: { readOnlyHint: true },
       execute: gitExecute("dispatch_git_rev_parse", gitRevParseArgs),
+    },
+    {
+      name: "dispatch_git_ls_files",
+      label: "Git ls-files",
+      description: "Read-only git ls-files (typed; optional path; seat-config grants apply).",
+      parameters: Type.Object({
+        path: Type.Optional(Type.String()),
+      }),
+      annotations: { readOnlyHint: true },
+      execute: gitExecute("dispatch_git_ls_files", gitLsFilesArgs),
     },
   ];
 }

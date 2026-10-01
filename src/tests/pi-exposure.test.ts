@@ -23,7 +23,7 @@ const LIVE_REGISTERED = [
  * (immediate-refresh), so per-seat narrowing sees them. */
 const POST_LOAD_REGISTERED = [
   ...LIVE_REGISTERED,
-  "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse",
+  "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse", "dispatch_git_ls_files",
 ];
 
 interface CapturedTool {
@@ -103,7 +103,7 @@ describe("seatExposure derives the active set from the seat configs", () => {
 
   it("seeker is read-only with no shell: edit/mutations/bash all out", () => {
     const { active, ignored } = seatExposure("seeker", POST_LOAD_REGISTERED);
-    for (const t of ["read", "grep", "beads_show", "beads_list", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse"]) {
+    for (const t of ["read", "grep", "beads_show", "beads_list", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse", "dispatch_git_ls_files"]) {
       assert.ok(active.includes(t), `seeker missing ${t}`);
     }
     for (const t of ["edit", "write", "beads_create", "dispatch_task", "bash"]) {
@@ -116,7 +116,7 @@ describe("seatExposure derives the active set from the seat configs", () => {
 
   it("expert is read/review only", () => {
     const { active } = seatExposure("expert", POST_LOAD_REGISTERED);
-    for (const t of ["read", "grep", "beads_show", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse"]) {
+    for (const t of ["read", "grep", "beads_show", "dispatch_git_log", "dispatch_git_show", "dispatch_git_status", "dispatch_git_rev_parse", "dispatch_git_ls_files"]) {
       assert.ok(active.includes(t), `expert missing ${t}`);
     }
     for (const t of ["edit", "beads_create", "dispatch_task", "bash"]) {
@@ -149,7 +149,7 @@ describe("bridge registration carries explicit direct exposure", () => {
   it("every Dispatch tool registers direct with a prepareLoadout on the orchestrator", () => {
     const pi = fakePi();
     registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
-    assert.ok(pi.tools.length >= 18, `expected 12 beads + dispatch_task + dispatch_status + 4 git, got ${pi.tools.length}`);
+    assert.ok(pi.tools.length >= 19, `expected 12 beads + dispatch_task + dispatch_status + 5 git, got ${pi.tools.length}`);
     for (const tool of pi.tools) {
       assert.equal(tool.exposure, "direct", `${tool.name} lacks explicit direct exposure`);
     }

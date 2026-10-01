@@ -265,6 +265,7 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   dispatch_git_show: "read",
   dispatch_git_status: "read",
   dispatch_git_rev_parse: "read",
+  dispatch_git_ls_files: "read",
   bash: "shell-arbitrary",
   dispatch: "dispatch",
   dispatch_task: "dispatch",
@@ -278,7 +279,9 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
 export const WRITER_BASH_ALLOW_REASON =
   "writer bash allowed: the implementer's shell under guard (supervised pilot + audit; static write-intent screen only, dynamic effects not statically provable)";
 export const NON_WRITER_BASH_DENY_REASON =
-  "bash denied: the seat's shell is not granted; use typed alternatives (read, grep, dispatch_git_log, dispatch_git_show, dispatch_git_status, dispatch_git_rev_parse, beads reads) or route execution through the writer";
+  "bash denied: the seat's shell is not granted; use typed alternatives (read, grep, dispatch_git_log, dispatch_git_show, dispatch_git_status, dispatch_git_rev_parse, dispatch_git_ls_files, beads reads) or route execution through the writer";
+/** Fail-closed reason for bash without a classifiable command string (F2-PE-02 deny floor). */
+export const BASH_MISSING_COMMAND_DENY_REASON = "unclassifiable invocation: command missing";
 
 /** Best-effort static write-target extraction from a bash command string
  * (tgo-88fa evasion-battery-lite). Captures redirect targets (>/<</>>),
@@ -318,7 +321,13 @@ export function extractBashWriteTargets(command: string, cwd: string): string[] 
         if (tokens.length === 0) continue;
         const verb = (tokens[0] ?? "").split("/").pop() ?? "";
         if (["rm", "mv", "cp", "tee", "dd", "touch", "chmod", "chown", "ln", "mkdir"].includes(verb)) {
-          for (const tok of tokens.slice(1)) {
+          for (const rawTok of tokens.slice(1)) {
+            const tok = rawTok.replace(/^['"]|['"]$/g, "");
+            if (verb === "dd" && tok.startsWith("of=")) {
+              const target = tok.slice(3).replace(/^['"]|['"]$/g, "");
+              if (target.length > 0 && !target.includes("$") && /^[A-Za-z0-9._/+-]+$/.test(target)) push(target);
+              continue;
+            }
             if (tok.startsWith("-") || tok.includes("=") || tok.includes("$")) continue;
             if (/^[A-Za-z0-9._/+-]+$/.test(tok)) push(tok);
           }
@@ -330,9 +339,15 @@ export function extractBashWriteTargets(command: string, cwd: string): string[] 
   return [...new Set(found)];
 }
 
-/** Package-install verbs synthesize a node_modules write target. */
+/** Package-install verbs synthesize a node_modules write target. Segments split
+ * on ;/&&/|| so `true; npm install x` still synthesizes; an env/sudo prefix
+ * and case-insensitive verbs so `env npm install x` and `NPM install x` match.
+ * Best-effort only (see the honest-misses record in docs/PIN-RECORD.md). */
 export function isInstallCommand(command: string): boolean {
-  return /^\s*(npm\s+(install|i|ci|clean-install)|yarn\s+(add|install)|pnpm\s+(add|install)|pip3?\s+install|bundle\s+install)\b/m.test(command);
+  const segments = command.split(/[\n;]+/).flatMap((s) => s.split(/&&|\|\|/));
+  return segments.some((seg) =>
+    /^\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:sudo\s+)?(npm\s+(install|i|ci|clean-install)|yarn\s+(add|install)|pnpm\s+(add|install)|pip3?\s+install|bundle\s+install)\b/i.test(seg),
+  );
 }
 
 /** Allowlisted bounded shell forms (F2 section 2.5): git show reads, rg queries. */
@@ -423,18 +438,27 @@ export class PermissionGate {
       }
     }
 
-    // Writer bash policy (tgo-88fa shell-hurdle clearance). Guard layers in
-    // F2-PE-12 order: envelope authority (traversal/scope above) ->
-    // protected-path matching on statically-extractable write-intent
-    // targets -> per-seat ceiling (writer only; Seeker/Expert/Dispatcher
-    // DENY-LOG per the Seeker matrix deny-unclassifiable rule; the typed
-    // wrappers cover its gaps; the Dispatcher routes execution through the
-    // Writer by design) -> fixed-integrity rules -> the full redacted audit
-    // (record). Compound/redirection/interpreter forms are NOT denied here
-    // (that battery governs shell-bounded only): the writer's shell is the
-    // implementer's shell under guard.
+    // Writer bash policy (tgo-88fa shell-hurdle clearance). Guard layers:
+    // envelope authority (traversal/scope above) -> protected-path
+    // integrity floor on statically-extractable write-intent targets BEFORE
+    // the per-seat ceiling (conservative deviation from F2-PE-12's
+    // ceilings-then-integrity order; both layers deny, the integrity reason
+    // surfaces first) -> per-seat ceiling (writer seat only;
+    // Seeker/Expert/Dispatcher SEATS deny-log per the Seeker matrix
+    // deny-unclassifiable rule; the typed wrappers cover its gaps; the
+    // Dispatcher routes execution through the Writer by design;
+    // PRIMARY-SESSION NOTE: the live bridge evaluates non-beads calls in
+    // the primary session under the writer audit seat — see the
+    // docs/PIN-RECORD.md primary-session carve-out disclosure) -> the full
+    // redacted audit (record). Compound/redirection/interpreter forms are
+    // NOT denied here (that battery governs shell-bounded only): the
+    // writer's shell is the implementer's shell under guard.
     if (toolClass === "shell-arbitrary") {
-      const command = String(call.args["command"] ?? call.args["cmd"] ?? "");
+      const rawCommand = call.args["command"] ?? call.args["cmd"];
+      if (typeof rawCommand !== "string" || rawCommand.trim().length === 0) {
+        return this.record(call, [], "deny-and-log", BASH_MISSING_COMMAND_DENY_REASON);
+      }
+      const command = rawCommand;
       const writeTargets = extractBashWriteTargets(command, call.cwd);
       // Installs deny only outside scope (the named pattern): an in-scope
       // install's synthesized node_modules target is exempt from the
@@ -457,6 +481,9 @@ export class PermissionGate {
       }
       if (call.seat !== "writer") {
         return this.record(call, writeTargets, "deny-and-log", NON_WRITER_BASH_DENY_REASON);
+      }
+      if (!this.seatTools(call.seat).includes(call.tool)) {
+        return this.record(call, writeTargets, "deny-and-log", `${call.seat} holds no ${call.tool} grant: outside the seat toolset`);
       }
       return this.record(call, writeTargets, "allow", WRITER_BASH_ALLOW_REASON);
     }
