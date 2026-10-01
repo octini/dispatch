@@ -106,13 +106,21 @@ function loadEntries(file: string): ArchiveEntry[] {
   }
 }
 
-/** Writer own-task binding gap (F12-WC-05, same class as F10-Q7): the tool
- * context carries no task record, so a Writer session whose bridge supplies
- * no own-task id reads/writes under the seat projection with this binding
- * UNVERIFIED and disclosed — never silently treated as own-task. CANDIDATE
+/** Writer own-task binding gap (F12-WC-05, same class as F10-Q7): SUPERSEDED
+ * by the close-gate deny default — retained for the record only. A Writer
+ * session whose bridge supplies no own-task id no longer serves under the
+ * seat projection; it denies via ARCHIVE_NO_TASK_DENY below. CANDIDATE
  * disclosure (F13-VH-11). */
 export const ARCHIVE_TASK_BINDING_GAP =
   "archive task-ownership binding unverified: the tool context carries no task record, so own-task scope could not be checked — served under the seat projection only (F12-WC-05); foreign-task scope not proven" as const;
+
+/** Unverified-task deny default (council close-gate, F12-WC-05 fail-closed):
+ * a session carrying NO task id holds no delegated task, so task-scoped
+ * archive access denies unconditionally — never disclose-then-proceed. The
+ * vault recall surface (memory_recall) is NOT task-scoped and stays
+ * available. CANDIDATE disclosure (F13-VH-11). */
+export const ARCHIVE_NO_TASK_DENY =
+  "no task context in this session — task-scoped archive access requires a delegated task; vault recall (memory_recall) remains available" as const;
 
 /** Own-task binding options: the session's own task id from the bridge
  * context (DISPATCH_TASK via readSpawnTaskId — host-side, never
@@ -129,9 +137,12 @@ export interface ArchiveTaskBinding {
 
 /** Enforce the Writer own-task binding: a supplied own-task id that
  * mismatches the requested archive denies fail-closed (foreign-task
- * write/read refused, F12-WC-05). No supplied id discloses the gap and
- * proceeds under the seat projection (the bridge carries no task record).
- * Non-writer seats always pass (their WC-05 surfaces need no binding). */
+ * write/read refused, F12-WC-05). No supplied id denies unconditionally
+ * (close-gate default — never disclose-then-proceed; the bridge carries no
+ * task record, so task-scoped access requires a delegated task). Non-writer
+ * seats always pass (their WC-05 surfaces need no binding: Seeker full,
+ * Dispatcher/Expert list-only — the seat-scope invariant holds regardless,
+ * the projection honors the seat even where the deny makes it moot). */
 export function checkArchiveTaskBinding(
   seat: "seeker" | "writer" | "dispatcher" | "expert",
   requestedTaskId: string,
@@ -139,7 +150,9 @@ export function checkArchiveTaskBinding(
 ): { bound: boolean; disclosure?: string } {
   if (seat !== "writer") return { bound: true };
   const own = binding?.sessionTaskId ?? null;
-  if (own === null) return { bound: false, disclosure: ARCHIVE_TASK_BINDING_GAP };
+  if (own === null) {
+    throw new Error(`archive refused: ${ARCHIVE_NO_TASK_DENY} (F12-WC-05)`);
+  }
   if (requestedTaskId !== own) {
     throw new Error(
       `archive refused: foreign-task access denied — the Writer serves only its own task archive (requested ${requestedTaskId}, session task ${own}; F12-WC-05)`,

@@ -27,6 +27,7 @@ import {
 } from "../memory/recall.js";
 import { buildMemoryTools } from "../memory/tools.js";
 import {
+  ARCHIVE_NO_TASK_DENY,
   ARCHIVE_TASK_BINDING_GAP,
   PATH_A_DISCLOSURE,
   appendArchive,
@@ -227,32 +228,32 @@ describe("F12 archive store (tgo-dakp)", () => {
     const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-"));
     const store = createArchiveStore(resolveArchiveRoot(dir));
     assert.match(store.disclosure, /path-\(a\)/);
-    appendArchive(store, "t1", { title: "note", body: "session evidence", sources: ["https://example.com/e"] }, () => "2026-09-30T00:00:00.000Z");
+    appendArchive(store, "t1", { title: "note", body: "session evidence", sources: ["https://example.com/e"] }, () => "2026-09-30T00:00:00.000Z", { seat: "writer", sessionTaskId: "t1" });
     const full = readArchive(store, "t1", "seeker");
     assert.equal(full.scope, "seeker-full");
     assert.equal(full.entries[0]?.body, "session evidence");
     assert.deepEqual(listArchives(store), ["t1"]);
-    // Persistence: reopen from disk.
+    // Persistence: reopen from disk (delegated task reads its own archive).
     const reopened = createArchiveStore(resolveArchiveRoot(dir));
-    assert.equal(readArchive(reopened, "t1", "writer").entries.length, 1);
+    assert.equal(readArchive(reopened, "t1", "writer", { sessionTaskId: "t1" }).entries.length, 1);
   });
 
   it("dispatcher/expert read list-only with the pinned bound; writer reads full", () => {
     const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-"));
     const store = createArchiveStore(dir);
-    appendArchive(store, "t2", { title: "long", body: "y".repeat(600), sources: [] }, () => "2026-09-30T00:00:00.000Z");
+    appendArchive(store, "t2", { title: "long", body: "y".repeat(600), sources: [] }, () => "2026-09-30T00:00:00.000Z", { seat: "writer", sessionTaskId: "t2" });
     const listed = readArchive(store, "t2", "expert");
     assert.equal(listed.projected, true);
     assert.equal(listed.entries[0]?.body.length, 280);
     assert.match(listed.disclosure, /280/);
-    assert.equal(readArchive(store, "t2", "writer").projected, false);
+    assert.equal(readArchive(store, "t2", "writer", { sessionTaskId: "t2" }).projected, false);
   });
 
   it("purge refuses without a user disposition; traversal task ids refuse; headless writes refuse", async () => {
     const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-"));
     const store = createArchiveStore(dir);
     assert.throws(() => purgeTaskArchive(store, "t", false), /user-only/);
-    assert.throws(() => appendArchive(store, "../evil", { title: "x", body: "y", sources: [] }, () => "now"), /taskId/);
+    assert.throws(() => appendArchive(store, "../evil", { title: "x", body: "y", sources: [] }, () => "now", { seat: "seeker" }), /taskId/);
     const [read, write] = buildArchiveTools(() => store, { headless: () => true });
     void read;
     const out = await write?.execute("c", { taskId: "t", title: "x", body: "y" }, undefined, undefined, { cwd: dir } as never) as { content: Array<{ text: string }> };
@@ -321,7 +322,7 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
     }
   }
 
-  it("FINDING 1: ctx_archive_read resolves the seat from the session — Seeker full, Writer task-scoped, Dispatcher list-only", async () => {
+  it("FINDING 1: ctx_archive_read resolves the seat from the session — Seeker full, Writer denies task-less, Dispatcher/Expert list-only", async () => {
     const saved = saveEnv();
     try {
       delete process.env["DISPATCH_SEAT"];
@@ -336,9 +337,12 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
       assert.doesNotMatch(seekerOut, /projected/);
       process.env["DISPATCH_SEAT"] = "writer";
       const writerOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, ephemeralCtx(dir));
-      assert.match(writerOut, /\(writer-task-scoped\)/);
-      assert.doesNotMatch(writerOut, /projected/);
-      assert.match(writerOut, /binding unverified/);
+      assert.match(writerOut, /refused \(fail-closed\)/);
+      assert.match(writerOut, /no task context/);
+      process.env["DISPATCH_SEAT"] = "expert";
+      const expertOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, ephemeralCtx(dir));
+      assert.match(expertOut, /\(list-only, projected\)/);
+      assert.match(expertOut, /280/);
       delete process.env["DISPATCH_SEAT"];
       const dispatcherOut = await execTool(read as object as { execute: unknown }, { taskId: "t-seat" }, primaryCtx(dir));
       assert.match(dispatcherOut, /\(list-only, projected\)/);
@@ -352,7 +356,7 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
     }
   });
 
-  it("FINDING 1+3: writer tool read binds own-task — match serves full, mismatch denies, absent discloses", async () => {
+  it("FINDING 1+3: writer tool read binds own-task — match serves full, mismatch denies, absent denies (close-gate)", async () => {
     const saved = saveEnv();
     try {
       delete process.env["DISPATCH_SEAT"];
@@ -369,21 +373,24 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
       assert.match(mismatch, /refused \(fail-closed\)/);
       assert.match(mismatch, /foreign-task access denied/);
       const [unbound] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => null });
-      const disclosed = await execTool(unbound as object as { execute: unknown }, { taskId: "t-own" }, ephemeralCtx(dir));
-      assert.match(disclosed, /own-task evidence/);
-      assert.match(disclosed, /binding unverified/);
+      const denied = await execTool(unbound as object as { execute: unknown }, { taskId: "t-own" }, ephemeralCtx(dir));
+      assert.match(denied, /refused \(fail-closed\)/);
+      assert.match(denied, /no task context/);
+      assert.ok(denied.includes(ARCHIVE_NO_TASK_DENY));
     } finally {
       restoreEnv(saved);
     }
   });
 
-  it("FINDING 3: store-level binding — non-writer seats pass; writer mismatch throws; absent discloses", () => {
+  it("FINDING 3: store-level binding — non-writer seats pass; writer mismatch/absent throw (close-gate deny)", () => {
     const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-unit-"));
     const store = createArchiveStore(dir);
     assert.deepEqual(checkArchiveTaskBinding("seeker", "any", {}), { bound: true });
     assert.deepEqual(checkArchiveTaskBinding("dispatcher", "any", {}), { bound: true });
     assert.deepEqual(checkArchiveTaskBinding("expert", "any", { sessionTaskId: "x" }), { bound: true });
-    assert.deepEqual(checkArchiveTaskBinding("writer", "t", {}), { bound: false, disclosure: ARCHIVE_TASK_BINDING_GAP });
+    assert.match(ARCHIVE_TASK_BINDING_GAP, /binding unverified/);
+    assert.ok(ARCHIVE_NO_TASK_DENY.includes("memory_recall"));
+    assert.throws(() => checkArchiveTaskBinding("writer", "t", {}), /no task context/);
     assert.deepEqual(checkArchiveTaskBinding("writer", "t", { sessionTaskId: "t" }), { bound: true });
     assert.throws(() => checkArchiveTaskBinding("writer", "foreign", { sessionTaskId: "t" }), /foreign-task access denied/);
     appendArchive(store, "t", { title: "n", body: "b", sources: [] }, () => "now", { seat: "writer", sessionTaskId: "t" });
@@ -391,10 +398,10 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
       () => appendArchive(store, "foreign", { title: "n", body: "b", sources: [] }, () => "now", { seat: "writer", sessionTaskId: "t" }),
       /foreign-task access denied/,
     );
-    const disclosed = readArchive(store, "t", "writer", { sessionTaskId: null });
-    assert.match(disclosed.disclosure, /binding unverified/);
+    assert.throws(() => appendArchive(store, "t", { title: "n", body: "b", sources: [] }, () => "now", { seat: "writer", sessionTaskId: null }), /no task context/);
+    assert.throws(() => readArchive(store, "t", "writer", { sessionTaskId: null }), /no task context/);
     const boundRead = readArchive(store, "t", "writer", { sessionTaskId: "t" });
-    assert.doesNotMatch(boundRead.disclosure, /binding unverified/);
+    assert.doesNotMatch(boundRead.disclosure, /no task context/);
   });
 
   it("FINDING 2: writer retrieval refusal renders the approval-plumbing disclosure", async () => {
@@ -451,5 +458,50 @@ describe("Horowitz review fixes (tgo-dakp)", () => {
     assert.match(text, /^ok: dispatch_task t-task/);
     assert.equal(seen[0]?.["DISPATCH_TASK"], "t-task");
     assert.equal(seen[0]?.["DISPATCH_SEAT"], "writer");
+  });
+
+  it("CLOSE-GATE: task-less Writer archive read+write deny; task-less recall serves; delegated task serves", async () => {
+    const saved = saveEnv();
+    try {
+      delete process.env["DISPATCH_SEAT"];
+      delete process.env["DISPATCH_TASK"];
+      const dir = mkdtempSync(join(tmpdir(), "dispatch-archive-gate-"));
+      const store = createArchiveStore(dir);
+      process.env["DISPATCH_SEAT"] = "writer";
+      const [delegatedRead, delegatedWrite] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => "t-gate" });
+      const seeded = await execTool(delegatedWrite as object as { execute: unknown }, { taskId: "t-gate", title: "n", body: "delegated evidence", sources: [] }, ephemeralCtx(dir));
+      assert.match(seeded, /appended under task-archive:t-gate/);
+      const [tasklessRead, tasklessWrite] = buildArchiveTools(() => store, { headless: () => false, ownTask: () => null });
+      const readDenied = await execTool(tasklessRead as object as { execute: unknown }, { taskId: "t-gate" }, ephemeralCtx(dir));
+      assert.match(readDenied, /refused \(fail-closed\)/);
+      assert.ok(readDenied.includes(ARCHIVE_NO_TASK_DENY));
+      const writeDenied = await execTool(tasklessWrite as object as { execute: unknown }, { taskId: "t-gate", title: "n", body: "b" }, ephemeralCtx(dir));
+      assert.match(writeDenied, /refused/);
+      assert.ok(writeDenied.includes(ARCHIVE_NO_TASK_DENY));
+      const [recall] = buildMemoryTools(() => [{ id: "e1.md", content: "pi runs seats", sources: ["https://example.com/seats"] }]);
+      const recalled = await execTool(recall as object as { execute: unknown }, { query: "seats" }, ephemeralCtx(dir));
+      assert.match(recalled, /e1\.md/);
+      const served = await execTool(delegatedRead as object as { execute: unknown }, { taskId: "t-gate" }, ephemeralCtx(dir));
+      assert.match(served, /delegated evidence/);
+    } finally {
+      restoreEnv(saved);
+    }
+  });
+
+  it("EXHAUST AUDIT: spawn-error exhaust writes an audit record (F2-PE-12)", () => {
+    const g = gate();
+    const before = g.audit.length;
+    const result = runRetrievalTestOnly(
+      { seat: "seeker", capability: "web_search", operation: "search", args: { query: "pi seats" }, cwd: "/tmp", taskId: "t-exhaust", scopePaths: [], target: "pi seats" },
+      {
+        gate: g,
+        runner: () => { throw new Error("spawn donsetch ENOENT"); },
+        chain: ["donsetch-search"],
+      },
+    );
+    assert.equal(result.outcome, "exhausted");
+    const exhaust = g.audit.slice(before).find((e) => e.tool === "web_search" && e.reason.includes("retrieval exhaust"));
+    assert.ok(exhaust !== undefined, "exhaust path leaves an audit record");
+    assert.match(exhaust.reason, /chain exhausted|exhausted on/);
   });
 });

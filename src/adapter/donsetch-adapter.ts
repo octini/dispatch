@@ -520,7 +520,15 @@ function runWithRunner(request: AdapterRequest, deps: AdapterDeps, runner: Subpr
   }
 
   // 7. Exhaustion: Q8/Q18 govern; uncovered demands fail closed (F10-Q8).
+  // Audit visibility (F2-PE-12): the exhaust path leaves an AUDIT record —
+  // the event (capability/task/seat) + the reason (gap action+disclosure),
+  // redacted (no raw target/body — gap text only, never secret-bearing).
+  // Outcome maps the gap action onto the guard contract: reversible work
+  // proceeds (allow) while stopped branches park (deny-log-and-park) and
+  // uncovered demands fail closed.
   const gap = discloseGap(request.acceptanceCritical ?? null);
+  const auditOutcome = request.acceptanceCritical === false ? "allow" : request.acceptanceCritical === true ? "deny-log-and-park" : "fail-closed";
+  deps.gate.logResult(request.taskId, request.seat, request.capability, auditOutcome, `retrieval exhaust (${gap.action}): ${gap.disclosure}`);
   return {
     outcome: "exhausted",
     reason: `chain exhausted: ${gap.disclosure}`,
