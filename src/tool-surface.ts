@@ -5,6 +5,7 @@
 export type ToolKind =
   | "retrieval"
   | "read"
+  | "archive"
   | "beads-read"
   | "beads-mutation"
   | "edit"

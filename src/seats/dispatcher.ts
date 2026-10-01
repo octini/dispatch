@@ -51,6 +51,10 @@ export const skills = [
 const rawTools: ToolRef[] = [
   { name: "web_search", kind: "retrieval", retrievalRequired: true },
   { name: "web_fetch", kind: "retrieval", retrievalRequired: true },
+  { name: "memory_recall", kind: "read" },
+  { name: "memory_read", kind: "read" },
+  { name: "ctx_archive_read", kind: "read" },
+  { name: "ctx_archive_write", kind: "archive" },
   { name: "beads_create", kind: "beads-mutation" },
   { name: "beads_update", kind: "beads-mutation" },
   { name: "beads_claim", kind: "beads-mutation" },

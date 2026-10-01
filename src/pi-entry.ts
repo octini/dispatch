@@ -40,6 +40,13 @@ import { Type } from "typebox";
 import { BEADS_MUTATION_TOOLS } from "./beads/index.js";
 import type { PolicyConfig, SeatId } from "./config.js";
 import { PermissionGate, USER_PRIMARY_SEAT, seatToolNames } from "./permission-gate.js";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { extractSourceLinks } from "./claims/detector.js";
+import { buildArchiveTools, archiveOperationFor, createArchiveStore, isArchiveTool, resolveArchiveRoot } from "./context/store.js";
+import { loadFileIndexEntries, type MemoryEntry } from "./memory/recall.js";
+import { buildMemoryTools, isMemoryTool, memoryOperationFor } from "./memory/tools.js";
+import { buildRetrievalTools, isRetrievalTool, retrievalOperationFor } from "./retrieval/tools.js";
 import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
 import { buildDispatchTaskTool } from "./pi-delegate.js";
 import { buildGitTools } from "./pi-git.js";
@@ -251,12 +258,25 @@ function onToolCall(event: ToolCallEvent, ctx: ExtensionContext): { block: boole
   // Writer bash policy (tgo-88fa): Pi's bash tool maps as a verified
   // capability (capability=shell-execute, operation=arbitrary-mutation,
   // arguments=the command string, resolved-targets=best-effort static
-  // extraction in the gate). Every other tool keeps operation "call".
+  // extraction in the gate). Retrieval/memory/archive tools map their
+  // F2-PE-13 operations (search/fetch/crawl/docs; recall/read; read/append)
+  // from their tool modules — names alone never authorize. Every other
+  // tool keeps operation "call".
+  const args = { ...(event.input as unknown as Record<string, unknown>) };
+  const operation = event.toolName === "bash"
+    ? "arbitrary-mutation"
+    : isRetrievalTool(event.toolName)
+      ? retrievalOperationFor(event.toolName, args)
+      : isMemoryTool(event.toolName)
+        ? memoryOperationFor(event.toolName)
+        : isArchiveTool(event.toolName)
+          ? archiveOperationFor(event.toolName)
+          : "call";
   const decision = attachedGate().decide({
     seat: primary ? (isBeadsTool ? sessionSeat : PI_TOOL_SEAT) : sessionSeat,
     tool: event.toolName,
-    operation: event.toolName === "bash" ? "arbitrary-mutation" : "call",
-    args: { ...(event.input as unknown as Record<string, unknown>) },
+    operation,
+    args,
     cwd: ctx.cwd,
     taskId: event.toolCallId,
     scopePaths: isBeadsTool ? [ctx.cwd] : [],
@@ -268,6 +288,24 @@ function onToolCall(event: ToolCallEvent, ctx: ExtensionContext): { block: boole
 function onAgentEnd(_event: AgentEndEvent, ctx: ExtensionContext): void {
   // F18 statusline presence: the settled turn re-reads.
   pokeTrackerStatus(ctx, ctx.cwd, false);
+}
+
+/** File-index recall provider (F11-DM-02 floor): vault raw/*.md under the
+ * session cwd as entries (id = filename, sources = extracted links). A
+ * missing or unreadable vault reads as empty — never throws. The machine
+ * vault path is a section-7 item (no path invented): only the
+ * session-cwd-anchored project vault reads here. */
+export function vaultEntriesFor(cwd: string): MemoryEntry[] {
+  if (!existsSync(join(cwd, "raw"))) return [];
+  try {
+    return loadFileIndexEntries(cwd, {
+      readdirSync,
+      readFileSync: (file, encoding) => readFileSync(file, encoding as BufferEncoding),
+      extractLinks: extractSourceLinks,
+    });
+  } catch {
+    return [];
+  }
 }
 
 function onToolResult(event: ToolResultEvent, ctx: ExtensionContext): void {
@@ -310,6 +348,19 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
   // Typed git wrappers (tgo-88fa): read-only, all seats, explicit direct
   // exposure; the tool_call gate above still intercepts every call.
   for (const tool of buildGitTools()) pi.registerTool({ ...tool, exposure: "direct" });
+  // F10 live retrieval tools (tgo-dakp): web_search/web_fetch/web_crawl
+  // behind the F2 gate (F2-PE-13 mappings in retrieval/tools.ts; the seat
+  // matrix in the adapter). Explicit direct exposure; the tool_call gate
+  // above still intercepts every call.
+  for (const tool of buildRetrievalTools(attachedGate)) pi.registerTool({ ...tool, exposure: "direct" });
+  // F11 recall tools (tgo-dakp): memory_recall/memory_read over the
+  // file-index floor (vault raw/*.md under the session cwd; missing vault
+  // reads as empty, never throws). Explicit direct exposure; gated above.
+  for (const tool of buildMemoryTools(vaultEntriesFor)) pi.registerTool({ ...tool, exposure: "direct" });
+  // F12 archive tools (tgo-dakp): ctx_archive_read/ctx_archive_write over
+  // the task-keyed file store (cwd-anchored, recall-only, path-(a) pin).
+  // Explicit direct exposure; gated above.
+  for (const tool of buildArchiveTools((cwd) => createArchiveStore(resolveArchiveRoot(cwd)))) pi.registerTool({ ...tool, exposure: "direct" });
   pi.registerTool({
     name: "dispatch_status",
     label: "Dispatch status",

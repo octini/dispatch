@@ -249,6 +249,7 @@ export function seatToolNames(seat: GateSeat): string[] {
 type ToolClass =
   | "retrieval"
   | "read"
+  | "archive-write"
   | "beads-read"
   | "beads-mutation"
   | "edit"
@@ -261,6 +262,10 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   web_search: "retrieval",
   web_fetch: "retrieval",
   web_crawl: "retrieval",
+  memory_recall: "read",
+  memory_read: "read",
+  ctx_archive_read: "read",
+  ctx_archive_write: "archive-write",
   read: "read",
   grep: "read",
   beads_show: "beads-read",
@@ -336,6 +341,10 @@ export const USER_PRIMARY_TOOLS: readonly string[] = [
   "beads_ready",
   "beads_blocked",
   "beads_memories",
+  "memory_recall",
+  "memory_read",
+  "ctx_archive_read",
+  "ctx_archive_write",
 ];
 
 /** KNOWN-PASSES patterns (BAND-4, honest-misses record §16): best-effort
@@ -670,9 +679,15 @@ export class PermissionGate {
         return null;
       case "seeker":
       case "expert":
-        // Read-only: no edits, no Beads mutation, no dispatch.
+        // Read-only: no edits, no Beads mutation, no dispatch. Archive
+        // writes are the ephemeral archiver's job, never a review seat's —
+        // the Expert holds no write grant; the Seeker appends its own
+        // task-scoped entries via ctx_archive_write (keyed by task id).
         if (toolClass === "edit" || toolClass === "beads-mutation" || toolClass === "dispatch") {
           return this.record(call, targets, "deny-and-log", `${call.seat} is read-only: no ${toolClass}`);
+        }
+        if (call.seat === "expert" && toolClass === "archive-write") {
+          return this.record(call, targets, "deny-and-log", "expert is read-only: no archive-write");
         }
         return null;
     }

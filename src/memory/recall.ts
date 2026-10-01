@@ -10,6 +10,16 @@
 export const RECALL_BACKEND =
   "UNSELECTED (once-per-build comparative probe; accuracy-floor-first; MemPalace identity pinned)" as const;
 
+/** Live recall selection (F11-DM-02): the file-index recall is the
+ * zero-survivor floor for v1 — PIN-RECORD records no comparative-probe run
+ * and no other selection, so NOTHING pins otherwise (no invention). The
+ * DM-02 comparative probe (Mem0 / MemPalace / qmd hybrid / file-index)
+ * stays pending; when it runs, its recorded winner replaces this floor.
+ * Recall carries sources (F11-DM-10); no implicit promotion (the admission
+ * gate stays the only promotion path, F11-DM-08). */
+export const RECALL_BACKEND_SELECTION =
+  "file-index (zero-survivor floor for v1; F11-DM-02 comparative probe pending — no invention)" as const;
+
 export { MEMPALACE_IDENTITY_PIN } from "./vault.js";
 import { admitVaultBackend } from "./vault.js";
 
@@ -40,6 +50,35 @@ export interface RecalledMemory {
 /** Recall surfaces stored source links alongside content — never bare. */
 export function recallWithSources(entry: MemoryEntry): RecalledMemory {
   return { id: entry.id, content: entry.content, sources: [...entry.sources] };
+}
+
+/** File-index dependencies (fs-injected; vault raw/ markdown files). */
+export interface FileIndexDeps {
+  readdirSync: (dir: string) => string[];
+  readFileSync: (file: string, encoding: string) => string;
+  extractLinks: (text: string) => string[];
+}
+
+/** File-index recall floor (F11-DM-02 zero-survivor): vault raw/*.md files
+ * as entries (id = filename, sources = extracted links). Missing/unreadable
+ * vault reads as empty — never throws into the recall path. */
+export function loadFileIndexEntries(vaultRepo: string, deps: FileIndexDeps): MemoryEntry[] {
+  let names: string[];
+  try {
+    names = deps.readdirSync(`${vaultRepo}/raw`);
+  } catch {
+    return [];
+  }
+  const entries: MemoryEntry[] = [];
+  for (const name of names.filter((n) => n.endsWith(".md")).sort()) {
+    try {
+      const content = deps.readFileSync(`${vaultRepo}/raw/${name}`, "utf8");
+      entries.push({ id: name, content, sources: deps.extractLinks(content) });
+    } catch {
+      continue;
+    }
+  }
+  return entries;
 }
 
 /** Archive + vault search results carry their sources through the recall channel. */

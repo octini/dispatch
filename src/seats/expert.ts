@@ -31,6 +31,9 @@ export const skills = [
 const rawTools: ToolRef[] = [
   { name: "web_search", kind: "retrieval", retrievalRequired: true },
   { name: "web_fetch", kind: "retrieval", retrievalRequired: true },
+  { name: "memory_recall", kind: "read" },
+  { name: "memory_read", kind: "read" },
+  { name: "ctx_archive_read", kind: "read" },
   { name: "read", kind: "read" },
   { name: "grep", kind: "read" },
   { name: "dispatch_git_log", kind: "read" },
