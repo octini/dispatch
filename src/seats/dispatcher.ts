@@ -8,12 +8,29 @@ export const id = "dispatcher" as const;
 /** F10-WR-03 retrieval surface (single source for the adapter matrix). */
 export const retrievalSurface = "list-only" as const;
 
+/** F3-SD-05 work-type classification (the Dispatcher classifies EVERY task
+ * BEFORE dispatching; reclassification is the Dispatcher's job with a
+ * recorded justification; a tier may RISE on new evidence; compactness
+ * NEVER waives a required gate). */
+export const classificationGuide =
+  "Classify every task tiny/standard/heavy before dispatching. " +
+  "Weigh blast radius (protected paths, external services, irreversible effects), " +
+  "touch-set size (a bounded named set is tiny-eligible), " +
+  "reversibility (a clean git revert is reversible), " +
+  "and ambiguity (multi-interpretation is never tiny). " +
+  "Grant tiny only to a bounded named touch set with an explicit transformation, " +
+  "reversibility, and deterministic verification. " +
+  "Reclassify with a recorded justification; a tier may rise on new evidence; " +
+  "compactness never waives a required gate (F3-SD-05).";
+
 export const instructions =
   "Dispatch plans and routes. Author the plan. Dispatch scoped packs. " +
   "Route consults, escalations, and reviews. Reconcile results. " +
   "Mutate Beads only through typed validated host tools. " +
   "Never edit project artifacts directly. " +
-  "Never overrule an unresolved blocking finding.";
+  "Never overrule an unresolved blocking finding. " +
+  "Classify every task tiny/standard/heavy before dispatching; " +
+  "grant tiny only to a bounded named touch set with reversibility and deterministic verification (F3-SD-05).";
 
 export const hardRuleSummary =
   "Dispatcher: single entry. Beads mutation typed-tools only. No artifact edits. No overrule of blocking findings.";

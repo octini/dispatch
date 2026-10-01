@@ -364,7 +364,7 @@ Agreed on all. Supersedes the section-7 PIN FILLS deferred note: the five chosen
 2. Lens effort floors: values remain API-determined-at-runtime candidates. REFINED by the 2026-09-29 retrieval (section 10.2) — per-SKU floors recorded; confirm stays Phase-2.
 3. mimo-v2.6-pro + glm-5.3-flash vision flags: UNKNOWN. REFINED by the 2026-09-29 retrieval (section 10.3) — mimo YES/YES, glm provider-level YES but GO FLAG UNVERIFIED.
 4. DeepSeek Go-promo post-Sep-27 enforcement: UNKNOWN (sheet still displayed the promo one day past the end date).
-5. AGPL boundary sign-off: the user's ship blocker (LICENSE AGPL-3.0-only sourced + tarball pinned 2026-09-29; ruling sourced; only the signature stays open).
+5. AGPL-3.0-only confirmed + the boundary review SIGNED by the user 2026-09-29 (PS-SEAM-07 satisfied).
 6. Magic path-(b) exploration: in flight (user's).
 7. TUI mount-visibility: needs a live TUI (placement UNPINNED; disclosed fallback stands).
 

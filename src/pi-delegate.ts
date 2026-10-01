@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
+import { authorizeDispatch, type DispatchGateContext } from "./workflow/gates.js";
 import { BD_OUTPUT_BOUND } from "./pi-beads.js";
 import { seatToolNames } from "./permission-gate.js";
 import { seatForSession } from "./pi-seat.js";
@@ -273,6 +274,9 @@ export function isCancelled(ledger: DelegateLedger, taskId: string): boolean {
 export interface DelegateRequest {
   envelope: DispatchEnvelope;
   cwd: string;
+  /** F3 authority gates (SD-01/07/11): consulted before spawn when present;
+   * absent means the legacy path (no gate evaluated, no behavior change). */
+  workflow?: DispatchGateContext;
 }
 
 export async function runDelegate(
@@ -283,6 +287,15 @@ export async function runDelegate(
   globalCeiling: number = DELEGATE_GLOBAL_CEILING,
 ): Promise<string> {
   const env = req.envelope;
+  // F3 authority gates first: without required authority the Dispatcher
+  // executes nothing (SD-01/07/11). A gate refusal parks, never launches.
+  if (req.workflow !== undefined) {
+    try {
+      authorizeDispatch(req.workflow);
+    } catch (err) {
+      return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
   const budget = checkDelegateBudget(ledger, env.seat, env.taskId, env.repairCycle, globalCeiling);
   if (!("spawn" in budget)) return `park: dispatch_task ${env.taskId} not launched — ${budget.parked}`;
   let systemPrompt: string;
