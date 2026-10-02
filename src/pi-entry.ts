@@ -47,11 +47,12 @@ import { buildArchiveTools, archiveOperationFor, createArchiveStore, isArchiveTo
 import { loadFileIndexEntries, type MemoryEntry } from "./memory/recall.js";
 import { buildMemoryTools, isMemoryTool, memoryOperationFor } from "./memory/tools.js";
 import { buildRetrievalTools, isRetrievalTool, retrievalOperationFor } from "./retrieval/tools.js";
-import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
+import { buildBeadsTools, buildDispatchBoardTool, pokeTrackerStatus } from "./pi-beads.js";
 import { buildDispatchCancelTool, buildDispatchTaskTool } from "./pi-delegate.js";
 import { buildGitTools } from "./pi-git.js";
 import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
 import { bridgePackageRoot, maybeBootstrap, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
+import { runStartupCheck } from "./update/index.js";
 import { buildPromptCore } from "./prompt.js";
 
 /** Bridge policy: the gate's built-in deny floor applies; no scoped exceptions. */
@@ -84,6 +85,42 @@ let host: ExtensionAPI | null = null;
 
 /** Exposure applied once per session (session_start, else first turn). */
 let exposureApplied = false;
+
+/** F6-PD-04 load-path update check: the last check disclosure, surfaced
+ * through dispatch_status. Set once at extension load (best-effort,
+ * warn-only — a failure never blocks the load). Read via lastLoadUpdateCheck. */
+let loadUpdateNote: string | null = null;
+
+export function lastLoadUpdateCheck(): string | null {
+  return loadUpdateNote;
+}
+
+/**
+ * Fire the F6 startup check at extension load. No install record is on file
+ * (the F6-PD-03 record schema is section-7 downstream), so the check
+ * discloses the skip and keeps the current state — fast, silent on the
+ * user surface (debug log only), and never blocking: any failure degrades
+ * to a warn-only note (F6 §7.7). No processes, no sockets, no network.
+ */
+function fireLoadUpdateCheck(): void {
+  try {
+    const checked = runStartupCheck({
+      record: null,
+      liveTag: readBridgeVersion(),
+      liveSha: null,
+      staged: null,
+      channelReachable: true,
+      midSession: true,
+      trigger: "load-check",
+      at: new Date().toISOString(),
+    });
+    loadUpdateNote = checked.outcome.disclosure === "" ? "update check clean (F6-PD-04 load path)" : checked.outcome.disclosure;
+    debugLog(`load update check: ${loadUpdateNote}`);
+  } catch (err) {
+    loadUpdateNote = `update check warn-only: ${err instanceof Error ? err.message : "unknown"} (F6 §7.7; load never blocks)`;
+    debugLog(`load update check failed warn-only: ${loadUpdateNote}`);
+  }
+}
 
 /** Diagnostics surfaced through the dispatch_status probe. */
 let beforeAgentStartFired = false;
@@ -332,6 +369,8 @@ function onToolResult(event: ToolResultEvent, ctx: ExtensionContext): void {
 export default function registerDispatchExtension(pi: ExtensionAPI): void {
   host = pi;
   exposureApplied = false;
+  // F6-PD-04: the startup update check fires at load (fast, best-effort, warn-only).
+  fireLoadUpdateCheck();
   pi.on("session_start", onSessionStart);
   pi.on("before_agent_start", onBeforeAgentStart);
   pi.on("tool_call", onToolCall);
@@ -352,6 +391,10 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
   // Typed git wrappers (tgo-88fa): read-only, all seats, explicit direct
   // exposure; the tool_call gate above still intercepts every call.
   for (const tool of buildGitTools()) pi.registerTool({ ...tool, exposure: "direct" });
+  // F18-VT-02 on-demand board: read-only, explicit direct exposure; the
+  // tool_call gate above still intercepts every call (F18-VT-03/04: no
+  // mutation params exist, so panel mutations are refused by construction).
+  pi.registerTool({ ...buildDispatchBoardTool(), exposure: "direct" });
   // F10 live retrieval tools (tgo-dakp): web_search/web_fetch/web_crawl
   // behind the F2 gate (F2-PE-13 mappings in retrieval/tools.ts; the seat
   // matrix in the adapter). Explicit direct exposure; the tool_call gate
@@ -393,7 +436,7 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
         content: [
           {
             type: "text",
-            text: `${base}; session seat=${seat} (primary non-beads audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}`,
+            text: `${base}; session seat=${seat} (primary non-beads audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}; update ${loadUpdateNote ?? "update check pending"}`,
           },
         ],
         details: undefined,

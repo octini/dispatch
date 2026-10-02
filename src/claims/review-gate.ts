@@ -10,6 +10,16 @@ import {
   extractSourceLinks,
   type ColdReadFinding,
 } from "./detector.js";
+import {
+  LINT_LANGUAGE_SCOPE,
+  editorialGuidance,
+  extractQuotedSpans,
+  lintProse,
+  resolveInstructionConflict,
+  type EditorialNote,
+  type LintFinding,
+  type LintRuleState,
+} from "../style/lint.js";
 
 export type { ColdReadFinding };
 
@@ -41,6 +51,22 @@ export interface CouncilSink {
   conveneDesignated(report: { caseId: string; findings: ColdReadFinding[] }): { convened: boolean; caseId: string };
 }
 
+/** CANDIDATE style disclosure (F13-VH-11): advisory-first wording earns
+ * sign-off at spec review + pre-pilot, never asserted final. */
+export const STYLE_ADVISORY_DISCLOSURE =
+  "style lint advisory-first (F14-WS-03): detective findings report only pre-promotion; mechanical lint English-only; carved-out spans exempt" as const;
+
+export interface StyleGateResult {
+  findings: LintFinding[];
+  notes: EditorialNote[];
+  /** Advisory-first: the style pass never blocks pre-promotion (F14-WS-03). */
+  advisory: true;
+  /** STYLE-Q9: a disclosed explicit instruction suppresses for that output; the finding still records. */
+  suppressed: boolean;
+  recorded: boolean;
+  disclosure: string;
+}
+
 export interface ReviewGateResult {
   findings: ColdReadFinding[];
   routedTo: ReviewRoute;
@@ -49,6 +75,8 @@ export interface ReviewGateResult {
   council?: { convened: boolean; caseId: string };
   /** The hook's English-first limitation disclosure rides the result (F4). */
   disclosure: string;
+  /** F14-WS-08 review-gate style check: the cold read judges style alongside correctness. */
+  style: StyleGateResult;
 }
 
 export interface RunReviewGateInput {
@@ -57,6 +85,11 @@ export interface RunReviewGateInput {
   caseId: string;
   promotion: PromotionState;
   council?: CouncilSink;
+  /** F14-WS-03 lint state for the style pass (default proposed → report-only). */
+  styleRuleState?: LintRuleState;
+  /** STYLE-Q9 live-instruction-wins: an explicit user instruction outranks a
+   * signed blocking style rule FOR THAT OUTPUT (disclosed); the finding still records. */
+  instructionOverride?: { explicitUserInstruction: boolean; disclosed: boolean } | null;
 }
 
 /** Review-gate hook: cold-read attribution at every review (F15-RD-05).
@@ -73,13 +106,38 @@ export function runReviewGate(input: RunReviewGateInput): ReviewGateResult {
       ? { claim: carried.content, attribution: f.attribution, sources: carried.sources, disclosure: carried.disclosure }
       : { claim: carried.content, attribution: f.attribution, sources: carried.sources };
   });
-  const blocking = input.promotion === "blocking" && findings.length > 0;
+  // F14-WS-08 style pass: lint Dispatch's own prose output with verbatim
+  // carve-outs applied; advisory-first (never blocking pre-promotion per
+  // WS-03); a signed-off rule firing blocks per WS-04; the disclosed
+  // explicit-instruction override suppresses for that output per STYLE-Q9
+  // while the finding still records; an undisclosed break fails the gate.
+  const styleState = input.styleRuleState ?? "proposed";
+  const styleFindings = lintProse(input.output, extractQuotedSpans(input.output), styleState);
+  const styleNotes = editorialGuidance(input.output);
+  const conflict = resolveInstructionConflict(
+    input.instructionOverride ?? { explicitUserInstruction: false, disclosed: false },
+  );
+  const styleBlocks =
+    styleState === "blocking" && styleFindings.some((f) => !f.reportOnly) && !conflict.suppressed;
+  const blocking =
+    (input.promotion === "blocking" && findings.length > 0) || styleBlocks || conflict.reviewGateFailure;
+  const style: StyleGateResult = {
+    findings: styleFindings,
+    notes: styleNotes,
+    advisory: true,
+    suppressed: conflict.suppressed,
+    recorded: conflict.recorded,
+    disclosure:
+      `${STYLE_ADVISORY_DISCLOSURE} (${LINT_LANGUAGE_SCOPE}); ` +
+      `${styleFindings.length} finding(s), ${styleNotes.length} guidance note(s)` +
+      (conflict.suppressed ? "; explicit-instruction override disclosed for this output only (finding still recorded)" : ""),
+  };
   if (input.kind === "designated") {
     if (input.council === undefined) {
       throw new Error("designated review requires the F16 council route — no council sink");
     }
     const council = input.council.conveneDesignated({ caseId: input.caseId, findings });
-    return { findings, routedTo: "council", blocking, council, disclosure: hook.languageScope };
+    return { findings, routedTo: "council", blocking, council, disclosure: hook.languageScope, style };
   }
-  return { findings, routedTo: "expert-solo", blocking, disclosure: hook.languageScope };
+  return { findings, routedTo: "expert-solo", blocking, disclosure: hook.languageScope, style };
 }

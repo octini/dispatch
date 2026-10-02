@@ -18,6 +18,7 @@ import {
   pruneBeyondKeptPrior,
   reconcileTarget,
   recordInstall,
+  runStartupCheck,
   stageUpdate,
   userRevert,
   verifySha,
@@ -253,5 +254,114 @@ describe("unsupported-OS behavior (F6-PD-09)", () => {
     assert.equal(out.banner, DEGRADED_BANNER);
     assert.equal(DEGRADED_BANNER_PIN, "UNVERIFIED");
     assert.equal(resolveDegradedBanner(null), DEGRADED_BANNER);
+  });
+});
+
+describe("startup check at load (F6-PD-04/05 load path; tgo-1y7u)", () => {
+  const live = { liveTag: "v1.2.0", liveSha: "abc123fullsha" };
+  function check(over: Partial<Parameters<typeof runStartupCheck>[0]> = {}) {
+    return runStartupCheck({
+      record: installed(),
+      ...live,
+      staged: null,
+      channelReachable: true,
+      midSession: true,
+      trigger: "load-check",
+      at: "t",
+      ...over,
+    });
+  }
+
+  it("no install record: disclosed skip, current kept, never throws", () => {
+    const out = check({ record: null });
+    assert.equal(out.outcome.verdict, "no-op");
+    assert.match(out.outcome.disclosure, /no install record/);
+    assert.equal(out.record, null);
+    assert.equal(out.drift, null);
+  });
+
+  it("kill-switch off: no check runs (refused via selfUpdate.enabled)", () => {
+    const out = check({ record: installed({ selfUpdateEnabled: false }), liveSha: "diverged" });
+    assert.equal(out.outcome.verdict, "refused");
+    assert.match(out.outcome.disclosure, /selfUpdate\.enabled/);
+    assert.equal(out.drift, null);
+  });
+
+  it("parked record: held for the user (BQ8), no automatic action", () => {
+    const out = check({ record: installed({ parked: true, consecutiveFailures: 2 }) });
+    assert.equal(out.outcome.verdict, "parked");
+    assert.match(out.outcome.disclosure, /BQ8/);
+  });
+
+  it("channel outage: warned, current kept, never a partial install", () => {
+    const before = installed();
+    const out = check({ record: before, channelReachable: false });
+    assert.equal(out.outcome.verdict, "warned");
+    assert.ok(out.outcome.disclosure.length > 0);
+    assert.equal(out.record?.tag, before.tag);
+  });
+
+  it("unreadable live source: warned, current kept", () => {
+    const out = check({ liveSha: null });
+    assert.equal(out.outcome.verdict, "warned");
+    assert.match(out.outcome.disclosure, /unreadable/);
+  });
+
+  it("no drift: silent no-op", () => {
+    const out = check();
+    assert.equal(out.outcome.verdict, "no-op");
+    assert.equal(out.outcome.disclosure, "");
+  });
+
+  it("drift without a newer version: warn-only drift disclosure", () => {
+    const out = check({ liveSha: "moved-sha" });
+    assert.equal(out.outcome.verdict, "warned");
+    assert.match(out.outcome.disclosure, /warn-only/);
+    assert.equal(out.drift?.verdict, "warned");
+  });
+
+  it("newer version without a staged candidate: warned, nothing staged", () => {
+    const out = check({ liveTag: "v1.3.0", liveSha: "abc123fullsha" });
+    assert.equal(out.outcome.verdict, "warned");
+    assert.match(out.outcome.disclosure, /update available.*nothing staged/);
+    assert.equal(out.record?.tag, "v1.2.0");
+  });
+
+  it("newer version with a verified staged candidate: staged for next restart, never in-session", () => {
+    const rec = installed();
+    const out = check({
+      record: rec,
+      liveTag: "v1.3.0",
+      liveSha: rec.sha,
+      staged: { tag: "v1.3.0", sha: rec.sha, bytesMatch: true },
+    });
+    assert.equal(out.outcome.verdict, "staged");
+    assert.match(out.outcome.disclosure, /next restart/);
+    assert.equal(out.record?.tag, "v1.2.0");
+  });
+
+  it("corrupt staged bytes: current kept, warned, attempt logged", () => {
+    const rec = installed();
+    const out = check({
+      record: rec,
+      liveTag: "v1.3.0",
+      liveSha: rec.sha,
+      staged: { tag: "v1.3.0", sha: rec.sha, bytesMatch: false },
+    });
+    assert.equal(out.outcome.verdict, "warned");
+    assert.match(out.outcome.disclosure, /logged/);
+    assert.equal(out.record?.tag, "v1.2.0");
+  });
+
+  it("staged downgrade refuses: the sole carve-out stays the explicit user revert", () => {
+    const rec = installed({ tag: "v1.3.0" });
+    const out = check({
+      record: rec,
+      liveTag: "v1.4.0",
+      liveSha: rec.sha,
+      staged: { tag: "v1.1.0", sha: rec.sha, bytesMatch: true },
+    });
+    assert.equal(out.outcome.verdict, "refused");
+    assert.match(out.outcome.disclosure, /downgrade refused/);
   });
 });

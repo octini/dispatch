@@ -40,7 +40,10 @@ import { seatForSession } from "./pi-seat.js";
 import {
   STALENESS_MAX_AGE_MS,
   createReadRetry,
+  renderBoard,
   renderStatusline,
+  type BoardRow,
+  type BoardView,
   type ReadRetry,
   type Statusline,
   type TrackerSnapshot,
@@ -616,6 +619,112 @@ export function buildTrackerRefresh(cwd: string, runner: BdRunner, manual: boole
   state.retry = createReadRetry(TRACKER_READ_RETRY_CAP);
   const line = renderStatusline(snapshot, { now, maxAgeMs: STALENESS_MAX_AGE_MS });
   return { text: statuslineText(line, snapshot.issues.length, now), snapshot, error: null, retriesLeft: TRACKER_READ_RETRY_CAP };
+}
+
+// --- F18 on-demand board (dispatch_board; F18-VT-02 lean v1) ---
+
+/**
+ * Dep-depth bound for the live board render. Section-7 build-pin shape
+ * (F18-VT-02; C3 holds): the VALUE pins at build via PS-GATE-06; the bound
+ * plus the truncation disclosure hold now. Pin state: UNVERIFIED.
+ */
+export const BOARD_DEP_DEPTH_CAP = 3 as const;
+/** Pin state of the live board depth bound: UNVERIFIED pending the build pin. */
+export const BOARD_DEP_DEPTH_CAP_PIN = "UNVERIFIED" as const;
+
+/** CANDIDATE board disclosures (F13-VH-11): wording earns sign-off at spec
+ * review + pre-pilot, never asserted final. */
+export const BOARD_ERROR_DISCLOSURE =
+  "manual refresh stays available independent of the retry cap (F18-VT-09)" as const;
+
+function formatBoardRow(r: BoardRow): string {
+  const deps =
+    r.depChain.chain.length === 0
+      ? "deps: none"
+      : `deps: [${r.depChain.chain.join(", ")}]${r.depChain.truncated ? " (truncated)" : ""}`;
+  return `${r.id} - ${r.title} · ${r.status} · ${r.assignee ?? "unassigned"} · ${r.priority ?? "p?"} · ${deps}`;
+}
+
+function formatBoardSection(name: string, rows: BoardRow[]): string {
+  if (rows.length === 0) return `${name} (0): (none)`;
+  return `${name} (${rows.length}):\n${rows.map((r) => `  ${formatBoardRow(r)}`).join("\n")}`;
+}
+
+/**
+ * Board text from a rendered board: the open/ready/blocked lists
+ * (id/title/status/assignee/priority per issue), the next-ready per the bd
+ * ready order, the current task plus its progress-file path (or the
+ * disclosed absence), and the last-refreshed indicator with the pinned
+ * 120s staleness disclosure. Empty store renders "no issues"; zero
+ * current renders no highlight — each its disclosed state, none an error.
+ */
+export function formatBoardText(board: BoardView, line: Statusline, issueCount: number, now: number): string {
+  const ago = formatAgo(now - board.lastRefreshedAt);
+  const stale = board.stale
+    ? ` · stale (max-age 120s; ${board.staleDisclosure ?? "manual refresh or the next session event re-reads"})`
+    : "";
+  const head =
+    issueCount === 0
+      ? `beads board: no issues · updated ${ago}${stale}`
+      : `beads board: ${line.openCount} open · next ${line.nextReadyId ?? "none"} (${line.tieBreak}) · updated ${ago}${stale}`;
+  const current =
+    board.current === null
+      ? "current: none (zero current tasks: no highlight, not an error)"
+      : "progressPath" in board.current
+        ? `current: ${board.current.issue.id} - ${board.current.issue.title} · progress ${board.current.progressPath}`
+        : `current: ${board.current.issue.id} - ${board.current.issue.title} · progress absent (disclosed)`;
+  return [
+    head,
+    formatBoardSection("open", board.open),
+    formatBoardSection("ready", board.ready),
+    formatBoardSection("blocked", board.blocked),
+    current,
+    `dep chains bounded at depth ${BOARD_DEP_DEPTH_CAP} (${BOARD_DEP_DEPTH_CAP_PIN} build pin; truncation disclosed)`,
+  ].join("\n");
+}
+
+/**
+ * On-demand board read (F18-VT-05 manual path): always attempts a fresh
+ * read independent of the retry cap (MANUAL_REFRESH_BYPASSES_RETRY_CAP).
+ * A failed read renders the explicit error row (never blank, tgo-hv6) with
+ * retries-left; the retry is the bounded backoff of the failed read, kept
+ * on the passed state. Data scope is the current project's store only
+ * (F18-VT-06): the tool takes no path params, so no cross-project read is
+ * expressible. Panel mutations are refused by construction (F18-VT-03/04):
+ * this tool exposes no mutation params.
+ */
+export function executeBoardRead(
+  runner: BdRunner,
+  cwd: string,
+  now: number,
+  state: TrackerState = createTrackerState(),
+): string {
+  const refresh = buildTrackerRefresh(cwd, runner, true, now, state);
+  if (refresh.snapshot === null) {
+    const message = refresh.error === null || refresh.error === "" ? "bd returned no output" : refresh.error;
+    return bound(
+      `beads board: tracker error (${message.slice(0, 160)}) · retries left ${refresh.retriesLeft} · ${BOARD_ERROR_DISCLOSURE}`,
+    );
+  }
+  const board = renderBoard(refresh.snapshot, { depDepthCap: BOARD_DEP_DEPTH_CAP }, { now, maxAgeMs: STALENESS_MAX_AGE_MS });
+  const line = renderStatusline(refresh.snapshot, { now, maxAgeMs: STALENESS_MAX_AGE_MS });
+  return bound(formatBoardText(board, line, refresh.snapshot.issues.length, now));
+}
+
+/** dispatch_board tool definition: read-only, explicit direct exposure; the tool_call gate still intercepts every call. */
+export function buildDispatchBoardTool(): ToolDefinition {
+  return {
+    name: "dispatch_board",
+    label: "Dispatch board",
+    description:
+      "Render the on-demand beads board for this project (read-only: open/ready/blocked lists with the current task and its progress path; F18-VT-02).",
+    parameters: Type.Object({}),
+    annotations: { readOnlyHint: true },
+    execute: (_toolCallId, _params, _signal, _onUpdate, ctx) => {
+      const c = ctx as { cwd: string };
+      return Promise.resolve(textResult(executeBoardRead(realBdRunner, c.cwd, Date.now())));
+    },
+  };
 }
 
 /** Push the refreshed presence into the TUI status bar; best-effort (a throw never breaks the turn). */

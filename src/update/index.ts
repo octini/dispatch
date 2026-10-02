@@ -353,6 +353,99 @@ export function healthGate(record: InstallRecord, input: { healthy: boolean; at:
   return { record: { ...record, consecutiveFailures: failures, parked: true }, disclosure: reason, parked: true };
 }
 
+// --- Startup update check: the F6-PD-04 load path (stageUpdate's load-path caller) ---
+
+/**
+ * CANDIDATE load-path disclosures (F13-VH-11): wording earns sign-off at
+ * spec review + pre-pilot, never asserted final. Kill-switch naming follows
+ * the Slice 2 step→switch pattern via SELF_UPDATE_SWITCH above (separate
+ * scope from the F9 setup switches); no new switch names are invented here.
+ */
+export const STARTUP_NO_RECORD_REASON =
+  "startup check skipped: no install record on file (F6-PD-03 record schema is section-7 downstream); current state kept" as const;
+
+export interface StagedCandidate {
+  tag: string;
+  sha: string;
+  /** Integrity of the staged bytes against the recorded SHA, checked pre-swap. */
+  bytesMatch: boolean;
+}
+
+export interface StartupCheckInput {
+  /** Null when no install record is on file (schema downstream): the check discloses the skip. */
+  record: InstallRecord | null;
+  liveTag: string | null;
+  liveSha: string | null;
+  /** Null when no staged candidate was presented: a newer version warns, nothing stages. */
+  staged: StagedCandidate | null;
+  channelReachable: boolean;
+  /** Extension load always immediately precedes session work: staging defers activation. */
+  midSession: boolean;
+  trigger: string;
+  at: string;
+}
+
+export interface StartupCheck {
+  record: InstallRecord | null;
+  outcome: UpdateOutcome;
+  drift: UpdateOutcome | null;
+}
+
+/**
+ * F6-PD-04/05 startup check: kill-switch, BQ8 park, channel outage, drift
+ * disclosure, then a newer version stages via stageUpdate (pre-swap SHA +
+ * bytes-integrity, next-restart-only, never in-session swap) or warns when
+ * no staged candidate was presented. Never-downgrade + the userRevert
+ * carve-out + BQ8 healthGate ride the delegated paths unchanged. Pure and
+ * synchronous: the bridge calls this at load best-effort (warn-only, never
+ * blocking); a network failure surfaces as warned, never thrown.
+ */
+export function runStartupCheck(input: StartupCheckInput): StartupCheck {
+  const { record } = input;
+  if (record === null) {
+    return {
+      record: null,
+      outcome: { verdict: "no-op", reason: STARTUP_NO_RECORD_REASON, disclosure: STARTUP_NO_RECORD_REASON },
+      drift: null,
+    };
+  }
+  if (record.parked) {
+    const reason = "startup check held: parked for the user after consecutive failures (BQ8); no automatic action";
+    return { record, outcome: { verdict: "parked", reason, disclosure: reason }, drift: null };
+  }
+  if (!record.selfUpdateEnabled) {
+    const reason = `no check or download runs: kill-switch ${SELF_UPDATE_SWITCH} off (F6-PD-05)`;
+    return { record, outcome: { verdict: "refused", reason, disclosure: reason }, drift: null };
+  }
+  if (!input.channelReachable) {
+    const reason = "channel outage: current state kept, warned; never a partial install (F6 §7.7)";
+    return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift: null };
+  }
+  if (input.liveSha === null) {
+    const reason = "live source unreadable: current state kept, warned; never a partial install (F6 §7.7)";
+    return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift: null };
+  }
+  const drift = checkDrift(record.sha, input.liveSha);
+  if (input.liveTag !== null && compareVersions(input.liveTag, record.tag) > 0) {
+    if (input.staged === null) {
+      const reason = `update available: ${input.liveTag} newer than installed ${record.tag}; no staged candidate presented — nothing staged, current kept (F6-PD-04)`;
+      return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };
+    }
+    const staged = stageUpdate({
+      record,
+      stagedTag: input.staged.tag,
+      stagedSha: input.staged.sha,
+      stagedBytesMatchRecordedSha: input.staged.bytesMatch,
+      midSession: input.midSession,
+      channelReachable: true,
+      trigger: input.trigger,
+      at: input.at,
+    });
+    return { record: staged.record, outcome: staged.outcome, drift };
+  }
+  return { record, outcome: drift, drift };
+}
+
 /** Deleting old versions past the one kept prior is Q6-gated (F6-PD-05). */
 export function pruneBeyondKeptPrior(input: { userApproved: boolean }): UpdateOutcome {
   if (!input.userApproved) {

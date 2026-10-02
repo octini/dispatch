@@ -39,6 +39,13 @@ describe("ci workflow", () => {
     assert.match(text, /matrix:/);
   });
 
+  it("gates on the project suite: npm ci + build + test (tgo-1y7u verify)", () => {
+    const { text } = readWorkflow();
+    assert.match(text, /npm ci/);
+    assert.match(text, /npm run build/);
+    assert.match(text, /npm test/);
+  });
+
   it("keeps the checkout/setup-node steps and the mac install step", () => {
     const { text } = readWorkflow();
     assert.ok(text.includes("actions/checkout@v4"), "checkout step present");

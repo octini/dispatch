@@ -132,6 +132,15 @@ describe("seatExposure derives the active set from the seat configs", () => {
     }
   });
 
+  it("dispatch_board stays ignored until the host registers it, then exposes per seat config (tgo-1y7u)", () => {
+    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+      const pre = seatExposure(seat, LIVE_REGISTERED);
+      assert.ok(pre.ignored.includes("dispatch_board"), `${seat} should ignore the unregistered board`);
+      const post = seatExposure(seat, [...LIVE_REGISTERED, "dispatch_board"]);
+      assert.ok(post.active.includes("dispatch_board"), `${seat} should expose the registered board`);
+    }
+  });
+
   it("exposure matches the seat configs exactly (single-source rule)", () => {
     for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
       const { active, ignored } = seatExposure(seat, LIVE_REGISTERED);

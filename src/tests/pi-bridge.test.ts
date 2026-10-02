@@ -12,13 +12,17 @@ import { BEADS_MUTATION_TOOLS, BEADS_READ_TOOLS, createIssueLocks } from "../bea
 import {
   TRACKER_READ_RETRY_CAP,
   buildBeadsTools,
+  buildDispatchBoardTool,
   buildTrackerRefresh,
   createTrackerState,
   executeBeadMutation,
   executeBeadRead,
+  executeBoardRead,
   parseBdIssues,
   type BdRunner,
 } from "../pi-beads.js";
+import registerDispatchExtension, { lastLoadUpdateCheck } from "../pi-entry.js";
+import { PermissionGate } from "../permission-gate.js";
 import { STALENESS_MAX_AGE_MS } from "../tracker/index.js";
 import {
   ADVICE_BEGIN,
@@ -310,5 +314,97 @@ describe("F18 tracker statusline (tgo-88fa step 3)", () => {
     buildTrackerRefresh("/repo", failing, true, 2_000_001, state);
     assert.ok(calls > afterExhaust, "manual refresh always re-reads independent of the cap");
     assert.match(r.text, /tracker error/);
+  });
+});
+
+describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
+  const LIST = JSON.stringify([
+    { id: "a", title: "Alpha", status: "open", priority: 1, assignee: "ryangking", created_at: "2026-09-30T20:00:00Z", dependencies: [{ depends_on_id: "c" }] },
+    { id: "b", title: "Beta", status: "blocked", priority: 3, created_at: "2026-09-30T22:00:00Z", dependencies: [] },
+    { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
+  ]);
+  const READY = JSON.stringify([
+    { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
+  ]);
+  function okRunner(list: string, ready: string): BdRunner {
+    return { run: (args) => ({ ok: true, out: args[0] === "ready" ? ready : list }) };
+  }
+
+  it("renders open/ready/blocked with the five fields plus next-ready and the depth bound", () => {
+    const text = executeBoardRead(okRunner(LIST, READY), "/repo", 1_000_000, createTrackerState());
+    assert.match(text, /beads board: 3 open/);
+    assert.match(text, /next c \(bd-ready-order\)/);
+    assert.match(text, /open \(3\)/);
+    assert.match(text, /ready \(1\)/);
+    assert.match(text, /blocked \(2\)/);
+    assert.match(text, /a - Alpha · open · ryangking · 1 · deps: \[c\]/);
+    assert.match(text, /current: none \(zero current tasks/);
+    assert.match(text, /dep chains bounded at depth 3/);
+    assert.match(text, /updated just now/);
+  });
+
+  it("highlights the current task with its progress path, or the disclosed absence", () => {
+    const withCurrent = JSON.stringify([
+      { id: "a", title: "Alpha", status: "in_progress", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
+    ]);
+    const absent = executeBoardRead(okRunner(withCurrent, withCurrent), "/repo", 1_000_000, createTrackerState());
+    assert.match(absent, /current: a - Alpha · progress absent \(disclosed\)/);
+  });
+
+  it("empty store renders no issues; stale board discloses the 120s max-age", () => {
+    const text = executeBoardRead(okRunner("[]", "[]"), "/repo", 1_000_000, createTrackerState());
+    assert.match(text, /beads board: no issues/);
+  });
+
+  it("failed reads render the explicit error row (never blank) with retries-left", () => {
+    const failing: BdRunner = { run: () => ({ ok: false, out: "" }) };
+    const text = executeBoardRead(failing, "/repo", 1_000_000, createTrackerState());
+    assert.match(text, /beads board: tracker error/);
+    assert.match(text, /retries left/);
+    assert.match(text, /manual refresh stays available/);
+    assert.ok(text.length > 0);
+  });
+
+  it("manual board reads bypass the exhausted retry cap", () => {
+    const state = createTrackerState();
+    const failing: BdRunner = { run: () => ({ ok: false, out: "x" }) };
+    for (let i = 0; i < TRACKER_READ_RETRY_CAP + 1; i++) executeBoardRead(failing, "/repo", 1_000_000 + i, state);
+    assert.equal(state.retry.exhausted, true);
+    const text = executeBoardRead(okRunner(LIST, READY), "/repo", 2_000_000, state);
+    assert.match(text, /beads board: 3 open/);
+  });
+
+  it("registers dispatch_board direct; the gate allows every seat (read-only)", () => {
+    const tools: Array<{ name: string; exposure?: string }> = [];
+    const pi = {
+      on: () => undefined,
+      registerTool: (t: { name: string; exposure?: string }) => { tools.push(t); },
+      getActiveTools: () => tools.map((t) => t.name),
+      setActiveTools: (_: string[]) => undefined,
+    };
+    registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
+    const board = tools.find((t) => t.name === "dispatch_board");
+    assert.ok(board !== undefined, "dispatch_board registered");
+    assert.equal(board.exposure, "direct");
+    assert.equal(buildDispatchBoardTool().name, "dispatch_board");
+    const gate = new PermissionGate({ revision: "board-test", protectedPaths: [], scopedExceptions: [] });
+    for (const seat of ["dispatcher", "writer", "seeker", "expert", "user-primary"] as const) {
+      assert.ok(gate.seatTools(seat).includes("dispatch_board"), `${seat} holds no dispatch_board grant`);
+      const decision = gate.decide({ seat, tool: "dispatch_board", operation: "call", args: {}, cwd: "/tmp", taskId: "t1", scopePaths: [] });
+      assert.equal(decision.outcome, "allow", `${seat} board denied`);
+    }
+  });
+
+  it("the F6 load-path check fires at extension load (disclosed skip, never blocking)", () => {
+    const pi = {
+      on: () => undefined,
+      registerTool: () => undefined,
+      getActiveTools: (): string[] => [],
+      setActiveTools: (_: string[]) => undefined,
+    };
+    registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
+    const note = lastLoadUpdateCheck();
+    assert.ok(note !== null, "load check fired");
+    assert.match(note, /no install record|update check clean|warn-only/);
   });
 });

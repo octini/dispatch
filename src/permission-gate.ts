@@ -300,6 +300,7 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   // writer/user-primary/seeker/expert deny via the dispatch seat policy.
   dispatch_cancel: "dispatch",
   dispatch_status: "read",
+  dispatch_board: "read",
   config_update: "config",
 };
 
@@ -336,6 +337,7 @@ export const USER_PRIMARY_TOOLS: readonly string[] = [
   "write",
   "read",
   "dispatch_status",
+  "dispatch_board",
   "dispatch_git_log",
   "dispatch_git_show",
   "dispatch_git_status",

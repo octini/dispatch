@@ -71,6 +71,7 @@ const rawTools: ToolRef[] = [
   { name: "dispatch_task", kind: "dispatch" },
   { name: "dispatch_cancel", kind: "dispatch" },
   { name: "read", kind: "read" },
+  { name: "dispatch_board", kind: "read" },
   { name: "dispatch_git_log", kind: "read" },
   { name: "dispatch_git_show", kind: "read" },
   { name: "dispatch_git_status", kind: "read" },
