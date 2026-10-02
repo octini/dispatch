@@ -29,6 +29,8 @@ import {
 } from "../pi-delegate.js";
 import { validateReuse, type ReuseState } from "../sessions/index.js";
 import type { CombinedApproval } from "../workflow/gates.js";
+import { PermissionGate, seatToolNames } from "../permission-gate.js";
+import { seatExposure } from "../pi-entry.js";
 
 const REPORT = "STATUS: done\nCHANGES: none\nVERIFIED: file bytes\nGAPS: none";
 const REV = "dispatch-spec rev pending";
@@ -235,6 +237,77 @@ describe("PRODUCTION cancel: dispatch_cancel works on the live path", () => {
     const again = await runTool(tool, stdParams("tC"), dispatcherCtx("/tmp"));
     assert.match(again, /cancelled task tC restarts only on user instruction as a fresh task id/);
     assert.equal(runner.calls, 0, "the cancelled id never relaunches");
+  });
+
+  it("dispatch_cancel is reachable through gate+exposure on the dispatcher path; other seats deny at the gate", async () => {
+    // Exposure: the dispatcher toolset declares it; no other seat does, so
+    // the model sees it only in dispatcher sessions even when registered.
+    assert.ok(seatToolNames("dispatcher").includes("dispatch_cancel"));
+    const exposed = seatExposure("dispatcher", [...seatToolNames("dispatcher")]);
+    assert.ok(exposed.active.includes("dispatch_cancel"));
+    for (const seat of ["writer", "seeker", "expert"] as const) {
+      assert.ok(!seatToolNames(seat).includes("dispatch_cancel"));
+      const hidden = seatExposure(seat, [...seatToolNames(seat), "dispatch_cancel"]);
+      assert.ok(!hidden.active.includes("dispatch_cancel"), `${seat} leaks dispatch_cancel`);
+    }
+    // Gate: the live spawned shape (taskId-only args, empty scope) allows
+    // for the dispatcher and denies for every other seat.
+    const gate = new PermissionGate({ revision: "reachability", protectedPaths: [], scopedExceptions: [] });
+    const allow = gate.decide({
+      seat: "dispatcher", tool: "dispatch_cancel", operation: "call",
+      args: { taskId: "tC" }, cwd: "/tmp", taskId: "t", scopePaths: [],
+    });
+    assert.equal(allow.outcome, "allow");
+    for (const seat of ["writer", "seeker", "expert", "user-primary"] as const) {
+      const denied = gate.decide({
+        seat, tool: "dispatch_cancel", operation: "call",
+        args: { taskId: "tC" }, cwd: "/tmp", taskId: "t", scopePaths: [],
+      });
+      assert.equal(denied.outcome, "deny-and-log", `${seat} must deny at the gate`);
+    }
+    // Executes: the dispatcher call runs; a non-dispatcher call refuses.
+    const ledger = createDelegateLedger();
+    const cancel = buildDispatchCancelTool({ ledger, handles: new Map(), ledgerFile: null });
+    const out = await runTool(cancel, { taskId: "tC" }, dispatcherCtx("/tmp"));
+    assert.match(out, /^ok: dispatch_cancel tC stopped/);
+    assert.equal(isCancelled(ledger, "tC"), true);
+  });
+
+  it("an in-flight dispatch_cancel stops the recovery loop: no respawn, state cancelled", async () => {
+    const ledger = createDelegateLedger();
+    const handles = new Map();
+    let calls = 0;
+    const runner: SpawnRunner = {
+      start() {
+        calls += 1;
+        return {
+          pid: 1,
+          killed: false,
+          wait() {
+            // Deterministic mid-flight cancel: the tool-path cancel lands
+            // while the spawn is underway — bars the id, kills the handle.
+            cancelDelegate(ledger, handles, "tX");
+            return Promise.resolve({ code: 1, out: "", err: "killed" });
+          },
+          kill() { /* killed via the shared handles map above */ },
+        };
+      },
+    };
+    const text = await runDelegate(runner, ledger, handles, {
+      envelope: envelope({ taskId: "tX", seat: "writer", touchSet: "src/a.ts", objective: "implement" }),
+      cwd: "/tmp",
+      workflow: tinyWorkflow(),
+      recovery: {
+        signals: { repeatedNonProgress: false, uncertainExternalEffects: false, ownershipConflict: false },
+        confirmedActions: [],
+        replayRequested: [],
+      },
+    });
+    assert.match(text, /^cancelled: dispatch_task tX/);
+    assert.match(text, /no respawn/);
+    assert.equal(calls, 1, "the cancelled task never respawns");
+    assert.equal(isCancelled(ledger, "tX"), true, "the ledger records the cancel");
+    assert.equal(readSessionEntry(ledger, "tX")?.status, "cancelled", "the state is cancelled");
   });
 
   it("non-dispatcher sessions are refused; whole-run without an explicit ask throws", async () => {

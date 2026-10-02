@@ -602,3 +602,40 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 - New strings: the lineage note ("lineage: <fresh> restarts cancelled <id> on user instruction; the approval scope is the revision plus the task lineage (F5-DS-04)"); the context-budget park ("context budget reached (<used> of <limit> attested) — re-request with the rollover checkpoint"); the pre-launch escalate ("not launched — <verdict> (pre-launch: the crash budget stands spent or the signals need reconcile-first; state record preserved, F5-DS-06)"); the unknown-phase refusal; the cancel ok/refusal texts.
 - Deferred honestly (not wired): automatic context measurement — the budget rides the caller's attested tokens (the Dispatcher declares pressure); no invented threshold or tokenizer stands in.
 - Probe evidence 2026-10-02: 731 tests green (708 prior + 23 new/updated: writer/consult, tool-path recovery x2, cancel surface x3, lineage x4, rollover trigger x5, codes x2, persistence x4, pre-launch block x1, escalate-flip x1) + tsc --noEmit clean. Committed, no push.
+
+## 21. F5 RE-REVIEW FIXES (issue tgo-kyve, 2026-10-02)
+
+- The re-review found 3 residual reachability/race issues, masked by
+  direct-call tests. All fixed on the live path; no new budgets, no invented
+  numbers, no credential values read or printed.
+- Cancel reachability (BLOCKER): dispatch_cancel joins the dispatcher seat
+  toolset (src/seats/dispatcher.ts) so seatExposure declares it to the model
+  in dispatcher sessions and hides it elsewhere; TOOL_CLASSES maps it to
+  dispatch (src/permission-gate.ts) — the Dispatcher-owned
+  delegation-lifecycle family per F2-PE-07/F5-DS-10, NOT bash/shell. NOT
+  beads-mutation by F2-PE-13 capability shape: a taskId-only cancel carries
+  no path targets and the live spawned path bears scopePaths=[] for
+  non-beads_ tools, so beads-mutation would park it at the missing-scope
+  floor and defeat reachability. The gate membership check permits the
+  dispatcher with no seat-policy edit (dispatch allows for dispatcher,
+  denies for writer/user-primary/seeker/expert); cancel authority stays
+  Dispatcher-owned, so user-primary denies too. Reachability tests prove the
+  tool-level path (gate allow + exposure declared + execute ok for the
+  dispatcher; gate deny for every other seat).
+- Cancel-vs-recovery race (HIGH): the spawn loop re-checks the cancelled bar
+  at the top of the crash branch, BEFORE charging recovery or respawning — a
+  cancelled task never respawns, it breaks to `cancelled:` with the session
+  entry recorded cancelled (buildSettledEntry accepts the cancelled outcome;
+  the cancelled-bar refuses any later reuse). Test: a mid-flight cancel
+  yields calls==1, state cancelled, ledger barred.
+- Lineage nuance (LOW), both directions explicit: on DIRECT runDelegate
+  callers the approval's unrelated-replay deny engages (stale-approval
+  refusal when task/revision mismatch, plus the already-consumed refusal);
+  on the TOOL path the same protection rides the HOST-SIDE re-bind
+  (buildToolWorkflow binds the approval to the tool's own task id and the
+  envelope revision — never caller-supplied, never forgeable) plus
+  per-lineage-member consumption. Same revision + recorded restart linkage =
+  no re-request; anything else still denies as stale on either path.
+- Probe evidence 2026-10-02: 735 tests green (731 + 4 new: gate reachability,
+  gate narrowing, tool-level reachability, in-flight race) + tsc --noEmit
+  clean. Committed, no push.

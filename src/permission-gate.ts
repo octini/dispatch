@@ -292,6 +292,13 @@ const TOOL_CLASSES: Record<string, ToolClass> = {
   bash: "shell-arbitrary",
   dispatch: "dispatch",
   dispatch_task: "dispatch",
+  // F5-DS-04 cancel (tgo-kyve re-review): the Dispatcher-owned delegation-
+  // lifecycle family (kill spawn, bar id, park branch), NOT beads-mutation —
+  // a taskId-only cancel carries no path targets and the live spawned path
+  // bears scopePaths=[] for non-beads_ tools, so beads-mutation would park
+  // it at the missing-scope floor and defeat reachability. Dispatcher allows;
+  // writer/user-primary/seeker/expert deny via the dispatch seat policy.
+  dispatch_cancel: "dispatch",
   dispatch_status: "read",
   config_update: "config",
 };

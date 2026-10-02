@@ -6,7 +6,7 @@
 // wiring. Those unbuilt paths are untestable until their probes land.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PermissionGate, hasTraversalEscape, resolveTargets, type GateToolCall } from "../permission-gate.js";
+import { PermissionGate, hasTraversalEscape, resolveTargets, type GateSeat, type GateToolCall } from "../permission-gate.js";
 import type { PolicyConfig, SeatId } from "../config.js";
 import * as dispatcher from "../seats/dispatcher.js";
 import * as writer from "../seats/writer.js";
@@ -291,6 +291,29 @@ describe("dispatch_task is Dispatcher-owned only (F1 delegation)", () => {
       assert.deepEqual(gate.narrowTools(seat, ["read", "dispatch_task"]), ["read"]);
     }
     assert.deepEqual(gate.narrowTools("dispatcher", ["read", "dispatch_task"]), ["read", "dispatch_task"]);
+  });
+
+  it("dispatch_cancel is reachable for the dispatcher on the live spawned path; every other seat denies", () => {
+    const gate = new PermissionGate(POLICY);
+    // Live spawned shape: taskId-only args, empty scope (non-beads_ tool).
+    const d = gate.decide(
+      call({ seat: "dispatcher", tool: "dispatch_cancel", operation: "call", args: { taskId: "tC" }, scopePaths: [] }),
+    );
+    assert.equal(d.outcome, "allow");
+    for (const seat of ["writer", "seeker", "expert", "user-primary"] as GateSeat[]) {
+      const r = gate.decide(
+        call({ seat, tool: "dispatch_cancel", operation: "call", args: { taskId: "tC" }, scopePaths: [] }),
+      );
+      assert.equal(r.outcome, "deny-and-log", `${seat} must never reach dispatch_cancel`);
+    }
+  });
+
+  it("narrowing keeps dispatch_cancel for the dispatcher only", () => {
+    const gate = new PermissionGate(POLICY);
+    assert.deepEqual(gate.narrowTools("dispatcher", ["read", "dispatch_cancel"]), ["read", "dispatch_cancel"]);
+    for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
+      assert.deepEqual(gate.narrowTools(seat, ["read", "dispatch_cancel"]), ["read"]);
+    }
   });
 
   it("spawned seeker/expert sessions hold seat policy: edits deny, reads allow", () => {

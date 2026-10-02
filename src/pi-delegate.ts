@@ -279,7 +279,7 @@ export function isLineageMember(ledger: DelegateLedger, ancestor: string, candid
  * self-drift; explicit prior states still validate fully. */
 export function buildSettledEntry(
   env: DispatchEnvelope,
-  outcome: "completed" | "partial",
+  outcome: "completed" | "partial" | "cancelled",
   hasProgress: boolean,
 ): ReuseState {
   const fingerprint = {
@@ -288,7 +288,9 @@ export function buildSettledEntry(
   };
   return {
     hasProgress,
-    runTerminal: outcome === "completed",
+    // Cancelled is terminal (never reused per F5-DS-03 via the
+    // cancelled-bar; only partial stays consultable).
+    runTerminal: outcome !== "partial",
     overBudget: false,
     identity: { ...fingerprint },
     expectedIdentity: { ...fingerprint },
@@ -924,6 +926,15 @@ export async function runDelegate(
       settleSpawn(ledger, env.taskId);
     }
     if (done.code !== 0) {
+      // F5-DS-04 cancel-vs-recovery race (tgo-kyve re-review): an in-flight
+      // dispatch_cancel bars the id and kills the handle; the loop
+      // re-checks the bar BEFORE charging recovery or respawning — a
+      // cancelled task never respawns, it breaks to the cancelled state.
+      if (isCancelled(ledger, env.taskId)) {
+        const cancelledProgress = done.out.trim() !== "";
+        recordSettledSession(ledger, env, buildSettledEntry(env, "cancelled", cancelledProgress));
+        return `cancelled: dispatch_task ${env.taskId} cancelled — no respawn; new affected actions stopped, artifacts preserved, branch parked (F5-DS-04)`;
+      }
       const crashedHow = done.err.includes("spawn timeout") ? "timeout" : "crash";
       // Mid-rollover crash (F5-DS-07 band fix): the outgoing-before-handover
       // crash charges the outgoing task; the replacement-after-dispatch
