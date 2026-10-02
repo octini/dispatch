@@ -95,16 +95,50 @@ export function lastLoadUpdateCheck(): string | null {
   return loadUpdateNote;
 }
 
+/** Load-time warn channel (BAND-F6-DISCLOSURE): every load-path warning is
+ * emitted HERE at load-time — the same string that rides the dispatch_status
+ * row — so a fresh install sees the record-absent skip immediately instead
+ * of running silent until polled. Read via lastLoadWarnings. */
+let loadWarnings: string[] = [];
+
+export function lastLoadWarnings(): string[] {
+  return [...loadWarnings];
+}
+
+function emitLoadWarn(warning: string): void {
+  loadWarnings.push(warning);
+  debugLog(`load update check warn: ${warning}`);
+}
+
+export interface LoadUpdateCheckOptions {
+  /** Kill-switch value (selfUpdate.enabled-style, F6-PD-05): evaluated BEFORE
+   * any check runs — off means NO startup check runs. Arrives injected
+   * (section-7 downstream); defaults on, the fresh-install default per
+   * recordInstall (selfUpdateEnabled: true). */
+  selfUpdateEnabled?: boolean;
+  /** Injectable check seam (tests assert the kill-switch ordering). */
+  check?: typeof runStartupCheck;
+}
+
 /**
  * Fire the F6 startup check at extension load. No install record is on file
  * (the F6-PD-03 record schema is section-7 downstream), so the check
- * discloses the skip and keeps the current state — fast, silent on the
- * user surface (debug log only), and never blocking: any failure degrades
- * to a warn-only note (F6 §7.7). No processes, no sockets, no network.
+ * discloses the skip and keeps the current state — fast and never blocking:
+ * any failure degrades to a warn-only note (F6 §7.7). The record-absent
+ * skip MIRRORS to the load-time warn channel (BAND-F6-DISCLOSURE). No
+ * processes, no sockets, no network.
  */
-function fireLoadUpdateCheck(): void {
+export function fireLoadUpdateCheck(options: LoadUpdateCheckOptions = {}): void {
+  // BAND-F6-ORDERING: the kill switch evaluates BEFORE runStartupCheck —
+  // otherwise the switch is dead on the check path.
+  if (options.selfUpdateEnabled === false) {
+    loadUpdateNote = "no check or download runs: kill-switch selfUpdate.enabled off (F6-PD-05)";
+    debugLog(`load update check: ${loadUpdateNote}`);
+    return;
+  }
   try {
-    const checked = runStartupCheck({
+    const check = options.check ?? runStartupCheck;
+    const checked = check({
       record: null,
       liveTag: readBridgeVersion(),
       liveSha: null,
@@ -116,9 +150,10 @@ function fireLoadUpdateCheck(): void {
     });
     loadUpdateNote = checked.outcome.disclosure === "" ? "update check clean (F6-PD-04 load path)" : checked.outcome.disclosure;
     debugLog(`load update check: ${loadUpdateNote}`);
+    if (checked.outcome.disclosure !== "") emitLoadWarn(checked.outcome.disclosure);
   } catch (err) {
     loadUpdateNote = `update check warn-only: ${err instanceof Error ? err.message : "unknown"} (F6 §7.7; load never blocks)`;
-    debugLog(`load update check failed warn-only: ${loadUpdateNote}`);
+    emitLoadWarn(loadUpdateNote);
   }
 }
 
@@ -369,6 +404,7 @@ function onToolResult(event: ToolResultEvent, ctx: ExtensionContext): void {
 export default function registerDispatchExtension(pi: ExtensionAPI): void {
   host = pi;
   exposureApplied = false;
+  loadWarnings = [];
   // F6-PD-04: the startup update check fires at load (fast, best-effort, warn-only).
   fireLoadUpdateCheck();
   pi.on("session_start", onSessionStart);

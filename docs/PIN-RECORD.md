@@ -712,3 +712,14 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
   caller's attested tokens; no invented threshold or tokenizer stands in).
 - Probe evidence 2026-10-02: 752 tests green (735 + 17 new pin proofs) +
   tsc --noEmit clean. Committed, no push.
+
+## 23. AGE TIE-BREAK CLOCK SOURCE (issue tgo-1y7u, wiring-pass-2 band condition BAND-PINS, 2026-10-02)
+
+- The F18 next-ready age tie-break (F18-VT-01/F18-Q6, VT-18) runs on the
+  WALL CLOCK: issue age by created/updated timestamps (milliseconds since
+  epoch as read from the store; TrackerIssue.createdAt). Recorded choice,
+  not a new number.
+- Reason: the tie-break orders issues across processes and restarts — a
+  monotonic clock resets per process and cannot order persisted timestamps.
+- BOARD_DEP_DEPTH_CAP stays 3: the user's confirm, already disclosed
+  UNVERIFIED — unchanged by this pass.

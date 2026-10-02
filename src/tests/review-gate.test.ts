@@ -134,6 +134,35 @@ describe("F14-WS-03/08 review-gate style check: advisory-first, every review (tg
     assert.equal(result.blocking, true);
   });
 
+  it("a Q9 disclosed-override finding is reviewer-visible in the gate report (BAND-F14-Q9)", () => {
+    const result = runReviewGate({
+      kind: "routine",
+      output: "This plan leverages seamless synergy.",
+      caseId: "s9",
+      promotion: "proposed",
+      styleRuleState: "blocking",
+      instructionOverride: { explicitUserInstruction: true, disclosed: true },
+    });
+    assert.ok(result.style.findings.length > 0, "finding present in the gate output");
+    assert.match(result.disclosure, /STYLE-Q9 disclosed-override reviewer-visible/);
+  });
+
+  it("an undisclosed break is reviewer-visible in the gate report", () => {
+    const result = runReviewGate({
+      kind: "routine",
+      output: "I will check the file next.",
+      caseId: "s10",
+      promotion: "proposed",
+      instructionOverride: { explicitUserInstruction: true, disclosed: false },
+    });
+    assert.match(result.disclosure, /fails the review-gate check/);
+  });
+
+  it("a clean pass carries no Q9 note in the gate report", () => {
+    const result = runReviewGate({ kind: "routine", output: "I will check the file next.", caseId: "s11", promotion: "proposed" });
+    assert.ok(!result.disclosure.includes("STYLE-Q9"));
+  });
+
   it("semantic judgment rides advisory guidance, never a block", () => {
     const result = runReviewGate({ kind: "routine", output: "The plan was written by the team.", caseId: "s9", promotion: "proposed" });
     assert.ok(result.style.notes.length > 0);

@@ -21,7 +21,7 @@ import {
   parseBdIssues,
   type BdRunner,
 } from "../pi-beads.js";
-import registerDispatchExtension, { lastLoadUpdateCheck } from "../pi-entry.js";
+import registerDispatchExtension, { fireLoadUpdateCheck, lastLoadUpdateCheck, lastLoadWarnings } from "../pi-entry.js";
 import { PermissionGate } from "../permission-gate.js";
 import { STALENESS_MAX_AGE_MS } from "../tracker/index.js";
 import {
@@ -406,5 +406,32 @@ describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
     const note = lastLoadUpdateCheck();
     assert.ok(note !== null, "load check fired");
     assert.match(note, /no install record|update check clean|warn-only/);
+  });
+
+  it("the record-absent load mirrors the skip to the load-time warn channel (BAND-F6-DISCLOSURE)", () => {
+    const pi = {
+      on: () => undefined,
+      registerTool: () => undefined,
+      getActiveTools: (): string[] => [],
+      setActiveTools: (_: string[]) => undefined,
+    };
+    registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
+    const warns = lastLoadWarnings();
+    assert.ok(warns.length > 0, "load-time warn present");
+    assert.match(warns.join("\n"), /no install record/);
+    assert.equal(warns.join("\n"), lastLoadUpdateCheck() ?? "");
+  });
+
+  it("kill-switch off means no startup check runs (BAND-F6-ORDERING)", () => {
+    let calls = 0;
+    fireLoadUpdateCheck({
+      selfUpdateEnabled: false,
+      check: ((input: unknown) => {
+        calls++;
+        throw new Error(`must not run: ${String(input)}`);
+      }) as typeof import("../update/index.js").runStartupCheck,
+    });
+    assert.equal(calls, 0, "startup check never ran with the switch off");
+    assert.match(lastLoadUpdateCheck() ?? "", /selfUpdate\.enabled off/);
   });
 });

@@ -353,7 +353,7 @@ export function healthGate(record: InstallRecord, input: { healthy: boolean; at:
   return { record: { ...record, consecutiveFailures: failures, parked: true }, disclosure: reason, parked: true };
 }
 
-// --- Startup update check: the F6-PD-04 load path (stageUpdate's load-path caller) ---
+// --- Startup update check: the F6-PD-04 load path (pure verifier; stageUpdate's activation-path caller stages) ---
 
 /**
  * CANDIDATE load-path disclosures (F13-VH-11): wording earns sign-off at
@@ -393,12 +393,15 @@ export interface StartupCheck {
 
 /**
  * F6-PD-04/05 startup check: kill-switch, BQ8 park, channel outage, drift
- * disclosure, then a newer version stages via stageUpdate (pre-swap SHA +
- * bytes-integrity, next-restart-only, never in-session swap) or warns when
- * no staged candidate was presented. Never-downgrade + the userRevert
- * carve-out + BQ8 healthGate ride the delegated paths unchanged. Pure and
- * synchronous: the bridge calls this at load best-effort (warn-only, never
- * blocking); a network failure surfaces as warned, never thrown.
+ * disclosure, then a newer version VERIFIES (version ordering + recorded-SHA
+ * + staged-bytes integrity) or warns when no staged candidate was presented.
+ * PURE + synchronous: version/record/SHA verification only — NO staging
+ * writes inside the check (no update-log appends, the input record returns
+ * untouched); staging (the file I/O) lives in stageUpdate on the activation
+ * path, which re-verifies pre-swap. Never-downgrade + the userRevert
+ * carve-out + BQ8 healthGate ride the delegated paths unchanged. The bridge
+ * calls this at load best-effort (warn-only, never blocking); a network
+ * failure surfaces as warned, never thrown.
  */
 export function runStartupCheck(input: StartupCheckInput): StartupCheck {
   const { record } = input;
@@ -431,17 +434,20 @@ export function runStartupCheck(input: StartupCheckInput): StartupCheck {
       const reason = `update available: ${input.liveTag} newer than installed ${record.tag}; no staged candidate presented — nothing staged, current kept (F6-PD-04)`;
       return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };
     }
-    const staged = stageUpdate({
-      record,
-      stagedTag: input.staged.tag,
-      stagedSha: input.staged.sha,
-      stagedBytesMatchRecordedSha: input.staged.bytesMatch,
-      midSession: input.midSession,
-      channelReachable: true,
-      trigger: input.trigger,
-      at: input.at,
-    });
-    return { record: staged.record, outcome: staged.outcome, drift };
+    // Purity split (BAND-F6-PURITY): the check verifies only — version
+    // ordering, recorded-SHA match, staged-bytes integrity — and returns the
+    // input record UNTOUCHED (no staging writes, no log appends). Staging
+    // runs in stageUpdate on the activation path, which re-verifies pre-swap.
+    if (compareVersions(input.staged.tag, record.tag) < 0) {
+      const reason = `downgrade refused: staged ${input.staged.tag} older than current ${record.tag} (F6-PD-05; sole carve-out is the explicit user revert)`;
+      return { record, outcome: { verdict: "refused", reason, disclosure: reason }, drift };
+    }
+    if (!input.staged.bytesMatch || !verifySha(input.staged.sha, record.sha)) {
+      const reason = `staged ${input.staged.tag} failed pre-swap verification: current kept, warned; check performs no writes — nothing staged, nothing logged (F6-PD-04)`;
+      return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };
+    }
+    const reason = `update available: ${input.staged.tag} verified against the pin; staging deferred to the activation path — nothing staged, current kept (F6-PD-04)`;
+    return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };
   }
   return { record, outcome: drift, drift };
 }

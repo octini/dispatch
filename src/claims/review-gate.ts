@@ -132,12 +132,21 @@ export function runReviewGate(input: RunReviewGateInput): ReviewGateResult {
       `${styleFindings.length} finding(s), ${styleNotes.length} guidance note(s)` +
       (conflict.suppressed ? "; explicit-instruction override disclosed for this output only (finding still recorded)" : ""),
   };
+  // BAND-F14-Q9 reviewer-visibility: a disclosed-override finding (or an
+  // undisclosed break) rides the TOP-LEVEL gate disclosure — the review-report
+  // surface — never the nested style object alone.
+  const q9Report =
+    (conflict.suppressed
+      ? `; STYLE-Q9 disclosed-override reviewer-visible: ${styleFindings.length} style finding(s) recorded but suppressed for this output only`
+      : "") +
+    (conflict.reviewGateFailure ? "; undisclosed instruction break fails the review-gate check (F14-WS-06)" : "");
+  const disclosure = `${hook.languageScope}${q9Report}`;
   if (input.kind === "designated") {
     if (input.council === undefined) {
       throw new Error("designated review requires the F16 council route — no council sink");
     }
     const council = input.council.conveneDesignated({ caseId: input.caseId, findings });
-    return { findings, routedTo: "council", blocking, council, disclosure: hook.languageScope, style };
+    return { findings, routedTo: "council", blocking, council, disclosure, style };
   }
-  return { findings, routedTo: "expert-solo", blocking, disclosure: hook.languageScope, style };
+  return { findings, routedTo: "expert-solo", blocking, disclosure, style };
 }

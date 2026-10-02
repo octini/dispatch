@@ -327,7 +327,7 @@ describe("startup check at load (F6-PD-04/05 load path; tgo-1y7u)", () => {
     assert.equal(out.record?.tag, "v1.2.0");
   });
 
-  it("newer version with a verified staged candidate: staged for next restart, never in-session", () => {
+  it("newer version with a verified staged candidate: verified, staging deferred to the activation path", () => {
     const rec = installed();
     const out = check({
       record: rec,
@@ -335,12 +335,12 @@ describe("startup check at load (F6-PD-04/05 load path; tgo-1y7u)", () => {
       liveSha: rec.sha,
       staged: { tag: "v1.3.0", sha: rec.sha, bytesMatch: true },
     });
-    assert.equal(out.outcome.verdict, "staged");
-    assert.match(out.outcome.disclosure, /next restart/);
-    assert.equal(out.record?.tag, "v1.2.0");
+    assert.equal(out.outcome.verdict, "warned");
+    assert.match(out.outcome.disclosure, /deferred to the activation path/);
+    assert.equal(out.record, rec);
   });
 
-  it("corrupt staged bytes: current kept, warned, attempt logged", () => {
+  it("corrupt staged bytes: current kept, warned, nothing staged, nothing logged", () => {
     const rec = installed();
     const out = check({
       record: rec,
@@ -349,8 +349,9 @@ describe("startup check at load (F6-PD-04/05 load path; tgo-1y7u)", () => {
       staged: { tag: "v1.3.0", sha: rec.sha, bytesMatch: false },
     });
     assert.equal(out.outcome.verdict, "warned");
-    assert.match(out.outcome.disclosure, /logged/);
-    assert.equal(out.record?.tag, "v1.2.0");
+    assert.match(out.outcome.disclosure, /current kept/);
+    assert.equal(out.record, rec);
+    assert.equal(rec.updateLog.length, 0);
   });
 
   it("staged downgrade refuses: the sole carve-out stays the explicit user revert", () => {
@@ -363,5 +364,20 @@ describe("startup check at load (F6-PD-04/05 load path; tgo-1y7u)", () => {
     });
     assert.equal(out.outcome.verdict, "refused");
     assert.match(out.outcome.disclosure, /downgrade refused/);
+    assert.equal(out.record, rec);
+  });
+
+  it("purity split (BAND-F6-PURITY): the check performs no writes on any newer-version path", () => {
+    for (const staged of [
+      { tag: "v1.3.0", sha: "abc123fullsha", bytesMatch: true },
+      { tag: "v1.3.0", sha: "abc123fullsha", bytesMatch: false },
+      { tag: "v1.3.0", sha: "wrong-sha", bytesMatch: true },
+      { tag: "v1.1.0", sha: "abc123fullsha", bytesMatch: true },
+    ]) {
+      const rec = installed();
+      const out = check({ record: rec, liveTag: "v1.3.0", liveSha: rec.sha, staged });
+      assert.equal(out.record, rec, `record untouched for staged ${staged.tag}`);
+      assert.deepEqual(rec.updateLog, [], `no log writes for staged ${staged.tag}`);
+    }
   });
 });
