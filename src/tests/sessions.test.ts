@@ -34,7 +34,7 @@ function partial(): ReuseState {
 
 describe("F5-DS-01 guarded reuse: progress, live record, budget, identity, permission", () => {
   it("guarded partial work resumes", () => {
-    assert.deepEqual(validateReuse(partial()), { eligible: true, reasons: [] });
+    assert.deepEqual(validateReuse(partial()), { eligible: true, reasons: [], codes: [] });
   });
 
   it("missing progress, terminal record, over-budget, or narrowed permission refuse", () => {

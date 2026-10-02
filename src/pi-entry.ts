@@ -48,7 +48,7 @@ import { loadFileIndexEntries, type MemoryEntry } from "./memory/recall.js";
 import { buildMemoryTools, isMemoryTool, memoryOperationFor } from "./memory/tools.js";
 import { buildRetrievalTools, isRetrievalTool, retrievalOperationFor } from "./retrieval/tools.js";
 import { buildBeadsTools, pokeTrackerStatus } from "./pi-beads.js";
-import { buildDispatchTaskTool } from "./pi-delegate.js";
+import { buildDispatchCancelTool, buildDispatchTaskTool } from "./pi-delegate.js";
 import { buildGitTools } from "./pi-git.js";
 import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
 import { bridgePackageRoot, maybeBootstrap, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
@@ -345,6 +345,10 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
   // F1 delegation: Dispatcher-owned ONLY — the gate (dispatcher seat
   // toolset) hides it from every other seat; execute re-checks the seat.
   pi.registerTool(buildDispatchTaskTool());
+  // F5 cancel surface (tgo-kyve): the named cancel executes on the live
+  // path with artifact preservation, the no-rollback promise, and the
+  // terminal handover; the cancelled id never reuses (F5-DS-03/04).
+  pi.registerTool(buildDispatchCancelTool());
   // Typed git wrappers (tgo-88fa): read-only, all seats, explicit direct
   // exposure; the tool_call gate above still intercepts every call.
   for (const tool of buildGitTools()) pi.registerTool({ ...tool, exposure: "direct" });

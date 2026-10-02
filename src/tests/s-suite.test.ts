@@ -215,7 +215,7 @@ function councilReturns(ballots: ["pass" | "block", "pass" | "block", "pass" | "
 // reset, outage refuses new work, dual compression refused.
 describe("S1 interrupted sessions (F5-DS-01,04,05,06,07,08,09,10; F1-AR-05; F4-BI-05; F12-WC-01; F3-SD-04,04a)", () => {
   it("guarded partial work resumes; missing progress or terminal record refuses (F5-DS-01)", () => {
-    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [] });
+    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [], codes: [] });
     assert.equal(validateReuse({ ...partialReuse(), hasProgress: false }).eligible, false);
     assert.equal(validateReuse({ ...partialReuse(), runTerminal: true }).eligible, false);
   });
@@ -714,7 +714,7 @@ describe("S8 compressor single-owner (F12-WC-01,02,04,05,07)", () => {
 // refuses resume and dispatches the named backup fresh with logged notice.
 describe("S9a reuse-gate identity (F5-DS-01,02,08)", () => {
   it("identity equality gates resume: model drift refuses; backup dispatches fresh with logged notice (F5-DS-01,02)", () => {
-    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [] });
+    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [], codes: [] });
     assert.equal(validateReuse({ ...partialReuse(), identity: { ...IDENTITY, model: "m2" } }).eligible, false);
     assert.equal(validateReuse({ ...partialReuse(), identity: { ...IDENTITY, variant: "v9" } }).eligible, false);
     const backup = dispatchBackup("m-backup", false);
@@ -782,7 +782,7 @@ describe("S9c reuse-gate completed (F5-DS-03,08; F12-WC-09)", () => {
     assert.equal(validateReuse({ ...partialReuse(), status: "completed" }).eligible, false);
     assert.equal(validateReuse({ ...partialReuse(), status: "cancelled" }).eligible, false);
     assert.equal(validateReuse({ ...partialReuse(), seat: "expert" }).eligible, false);
-    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [] });
+    assert.deepEqual(validateReuse(partialReuse()), { eligible: true, reasons: [], codes: [] });
   });
 
   it("needed evidence stays until verified handback or disposition; restart needs a user instruction plus a fresh session (F5-DS-09,04; F4-BI-08 separation side)", () => {

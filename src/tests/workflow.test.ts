@@ -469,7 +469,7 @@ describe("F3 delegate path: the authority gates fire before spawn", () => {
           return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: REPORT, err: "" }), kill() {} };
         },
       };
-      const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+      const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() , ledgerFile: null });
       const exec = tool.execute as (...a: unknown[]) => Promise<{ content: Array<{ text: string }> }>;
       const res = await exec("t", params, undefined, undefined, ctx());
       return { text: res.content[0]?.text ?? "", calls: started.length };
@@ -607,7 +607,7 @@ describe("F3-TIER-01: the execute path recomputes the tier (raise-only)", () => 
         return { pid: 1, killed: false, wait: () => Promise.resolve({ code: 0, out: "STATUS: x\nCHANGES: y\nVERIFIED: z\nGAPS: w", err: "" }), kill() {} };
       },
     };
-    const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+    const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() , ledgerFile: null });
     const exec = tool.execute as (...a: unknown[]) => Promise<{ content: Array<{ text: string }> }>;
     const res = await exec("t", {
       seat: "writer", taskId: "t1", objective: "implement", tier: "tiny",

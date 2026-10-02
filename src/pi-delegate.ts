@@ -22,6 +22,8 @@
 // Expert = read + review. SECURITY: spawn env passes through untouched and
 // is never logged — credential values never print.
 import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
@@ -52,6 +54,7 @@ import {
   validateLaunchAuthority,
   MAX_AUTO_RECOVERY_PER_TASK,
   type ReuseState,
+  type ReuseVerdict,
   type RolloverCheckpoint,
   type RecoverySignals,
   type LaunchAuthority,
@@ -137,14 +140,20 @@ export interface DelegateLedger {
   /** F5-DS-06 crash budget per task: automatic recovery attempts consumed.
    * Separate from repair/integration budgets; never resets across sessions. */
   recoveryUsed: Record<string, number>;
-  /** F5 session map (spec shape): prior session state per task id, written
-   * explicitly when real progress/identity evidence lands (store schemas stay
-   * downstream per F5 section 7); the delegate path only READS it here. */
+  /** F5 session map (spec shape): prior session state per task id. The live
+   * delegate path WRITES it on every spawn settle (recordSettledSession)
+   * and READS it on the next dispatch (the reuse consult); the tool path
+   * file-persists it via the ledger store below. */
   sessions: Record<string, ReuseState>;
+  /** F5-DS-04 task lineage: fresh restart id -> the cancelled task id it
+   * replaces (recorded only on a user-instructed restart). The approval seam
+   * accepts lineage members (same revision + in-scope restart needs no
+   * re-request); consumption stays per lineage member. */
+  restarts: Record<string, string>;
 }
 
 export function createDelegateLedger(): DelegateLedger {
-  return { active: [], completed: 0, repairUsed: {}, cancelled: [], consumedApprovals: [], recoveryUsed: {}, sessions: {} };
+  return { active: [], completed: 0, repairUsed: {}, cancelled: [], consumedApprovals: [], recoveryUsed: {}, sessions: {}, restarts: {} };
 }
 
 /** Live git reversibility probe (F3-TIER-01): true = the touch entries are
@@ -235,6 +244,69 @@ export function recordSessionEntry(ledger: DelegateLedger, taskId: string, state
   ledger.sessions[taskId] = state;
 }
 
+/** Lineage root: follow the restart chain to the original task (self when
+ * the task is no restart). Pure; cycles impossible (fresh ids only). */
+export function lineageRoot(ledger: DelegateLedger, taskId: string): string {
+  let root = taskId;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const next = ledger.restarts[root];
+    if (next === undefined) return root;
+    root = next;
+  }
+  return root;
+}
+
+/** True when candidate is the task itself or a strict restart-descendant of
+ * ancestor via the recorded restart linkage (F5-DS-04 lineage). */
+export function isLineageMember(ledger: DelegateLedger, ancestor: string, candidate: string): boolean {
+  if (candidate === ancestor) return true;
+  let cursor: string | undefined = ledger.restarts[candidate];
+  for (let guard = 0; guard < 64; guard += 1) {
+    if (cursor === undefined) return false;
+    if (cursor === ancestor) return true;
+    cursor = ledger.restarts[cursor];
+  }
+  return false;
+}
+
+/** THE SESSION-MAP WRITER (live path): build the entry a settled spawn
+ * leaves — session id, task, status, timestamp, model — for the map.
+ * Success records completed (never reused per F5-DS-03; follow-ups need an
+ * authorized assignment); crash/timeout/report-park records partial with
+ * whatever progress evidence the spawn captured (consultable, never
+ * resumed past the guards). Identity is the live-spawn fingerprint: equal
+ * by construction (the live path pins no model), so live entries never
+ * self-drift; explicit prior states still validate fully. */
+export function buildSettledEntry(
+  env: DispatchEnvelope,
+  outcome: "completed" | "partial",
+  hasProgress: boolean,
+): ReuseState {
+  const fingerprint = {
+    model: "unpinned-default", variant: "default", preset: "dispatch",
+    seatConfig: env.seat, toolsSkills: "seat-toolset", hostVersion: "pi",
+  };
+  return {
+    hasProgress,
+    runTerminal: outcome === "completed",
+    overBudget: false,
+    identity: { ...fingerprint },
+    expectedIdentity: { ...fingerprint },
+    permissionNarrowed: false,
+    status: outcome,
+    seat: env.seat,
+    sessionId: env.taskId,
+    updatedAt: new Date().toISOString(),
+    model: "unpinned-default",
+  };
+}
+
+/** Record the settled entry into the map (the writer; called from the live
+ * spawn path, never helper-only). */
+export function recordSettledSession(ledger: DelegateLedger, env: DispatchEnvelope, entry: ReuseState): void {
+  recordSessionEntry(ledger, env.taskId, entry);
+}
+
 /** Read a session-map entry; null when no prior session is recorded. */
 export function readSessionEntry(ledger: DelegateLedger, taskId: string): ReuseState | null {
   return ledger.sessions[taskId] ?? null;
@@ -249,19 +321,18 @@ export type ReuseResolution =
  * cancelled/Expert never reuse; drift and other ineligibility fall to a
  * fresh revalidated dispatch, never a relaxed resume. Absent state is a
  * fresh dispatch with no prior to consult. */
-export function resolveSessionReuse(prior?: ReuseState | null): ReuseResolution {
-  if (prior === undefined || prior === null) {
-    return { kind: "fresh", notice: "fresh dispatch: no prior session recorded (F5-DS-08)", drifted: false };
-  }
-  const verdict = validateReuse(prior);
+/** Classify a reuse verdict by STRUCTURAL codes (F5-DS-03): refused on the
+ * terminal bars (completed/cancelled/Expert), fresh on everything else.
+ * Message text rides along for humans; codes decide. */
+export function resolveReuseVerdict(verdict: ReuseVerdict): ReuseResolution {
   if (verdict.eligible) {
     return { kind: "reuse", notice: "reuse: continuing prior session with artifacts and remaining budgets intact (F5-DS-01)" };
   }
-  const terminal = verdict.reasons.some((r) => r.includes("never reused") || r.includes("always fresh"));
+  const terminal = verdict.codes.some((c) => c === "completed-bar" || c === "cancelled-bar" || c === "expert-fresh");
   if (terminal) {
     return { kind: "refused", reason: verdict.reasons.join("; ") };
   }
-  const drifted = verdict.reasons.some((r) => r.includes("identity drift"));
+  const drifted = verdict.codes.includes("identity-drift");
   return {
     kind: "fresh",
     notice: drifted
@@ -269,6 +340,13 @@ export function resolveSessionReuse(prior?: ReuseState | null): ReuseResolution 
       : `fresh dispatch after ineligible prior (${verdict.reasons.join("; ")})`,
     drifted,
   };
+}
+
+export function resolveSessionReuse(prior?: ReuseState | null): ReuseResolution {
+  if (prior === undefined || prior === null) {
+    return { kind: "fresh", notice: "fresh dispatch: no prior session recorded (F5-DS-08)", drifted: false };
+  }
+  return resolveReuseVerdict(validateReuse(prior));
 }
 
 export interface RolloverRequest {
@@ -464,6 +542,116 @@ export function isCancelled(ledger: DelegateLedger, taskId: string): boolean {
   return ledger.cancelled.includes(taskId);
 }
 
+// --- Ledger file persistence (F5-DS-06: no budget resets across sessions)
+// The tool path loads before and saves after every dispatch/cancel, so
+// recoveryUsed/repairUsed/cancelled/consumedApprovals/lineage/sessions
+// survive a process restart. Active spawn slots never persist (running
+// handles die with the process — reload starts empty). Missing or corrupt
+// files load as a fresh ledger, never throw. SECURITY: the file holds
+// counters, ids, and session state only — never credential values.
+
+/** Ledger file location: cwd-anchored under .dispatch (archive precedent). */
+export function ledgerFilePath(cwd: string): string {
+  return join(cwd, ".dispatch", "delegate-ledger.json");
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function stringArray(v: unknown): string[] {
+  return Array.isArray(v) && v.every((e) => typeof e === "string") ? [...v] : [];
+}
+
+function numberRecord(v: unknown): Record<string, number> {
+  if (!isRecord(v)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, n] of Object.entries(v)) {
+    if (typeof n === "number" && Number.isFinite(n)) out[k] = n;
+  }
+  return out;
+}
+
+function stringRecord(v: unknown): Record<string, string> {
+  if (!isRecord(v)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, s] of Object.entries(v)) {
+    if (typeof s === "string") out[k] = s;
+  }
+  return out;
+}
+
+/** Load the persisted ledger; fresh when missing, corrupt, or misshapen. */
+export function loadDelegateLedger(filePath: string): DelegateLedger {
+  const fresh = createDelegateLedger();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(filePath, "utf-8"));
+  } catch {
+    return fresh;
+  }
+  if (!isRecord(raw)) return fresh;
+  const completed = typeof raw["completed"] === "number" && Number.isFinite(raw["completed"]) ? raw["completed"] as number : 0;
+  const sessions: Record<string, ReuseState> = {};
+  if (isRecord(raw["sessions"])) {
+    for (const [k, s] of Object.entries(raw["sessions"])) {
+      if (isRecord(s) && typeof s["hasProgress"] === "boolean" && typeof s["runTerminal"] === "boolean"
+        && typeof s["overBudget"] === "boolean" && isRecord(s["identity"]) && isRecord(s["expectedIdentity"])
+        && typeof s["permissionNarrowed"] === "boolean"
+        && (s["status"] === "partial" || s["status"] === "completed" || s["status"] === "cancelled")
+        && (s["seat"] === "writer" || s["seat"] === "seeker" || s["seat"] === "expert")) {
+        sessions[k] = s as unknown as ReuseState;
+      }
+    }
+  }
+  return {
+    active: [],
+    completed,
+    repairUsed: numberRecord(raw["repairUsed"]),
+    cancelled: stringArray(raw["cancelled"]),
+    consumedApprovals: stringArray(raw["consumedApprovals"]),
+    recoveryUsed: numberRecord(raw["recoveryUsed"]),
+    sessions,
+    restarts: stringRecord(raw["restarts"]),
+  };
+}
+
+/** Merge persisted state into the live ledger: counters take the max (never
+ * reset), lists and lineage union, filed sessions fill gaps the live map
+ * lacks. The live map wins on conflict (it saw the latest settle). */
+export function mergeFileLedger(live: DelegateLedger, filed: DelegateLedger): void {
+  for (const [k, n] of Object.entries(filed.repairUsed)) {
+    live.repairUsed[k] = Math.max(live.repairUsed[k] ?? 0, n);
+  }
+  for (const [k, n] of Object.entries(filed.recoveryUsed)) {
+    live.recoveryUsed[k] = Math.max(live.recoveryUsed[k] ?? 0, n);
+  }
+  live.completed = Math.max(live.completed, filed.completed);
+  for (const id of filed.cancelled) {
+    if (!live.cancelled.includes(id)) live.cancelled.push(id);
+  }
+  for (const key of filed.consumedApprovals) {
+    if (!live.consumedApprovals.includes(key)) live.consumedApprovals.push(key);
+  }
+  for (const [k, v] of Object.entries(filed.restarts)) {
+    if (live.restarts[k] === undefined) live.restarts[k] = v;
+  }
+  for (const [k, s] of Object.entries(filed.sessions)) {
+    if (live.sessions[k] === undefined) live.sessions[k] = s;
+  }
+}
+
+/** Save the ledger (minus live spawn slots); best-effort — throws only on
+ * unserializable state, never on missing directories (created). Callers on
+ * the tool path catch and note; dispatch itself never fails on persist. */
+export function saveDelegateLedger(ledger: DelegateLedger, filePath: string): void {
+  const dir = filePath.split("/").slice(0, -1).join("/") || ".";
+  mkdirSync(dir, { recursive: true });
+  const { active: _dropped, ...persisted } = ledger;
+  void _dropped;
+  writeFileSync(filePath, JSON.stringify({ ...persisted, active: [] }, null, 2), "utf-8");
+}
+
 // --- Full dispatch flow (budget → spawn → report; every outcome has text) ---
 
 export interface DelegateRequest {
@@ -491,7 +679,24 @@ export interface DelegateRequest {
   handover?: { oldStoppedOrIsolated: boolean; attemptsExhausted: boolean };
   /** F5-DS-04 restart intent after cancel: validated, but the cancelled task
    * id still never reuses — the fresh session needs a fresh task id. */
-  restart?: { userInstruction: boolean };
+  restart?: { userInstruction: boolean } | undefined;
+  /** F5-DS-04 task lineage: the cancelled task id this fresh task replaces.
+   * Requires restart.userInstruction; records restarts[fresh]=replaced so
+   * the approval seam accepts lineage members (same revision, no
+   * re-request) while unrelated replays still deny. */
+  restartOf?: string | undefined;
+  /** F5-DS-07 mid-rollover crash phase: charges the outgoing task when the
+   * crash lands before handover, else the replacement's task. Defaults to
+   * replacement-after-dispatch (the only phase the spawn path can observe
+   * itself; the outgoing phase rides an explicit caller declaration). */
+  rolloverPhase?: "outgoing-before-handover" | "replacement-after-dispatch" | undefined;
+  /** F5-DS-07 production rollover trigger: the caller-attested context
+   * budget at dispatch. At-or-over the stated limit with a checkpoint
+   * plans the rollover live (envelope + checkpoint, never the transcript);
+   * at-or-over without a checkpoint parks for one. Absent = no budget
+   * signal (back-compat); no invented thresholds — the limit rides the
+   * caller's attested budget. */
+  contextBudget?: { usedTokens: number; limitTokens: number; checkpoint?: RolloverCheckpoint | undefined } | undefined;
   /** F3 authority gates (SD-01/07/11): REQUIRED — absent means the spawn is
    * refused fail-closed, never the legacy silent bypass. The Dispatcher's
    * plan/requirements task spawns first (tiny with its compact record); the
@@ -534,10 +739,30 @@ export async function runDelegate(
     ? { ...req.workflow, tier: recomputed.tier, tierRaiseNote: `tier raised ${req.workflow.tier} to ${recomputed.tier} on recomputed signals (${recomputed.reasons.join("; ")}) (F3-TIER-01)` }
     : req.workflow;
   const raiseSuffix = workflow.tierRaiseNote !== undefined ? ` — ${workflow.tierRaiseNote}` : "";
+  // F5-DS-04 lineage linkage (recorded BEFORE the approval seam reads it):
+  // a fresh task replacing a cancelled task links here. Same revision +
+  // in-scope restart = no re-request; anything else still denies as stale.
+  if (req.restartOf !== undefined) {
+    if (req.restart?.userInstruction !== true) {
+      return `refuse: dispatch_task ${env.taskId} not launched — restart refused: user instruction plus fresh session required (F5-DS-04)`;
+    }
+    if (env.taskId === req.restartOf) {
+      return `refuse: dispatch_task ${env.taskId} not launched — restart needs a fresh task id, never the cancelled session's own id (F5-DS-04)`;
+    }
+    if (!ledger.cancelled.includes(req.restartOf)) {
+      return `refuse: dispatch_task ${env.taskId} not launched — restart linkage refused: ${req.restartOf} is not a cancelled task (F5-DS-04)`;
+    }
+    ledger.restarts[env.taskId] = req.restartOf;
+  }
   // F3-APPR-02: re-validate the approval binding at spawn (task id AND
   // revision must match the current spawn; a mismatch denies as stale).
+  // F5-DS-04 composition: the scope is the revision PLUS the task lineage —
+  // a lineage member (restart-descendant) on the same revision inherits the
+  // approval, no re-request; consumption stays per lineage member below.
   if (workflow.approval !== null) {
-    if (workflow.approval.taskId !== env.taskId || workflow.approval.specRevision !== env.specRevision) {
+    const lineageMember = workflow.approval.specRevision === env.specRevision
+      && isLineageMember(ledger, workflow.approval.taskId, env.taskId);
+    if ((workflow.approval.taskId !== env.taskId && !lineageMember) || workflow.approval.specRevision !== env.specRevision) {
       return `refuse: dispatch_task ${env.taskId} not launched — stale approval: the record binds task ${workflow.approval.taskId} revision ${workflow.approval.specRevision}, the spawn is task ${env.taskId} revision ${env.specRevision} — re-approve (F3-SD-01/F3-APPR-02)`;
     }
     // F3-APPR-02 replay protection: the record is consumed at spawn — a
@@ -627,6 +852,20 @@ export async function runDelegate(
   // F5-DS-07 planned rollover: validated envelope + recorded checkpoint,
   // never the transcript. The refusal throws before anything spawns.
   let rolloverNote = "";
+  // F5-DS-07 production rollover trigger: the caller-attested context
+  // budget fires planRollover live when the stated limit is reached (at or
+  // over — no invented threshold); reached without a checkpoint parks for
+  // one. Absent budget = no signal (back-compat).
+  if (req.contextBudget !== undefined && req.contextBudget.usedTokens >= req.contextBudget.limitTokens) {
+    if (req.contextBudget.checkpoint === undefined) {
+      return `park: dispatch_task ${env.taskId} context budget reached (${req.contextBudget.usedTokens} of ${req.contextBudget.limitTokens} attested) — re-request with the rollover checkpoint: validated envelope + recorded checkpoint, never the transcript (F5-DS-07)`;
+    }
+    try {
+      rolloverNote = requestRollover({ checkpoint: req.contextBudget.checkpoint, envelopeValid: env.specRevision !== "", transcriptCarried: false }).note;
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} rollover refused — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
   if (req.rollover !== undefined) {
     try {
       rolloverNote = requestRollover(req.rollover).note;
@@ -636,12 +875,18 @@ export async function runDelegate(
   }
   // F5-DS-06 reconcile-first guard before any launch carrying replay
   // context: confirmed actions are never replayed (throws as refusal).
+  // The pre-launch probe is HONORED: the ledger count governs — two spent
+  // attempts or an earlier-escalation signal BLOCKS the launch with the
+  // escalation (never launch-then-escalate). A clean probe consumes nothing.
   const signals: RecoverySignals = req.recovery?.signals ?? { repeatedNonProgress: false, uncertainExternalEffects: false, ownershipConflict: false };
   const confirmedActions: string[] = req.recovery?.confirmedActions ?? [];
   const replayRequested: string[] = req.recovery?.replayRequested ?? [];
   if (req.recovery !== undefined) {
     try {
-      decideRecovery({ attempts: 0 }, signals, confirmedActions, replayRequested);
+      const probe = decideRecovery({ attempts: ledger.recoveryUsed[env.taskId] ?? 0 }, signals, confirmedActions, replayRequested);
+      if ("escalate" in probe) {
+        return `escalate: dispatch_task ${env.taskId} not launched — ${probe.escalate} (pre-launch: the crash budget stands spent or the signals need reconcile-first; state record preserved, F5-DS-06)`;
+      }
     } catch (err) {
       return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
     }
@@ -680,25 +925,38 @@ export async function runDelegate(
     }
     if (done.code !== 0) {
       const crashedHow = done.err.includes("spawn timeout") ? "timeout" : "crash";
-      // Mid-rollover crash (F5-DS-07 band fix): the replacement-after-dispatch
-      // crash charges the replacement's task budget.
-      const chargeNote = req.rollover === undefined
+      // Mid-rollover crash (F5-DS-07 band fix): the outgoing-before-handover
+      // crash charges the outgoing task; the replacement-after-dispatch
+      // crash charges the replacement's task. The spawn path observes only
+      // its own crash, so the outgoing phase rides the caller's explicit
+      // rolloverPhase declaration (default: replacement-after-dispatch).
+      const chargeNote = req.rollover === undefined && req.contextBudget?.checkpoint === undefined
         ? ""
-        : ` mid-rollover crash charged to ${chargeMidRolloverCrash("replacement-after-dispatch")} (F5-DS-07);`;
+        : ` mid-rollover crash charged to ${chargeMidRolloverCrash(req.rolloverPhase ?? "replacement-after-dispatch")} (F5-DS-07);`;
+      // The writer records every terminal settle (session id, task, status,
+      // timestamp, model); progress = whatever output the spawn captured.
+      const progressLanded = done.out.trim() !== "";
       if (req.recovery === undefined) {
+        // Direct-caller back-compat: without recovery context the legacy
+        // single-shot error stands. The tool path always supplies recovery,
+        // so production never lands here — it rides the loop below.
+        recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
         return `error: dispatch_task ${env.taskId} (${env.seat}) spawn exited ${String(done.code)}: ${done.err === "" ? "no stderr" : done.err} (no blind replay — reconcile live state first, F4-BI-06)`;
       }
       // Outage parks the bounded-reversible unit, never silently re-runs.
       if (req.trackerAvailable === false) {
+        recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
         return `park: dispatch_task ${env.taskId} ${crashedHow} parked — outage: bounded-reversible unit preserved, never silently re-run (F5-DS-10);${chargeNote}`;
       }
       let decision: { attempt: true; attempts: number } | { escalate: string };
       try {
         decision = chargeRecovery(ledger, env.taskId, signals, confirmedActions, replayRequested);
       } catch (err) {
+        recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
         return `refuse: dispatch_task ${env.taskId} recovery refused — ${err instanceof Error ? err.message : "unknown"}`;
       }
       if ("escalate" in decision) {
+        recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
         return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06);${chargeNote}`;
       }
       recoveryNote += ` recovery attempt ${decision.attempts} of max ${MAX_AUTO_RECOVERY_PER_TASK} (reconcile-first, no replay);${chargeNote}`;
@@ -706,6 +964,7 @@ export async function runDelegate(
     }
     const report = parseDelegateReport(done.out);
     if (!report.ok) {
+      recordSettledSession(ledger, env, buildSettledEntry(env, "partial", true));
       return `park: dispatch_task ${env.taskId} report misses ${report.missing.join(",")} — re-request under the return contract, never silent-accept (F5-DS-12): ${bound(done.out)}`;
     }
     // F3 live review seam: the returned report routes into its tier's review
@@ -723,8 +982,13 @@ export async function runDelegate(
       review.verification === "dispatcher-self"
         ? `review: dispatcher-self (tiny compact, F3-SD-05)`
         : `review: ${review.verification} — ${review.disclosure}`;
+    const lineageNote = req.restartOf !== undefined
+      ? `\nlineage: ${env.taskId} restarts cancelled ${req.restartOf} on user instruction; the approval scope is the revision plus the task lineage (F5-DS-04)`
+      : "";
+    const extrasLine = `${extraSuffix}${lineageNote}`;
     const recoverySuffix = recoveryNote === "" ? "" : `\n${recoveryNote.trim()}`;
-    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}${extraSuffix}${recoverySuffix}`;
+    recordSettledSession(ledger, env, buildSettledEntry(env, "completed", true));
+    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}${extrasLine}${recoverySuffix}`;
   }
 }
 
@@ -760,6 +1024,36 @@ function arrParam(p: Record<string, unknown>, key: string): string[] | undefined
 function objParam(p: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
   const v = p[key];
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
+/** Parse the F5-DS-07 rollover checkpoint from tool params (defensive:
+ * missing collections default empty; absent raw = no checkpoint). */
+function checkpointParam(raw: Record<string, unknown> | undefined): RolloverCheckpoint | undefined {
+  if (raw === undefined) return undefined;
+  const strArr = (v: unknown): string[] =>
+    Array.isArray(v) && v.every((e) => typeof e === "string") ? [...v] : [];
+  const instructions = Array.isArray(raw["userInstructions"])
+    ? (raw["userInstructions"] as unknown[]).filter((e): e is { text: string; provenance: string } =>
+      typeof e === "object" && e !== null
+      && typeof (e as Record<string, unknown>)["text"] === "string"
+      && typeof (e as Record<string, unknown>)["provenance"] === "string",
+    ).map((e) => ({ text: e.text, provenance: e.provenance }))
+    : [];
+  const budgets: Record<string, number> = {};
+  const rb = raw["remainingBudgets"];
+  if (typeof rb === "object" && rb !== null && !Array.isArray(rb)) {
+    for (const [k, n] of Object.entries(rb as Record<string, unknown>)) {
+      if (typeof n === "number" && Number.isFinite(n)) budgets[k] = n;
+    }
+  }
+  return {
+    assignment: typeof raw["assignment"] === "string" ? (raw["assignment"] as string) : "",
+    userInstructions: instructions,
+    artifacts: strArr(raw["artifacts"]),
+    findings: strArr(raw["findings"]),
+    openQuestions: strArr(raw["openQuestions"]),
+    remainingBudgets: budgets,
+  };
 }
 
 /** F3 LIVE enforcement for the dispatch_task tool path: build the workflow
@@ -924,11 +1218,15 @@ export function buildDispatchTaskTool(deps?: {
   ledger?: DelegateLedger;
   handles?: Map<string, SpawnHandle>;
   ceiling?: number;
+  /** Ledger file for cross-session persistence (F5-DS-06). Defaults to
+   * ledgerFilePath(cwd) per call; null disables file IO (tests). */
+  ledgerFile?: string | null;
 }): ToolDefinition {
   const runner = deps?.runner ?? realSpawnRunner;
   const ledger = deps?.ledger ?? sharedLedger;
   const handles = deps?.handles ?? sharedHandles;
   const ceiling = deps?.ceiling ?? DELEGATE_GLOBAL_CEILING;
+  const ledgerFile = deps?.ledgerFile;
   const baseDescription =
     "Delegate a scoped pack to a Writer/Seeker/Expert Pi subprocess via the F1 envelope (Dispatcher-owned; other seats refused).";
   return {
@@ -993,6 +1291,29 @@ export function buildDispatchTaskTool(deps?: {
       recordBeadsLink: Type.Optional(Type.String()),
       recordConsultRefs: Type.Optional(Type.Array(Type.String())),
       recordCouncilVerdictRef: Type.Optional(Type.String()),
+      // F5-DS-06 crash-recovery context (production: always threaded, so the
+      // bounded loop engages on the live path; clean defaults when absent).
+      repeatedNonProgress: Type.Optional(Type.Boolean()),
+      uncertainExternalEffects: Type.Optional(Type.Boolean()),
+      ownershipConflict: Type.Optional(Type.Boolean()),
+      confirmedActions: Type.Optional(Type.Array(Type.String())),
+      replayRequested: Type.Optional(Type.Array(Type.String())),
+      // F5-DS-04 restart lineage: the cancelled task id this fresh task
+      // replaces, plus the user instruction authorizing the restart.
+      restartOf: Type.Optional(Type.String()),
+      restartUserInstruction: Type.Optional(Type.Boolean()),
+      // F5-DS-07 production rollover trigger + crash phase.
+      contextUsedTokens: Type.Optional(Type.Number()),
+      contextLimitTokens: Type.Optional(Type.Number()),
+      rolloverCheckpoint: Type.Optional(Type.Object({
+        assignment: Type.String(),
+        userInstructions: Type.Optional(Type.Array(Type.Object({ text: Type.String(), provenance: Type.String() }))),
+        artifacts: Type.Optional(Type.Array(Type.String())),
+        findings: Type.Optional(Type.Array(Type.String())),
+        openQuestions: Type.Optional(Type.Array(Type.String())),
+        remainingBudgets: Type.Optional(Type.Record(Type.String(), Type.Number())),
+      })),
+      rolloverPhase: Type.Optional(Type.String()),
       // F3-SD-05 classification signals: the execute validates the tier is
       // present and plausible against these (the Dispatcher classifies; the
       // gate refuses quiet downgrades).
@@ -1050,7 +1371,127 @@ export function buildDispatchTaskTool(deps?: {
       const { entries } = parseTouchEntries(envelope.touchSet);
       const workflow = buildToolWorkflow(taskId, p, envelope, { gitReversible: probeGitReversible(c.cwd, entries) });
       if (typeof workflow === "string") return Promise.resolve(textResult(workflow));
-      return runDelegate(runner, ledger, handles, { envelope, cwd: c.cwd, workflow, beadsLinkLookup: liveBeadsLinkLookup(c.cwd) }, ceiling).then((text) => textResult(text));
+      // F5 production wiring: the crash-recovery context ALWAYS rides the
+      // live path (clean signals when unattested), so a real crash enters
+      // the bounded loop instead of the single-shot error.
+      const recovery = {
+        signals: {
+          repeatedNonProgress: boolParam(p, "repeatedNonProgress") ?? false,
+          uncertainExternalEffects: boolParam(p, "uncertainExternalEffects") ?? false,
+          ownershipConflict: boolParam(p, "ownershipConflict") ?? false,
+        },
+        confirmedActions: arrParam(p, "confirmedActions") ?? [],
+        replayRequested: arrParam(p, "replayRequested") ?? [],
+      };
+      const restartOf = strParam(p, "restartOf");
+      const restartUserInstruction = boolParam(p, "restartUserInstruction");
+      const restart = restartOf !== undefined || restartUserInstruction !== undefined
+        ? { userInstruction: restartUserInstruction ?? false }
+        : undefined;
+      const phaseRaw = strParam(p, "rolloverPhase");
+      if (phaseRaw !== undefined && phaseRaw !== "outgoing-before-handover" && phaseRaw !== "replacement-after-dispatch") {
+        return Promise.resolve(textResult(`refuse: dispatch_task ${taskId} not launched — unknown rolloverPhase ${JSON.stringify(phaseRaw)} (F5-DS-07)`));
+      }
+      const usedTokens = numParam(p, "contextUsedTokens");
+      const limitTokens = numParam(p, "contextLimitTokens");
+      const checkpointRaw = objParam(p, "rolloverCheckpoint");
+      const contextBudget = usedTokens !== undefined && limitTokens !== undefined
+        ? { usedTokens, limitTokens, checkpoint: checkpointParam(checkpointRaw) }
+        : undefined;
+      // F5-DS-06 persistence: the filed ledger merges in before dispatch and
+      // saves after, so budgets, bars, lineage, and the session map survive
+      // a restart. Null disables file IO (tests). Failures note, never fail.
+      const file = ledgerFile === null ? null : (ledgerFile ?? ledgerFilePath(c.cwd));
+      if (file !== null) {
+        try {
+          mergeFileLedger(ledger, loadDelegateLedger(file));
+        } catch {
+          // Unreadable state starts live-only; the save below re-seeds it.
+        }
+      }
+      return runDelegate(runner, ledger, handles, {
+        envelope, cwd: c.cwd, workflow, beadsLinkLookup: liveBeadsLinkLookup(c.cwd),
+        recovery, restart, restartOf,
+        rolloverPhase: phaseRaw as "outgoing-before-handover" | "replacement-after-dispatch",
+        contextBudget,
+      }, ceiling).then((text) => {
+        if (file !== null) {
+          try {
+            saveDelegateLedger(ledger, file);
+          } catch (err) {
+            return textResult(`${text}\nnote: ledger persist skipped (${err instanceof Error ? err.message : "unknown"})`);
+          }
+        }
+        return textResult(text);
+      });
+    },
+  };
+}
+
+/** Build the dispatch_cancel tool (F5-DS-04 cancel surface, Dispatcher-owned
+ * ONLY): named task/branch cancel with artifact preservation, the
+ * no-rollback promise, the terminal handover note, and the cancelled bar
+ * (the id never reuses; restart needs a user instruction + a fresh id).
+ * Dependencies inject for tests; the bridge uses the shared ledger. */
+export function buildDispatchCancelTool(deps?: {
+  ledger?: DelegateLedger;
+  handles?: Map<string, SpawnHandle>;
+  /** Ledger file for cross-session persistence; null disables file IO. */
+  ledgerFile?: string | null;
+}): ToolDefinition {
+  const ledger = deps?.ledger ?? sharedLedger;
+  const handles = deps?.handles ?? sharedHandles;
+  const ledgerFile = deps?.ledgerFile;
+  return {
+    name: "dispatch_cancel",
+    label: "Dispatch cancel",
+    description: "Cancel a named dispatched task or branch (Dispatcher-owned; other seats refused). Stops new affected actions, preserves artifacts, parks the branch, promises no rollback.",
+    exposure: "direct",
+    parameters: Type.Object({
+      taskId: Type.String(),
+      wholeRun: Type.Optional(Type.Boolean()),
+      wholeRunExplicitlyAsked: Type.Optional(Type.Boolean()),
+    }),
+    execute: (_toolCallId, params, _signal, _onUpdate, ctx) => {
+      const seat = seatForSession(ctx as unknown as ExtensionContext);
+      if (seat !== "dispatcher") {
+        return Promise.resolve(
+          textResult(`refused: dispatch_cancel is Dispatcher-owned; ${seat} never sees it (F1-AR-02; the gate enforces)`),
+        );
+      }
+      const c = ctx as { cwd: string };
+      const p = (params ?? {}) as Record<string, unknown>;
+      const taskId = strParam(p, "taskId");
+      if (taskId === undefined) {
+        return Promise.resolve(textResult("error: dispatch_cancel needs taskId — nothing stopped"));
+      }
+      const file = ledgerFile === null ? null : (ledgerFile ?? ledgerFilePath(c.cwd));
+      if (file !== null) {
+        try {
+          mergeFileLedger(ledger, loadDelegateLedger(file));
+        } catch {
+          // Unreadable state starts live-only; the save below re-seeds it.
+        }
+      }
+      let outcome: CancelDelegateOutcome;
+      try {
+        outcome = cancelDelegate(ledger, handles, taskId, {
+          wholeRun: boolParam(p, "wholeRun") ?? false,
+          wholeRunExplicitlyAsked: boolParam(p, "wholeRunExplicitlyAsked") ?? false,
+        });
+      } catch (err) {
+        return Promise.resolve(textResult(`refuse: dispatch_cancel ${taskId} stopped nothing — ${err instanceof Error ? err.message : "unknown"}`));
+      }
+      if (file !== null) {
+        try {
+          saveDelegateLedger(ledger, file);
+        } catch {
+          // The cancel stands; persistence retries on the next mutation.
+        }
+      }
+      return Promise.resolve(textResult(
+        `ok: dispatch_cancel ${taskId} stopped [${outcome.stopped.join(", ")}]; underway stop requested; artifacts and evidence preserved (nothing deleted); uncertain outcomes reported; branch ${outcome.parkedBranch} parked; no rollback promised. The cancelled id never reuses (F5-DS-03/04) — restart only on user instruction as a fresh task id.`,
+      ));
     },
   };
 }

@@ -23,22 +23,53 @@ export interface ReuseState {
   permissionNarrowed: boolean;
   status: "partial" | "completed" | "cancelled";
   seat: "writer" | "seeker" | "expert";
+  /** Live session-map metadata (written by the delegate path on settle):
+   * the spawned session id, the wall-clock timestamp, and the model the
+   * spawn ran under ("unpinned-default" when the live path pins none).
+   * Optional: hand-built states omit them; validation ignores them. */
+  sessionId?: string;
+  updatedAt?: string;
+  model?: string;
+}
+
+/** Structural verdict codes (F5-DS-03): machine-readable classification of
+ * each refusal bar. Gates match on codes, never on message substrings, so
+ * wording drift cannot convert a refusal into a fresh dispatch. */
+export type ReuseVerdictCode =
+  | "completed-bar"
+  | "cancelled-bar"
+  | "expert-fresh"
+  | "no-progress"
+  | "terminal-record"
+  | "over-budget"
+  | "identity-drift"
+  | "permission-narrowed";
+
+export interface ReuseVerdict {
+  eligible: boolean;
+  reasons: string[];
+  codes: ReuseVerdictCode[];
 }
 
 /** Guarded reuse validation + the gates (F5-Q1..Q5): refuse or fresh-dispatch. */
-export function validateReuse(state: ReuseState): { eligible: boolean; reasons: string[] } {
+export function validateReuse(state: ReuseState): ReuseVerdict {
   const reasons: string[] = [];
-  if (state.status === "completed") reasons.push("completed sessions are never reused (F5-DS-03)");
-  if (state.status === "cancelled") reasons.push("cancelled sessions are never reused (F5-DS-03)");
-  if (state.seat === "expert") reasons.push("Expert review sessions are always fresh (F5-DS-03)");
-  if (!state.hasProgress) reasons.push("resume bar: no recorded progress (F5-DS-01)");
-  if (state.runTerminal) reasons.push("resume bar: terminal run record (F5-DS-01)");
-  if (state.overBudget) reasons.push("resume bar: over preset token budget (F5-DS-01)");
+  const codes: ReuseVerdictCode[] = [];
+  const bar = (code: ReuseVerdictCode, reason: string): void => {
+    codes.push(code);
+    reasons.push(reason);
+  };
+  if (state.status === "completed") bar("completed-bar", "completed sessions are never reused (F5-DS-03)");
+  if (state.status === "cancelled") bar("cancelled-bar", "cancelled sessions are never reused (F5-DS-03)");
+  if (state.seat === "expert") bar("expert-fresh", "Expert review sessions are always fresh (F5-DS-03)");
+  if (!state.hasProgress) bar("no-progress", "resume bar: no recorded progress (F5-DS-01)");
+  if (state.runTerminal) bar("terminal-record", "resume bar: terminal run record (F5-DS-01)");
+  if (state.overBudget) bar("over-budget", "resume bar: over preset token budget (F5-DS-01)");
   if (JSON.stringify(state.identity) !== JSON.stringify(state.expectedIdentity)) {
-    reasons.push("identity drift: fresh revalidated dispatch, never relaxed resume (F5-DS-02)");
+    bar("identity-drift", "identity drift: fresh revalidated dispatch, never relaxed resume (F5-DS-02)");
   }
-  if (state.permissionNarrowed) reasons.push("narrowed permissions: fresh authorized dispatch only (F5-DS-01)");
-  return { eligible: reasons.length === 0, reasons };
+  if (state.permissionNarrowed) bar("permission-narrowed", "narrowed permissions: fresh authorized dispatch only (F5-DS-01)");
+  return { eligible: reasons.length === 0, reasons, codes };
 }
 
 /** Model/permission DRIFT: a named backup is a fresh dispatch with logged

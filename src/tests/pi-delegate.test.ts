@@ -246,7 +246,7 @@ describe("dispatch_task tool: Dispatcher-owned only", () => {
     try {
       delete process.env["DISPATCH_SEAT"];
       const runner = fakeRunner(() => ({ code: 0, out: REPORT, err: "" }));
-      const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+      const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() , ledgerFile: null });
       const res = await runTool(tool, { seat: "seeker", taskId: "t1", objective: "o" }, writerCtx());
       assert.match(res, /Dispatcher-owned/);
       assert.equal(runner.calls.length, 0, "refused work launches nothing");
@@ -258,7 +258,7 @@ describe("dispatch_task tool: Dispatcher-owned only", () => {
 
   it("dispatcher validates seat and identity before launch", async () => {
     const runner = fakeRunner(() => ({ code: 0, out: REPORT, err: "" }));
-    const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() });
+    const tool = buildDispatchTaskTool({ runner, ledger: createDelegateLedger(), handles: new Map() , ledgerFile: null });
     const bad = await runTool(tool, { seat: "dispatcher", taskId: "t1", objective: "o" }, dispatcherCtx());
     assert.match(bad, /writer\|seeker\|expert/);
     const thin = await runTool(tool, { seat: "seeker", objective: "o" }, dispatcherCtx());

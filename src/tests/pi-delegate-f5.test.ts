@@ -260,7 +260,7 @@ describe("F5 recovery: two-attempt crash budget, reconcile-first, no replay", ()
     assert.equal(runner.calls, 0);
   });
 
-  it("earlier escalation fires on murky effects before the cap", async () => {
+  it("earlier escalation BLOCKS the launch on murky effects (block-then-escalate)", async () => {
     const runner = scripted([{ code: 1, out: "", err: "boom" }]);
     const text = await runDelegate(runner, createDelegateLedger(), new Map(), {
       envelope: envelope(), cwd: "/tmp", workflow: tinyWorkflow(),
@@ -269,9 +269,22 @@ describe("F5 recovery: two-attempt crash budget, reconcile-first, no replay", ()
         confirmedActions: [], replayRequested: [],
       },
     });
-    assert.match(text, /^escalate:/);
+    assert.match(text, /^escalate: dispatch_task t1 not launched/);
     assert.match(text, /earlier escalation/);
-    assert.equal(runner.calls, 1, "murky effects reconcile first, never retry blind");
+    assert.equal(runner.calls, 0, "the pre-launch probe blocks: murky effects reconcile first, never launch-then-escalate");
+  });
+
+  it("a spent crash budget blocks the launch: recoveryUsed>=2 escalates pre-launch", async () => {
+    const ledger = createDelegateLedger();
+    ledger.recoveryUsed["t1"] = 2;
+    const runner = scripted([{ code: 0, out: REPORT, err: "" }]);
+    const text = await runDelegate(runner, ledger, new Map(), {
+      envelope: envelope(), cwd: "/tmp", workflow: tinyWorkflow(),
+      recovery: { signals: cleanSignals(), confirmedActions: [], replayRequested: [] },
+    });
+    assert.match(text, /^escalate: dispatch_task t1 not launched/);
+    assert.match(text, /third automatic recovery refused/);
+    assert.equal(runner.calls, 0, "a spent budget launches nothing new");
   });
 
   it("outage parks the crashed unit, never silently re-runs", async () => {
@@ -411,7 +424,7 @@ describe("dispatch_task tool: the live path consults the session map", () => {
     const ledger = createDelegateLedger();
     recordSessionEntry(ledger, "t-live", partial());
     const runner = scripted([{ code: 0, out: REPORT, err: "" }]);
-    const tool = buildDispatchTaskTool({ runner, ledger, handles: new Map() });
+    const tool = buildDispatchTaskTool({ runner, ledger, handles: new Map() , ledgerFile: null });
     const res = await runTool(tool, {
       seat: "seeker", taskId: "t-live", objective: "read the named file and report",
       touchSet: "package.json", requirements: "bounded snippet", evidence: "file bytes",
