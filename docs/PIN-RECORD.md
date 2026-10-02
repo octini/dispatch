@@ -648,14 +648,20 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 - F-1 merge classes (HIGH): the ledger load/merge takes per counter class —
   the MERGE TABLE (in code at mergeFileLedger): BUDGET counters
   (repairUsed, recoveryUsed, completed) = MAX; REPLAY/CONSUMPTION keys
-  (consumedApprovals) = UNION as a multiset (two independent consumptions of
-  the same approval BOTH record — 1+1=2, the replay deny fires); bars
-  (cancelled) = set UNION; lineage + sessions = UNION, live-wins. Tests:
-  union count = 2 on twin consumptions; budgets max; same-approval replay
+  (consumedApprovals) = IDEMPOTENT SET UNION on consumption-event ids (each
+  consumption event carries a stable id: task + approval key + nonce; two
+  independent events = distinct ids = BOTH record; the same event re-merged
+  dedupes — no copy growth; the replay deny fires on event-set membership);
+  bars (cancelled) = set UNION; lineage + sessions = UNION, live-wins.
+  Tests: two independent events union to 2; same-event re-merge stays put;
+  30 merge/save cycles stay bounded; budgets max; same-approval replay
   denies as already-consumed.
 - F-2 lineage authority (HIGH): the replacement-task linkage is written ONLY
-  by recordRestartLinkage (the sole system writer — the sanctioned restart
-  path plus the mid-rollover replacement assignment). A caller-supplied
+  by recordRestartLinkage (the sole system writer — the sole call site is
+  the sanctioned restart path in runDelegate). F5-DS-07 nuance, recorded not
+  hidden: the restart lineage persists (lineage-scoped budgets carry over);
+  mid-rollover replacement assignments are UNLINKED — rollover replacements
+  start fresh. A caller-supplied
   lineage claim (claimedLineage) is IGNORED — linkage derives from the
   system's own restarts records, never the caller's assertion. Lineage
   LENGTH CAP = MAX_LINEAGE_LENGTH 4 (BUILD PIN, pending confirmation:

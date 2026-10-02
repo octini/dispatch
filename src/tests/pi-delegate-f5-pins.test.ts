@@ -10,7 +10,9 @@ import {
   cancelDelegate,
   chargeRecovery,
   checkDelegateBudget,
+  consumptionEventId,
   createDelegateLedger,
+  isApprovalConsumed,
   isCancelled,
   lineageChain,
   lineageRecoveryAttempts,
@@ -122,22 +124,27 @@ function cleanSignals(): { repeatedNonProgress: boolean; uncertainExternalEffect
   return { repeatedNonProgress: false, uncertainExternalEffects: false, ownershipConflict: false };
 }
 
-describe("F-1 merge classes: consumption unions, budgets max", () => {
-  it("consumed keys union as a multiset; budget counters take the max", () => {
+describe("F-1 merge classes: consumption events union, budgets max", () => {
+  it("two independent consumption events BOTH record; the same event re-merged stays put", () => {
+    const appr = approval();
     const live = createDelegateLedger();
-    live.consumedApprovals.push("approval:tA:r:req:plan");
+    live.consumedApprovals.push(consumptionEventId("tA", appr));
     live.recoveryUsed["t1"] = 1;
     live.completed = 1;
     const filed = createDelegateLedger();
-    filed.consumedApprovals.push("approval:tA:r:req:plan");
+    filed.consumedApprovals.push(consumptionEventId("tA", appr));
     filed.recoveryUsed["t1"] = 2;
     filed.completed = 3;
     filed.cancelled.push("t9");
+    assert.notEqual(live.consumedApprovals[0], filed.consumedApprovals[0], "independent events carry distinct ids");
     mergeFileLedger(live, filed);
-    assert.equal(live.consumedApprovals.length, 2, "two independent consumptions BOTH record (1+1=2)");
+    assert.equal(live.consumedApprovals.length, 2, "two independent events BOTH record (distinct ids)");
+    assert.ok(isApprovalConsumed(live, "tA", appr), "the replay deny fires on event-set membership");
     assert.deepEqual(live.recoveryUsed, { t1: 2 }, "budget counters take the max");
     assert.equal(live.completed, 3);
     assert.deepEqual(live.cancelled, ["t9"]);
+    mergeFileLedger(live, filed);
+    assert.equal(live.consumedApprovals.length, 2, "re-merging the same events adds no copies");
   });
 
   it("two sessions consuming the same approval independently deny on replay", async () => {
@@ -151,12 +158,27 @@ describe("F-1 merge classes: consumption unions, budgets max", () => {
       envelope: envelope({ taskId: "tA", seat: "writer", touchSet: "src/a.ts", objective: "implement" }),
       cwd: "/tmp", workflow: standardWorkflow(approval()),
     });
-    assert.match(second, /approval already consumed/, "the union count fires the replay deny");
+    assert.match(second, /approval already consumed/, "the event set fires the replay deny");
     assert.equal(ledger.consumedApprovals.length, 1);
     const filed = createDelegateLedger();
     filed.consumedApprovals.push(...ledger.consumedApprovals);
     mergeFileLedger(ledger, filed);
-    assert.equal(ledger.consumedApprovals.length, 2, "the filed twin unions to 2");
+    assert.equal(ledger.consumedApprovals.length, 1, "re-merging the same event adds no copies");
+  })
+
+  it("the ledger file stays bounded across 30+ merge/save cycles (no multiplicative growth)", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "dispatch-pins-")), "delegate-ledger.json");
+    const ledger = createDelegateLedger();
+    ledger.consumedApprovals.push(consumptionEventId("tA", approval()));
+    saveDelegateLedger(ledger, file);
+    for (let i = 0; i < 30; i += 1) {
+      const loaded = loadDelegateLedger(file);
+      mergeFileLedger(ledger, loaded);
+      saveDelegateLedgerMerged(ledger, file);
+    }
+    assert.equal(ledger.consumedApprovals.length, 1, "one distinct event stays one entry after 30 cycles");
+    const reloaded = loadDelegateLedger(file);
+    assert.equal(reloaded.consumedApprovals.length, 1, "the file stays bounded too");
   });
 });
 
@@ -268,6 +290,22 @@ describe("F-3 durability: atomic save, sweep with disclosure, poisoned-entry bou
     });
     assert.match(murky, /^escalate:/);
     assert.match(murky, /clear path/);
+  })
+
+  it("the in-loop terminal escalate carries the user-clear path too", async () => {
+    const ledger = createDelegateLedger();
+    const runner = scripted([
+      { code: 1, out: "", err: "boom-1" },
+      { code: 1, out: "", err: "boom-2" },
+      { code: 1, out: "", err: "boom-3" },
+    ]);
+    const text = await runDelegate(runner, ledger, new Map(), {
+      envelope: envelope(), cwd: "/tmp", workflow: tinyWorkflow(),
+      recovery: { signals: cleanSignals(), confirmedActions: [], replayRequested: [] },
+    });
+    assert.match(text, /^escalate: dispatch_task t1 crash/, "the third crash escalates terminally");
+    assert.match(text, /clear path/, "the terminal escalate discloses the user-clear path");
+    assert.equal(runner.calls, 3, "never a fourth automatic attempt");
   });
 });
 

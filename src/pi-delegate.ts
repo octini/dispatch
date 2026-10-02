@@ -284,8 +284,10 @@ export function lineageChain(ledger: DelegateLedger, taskId: string): string[] {
 }
 
 /** THE LINEAGE WRITER (sole system authority, F5-DS-04): the ONLY writer of
- * the replacement-task linkage. Call sites: the sanctioned restart path in
- * runDelegate (validated here) and the mid-rollover replacement assignment.
+ * the replacement-task linkage. Sole call site: the sanctioned restart path
+ * in runDelegate (validated here). Mid-rollover replacement assignments do
+ * NOT link here — rollover replacements start fresh (no inherited lineage
+ * crash budget); only the restart lineage persists.
  * A caller-supplied lineage CLAIM is never linkage — linkage derives from the
  * system's own records (this map), never the caller's assertion. Throws the
  * refusal text on a missing instruction, a self-link, or a non-cancelled
@@ -746,12 +748,35 @@ export function loadDelegateLedger(filePath: string): DelegateLedger {
   return ledger;
 }
 
+/** Consumption EVENT id (growth-bounded replay protection): each spawn
+ * consumption records a stable event id — the task + the approval key + a
+ * nonce (timestamp + pid + sequence). The merge below is an IDEMPOTENT SET
+ * UNION on these ids: the same event re-merged dedupes (no copy growth);
+ * two independent consumption events carry distinct ids so BOTH record (the
+ * F-1 semantics: the replay deny fires on event-set membership). Ledger
+ * growth tracks the number of distinct events, never the merge count. */
+let consumptionEventSeq = 0;
+
+export function consumptionEventId(taskId: string, approval: CombinedApproval): string {
+  consumptionEventSeq += 1;
+  return `${approvalKey(taskId, approval)}#${Date.now().toString(36)}-${process.pid.toString(36)}-${consumptionEventSeq.toString(36)}`;
+}
+
+/** Replay-deny membership: true when ANY recorded event matches this task +
+ * approval — an event id with this key prefix, or a legacy bare key
+ * (pre-event-id ledgers persist plain approval keys). */
+export function isApprovalConsumed(ledger: DelegateLedger, taskId: string, approval: CombinedApproval): boolean {
+  const key = approvalKey(taskId, approval);
+  return ledger.consumedApprovals.some((entry) => entry === key || entry.startsWith(`${key}#`));
+}
+
 /** Ledger MERGE TABLE (F-1 pin, per counter class):
  * - BUDGET counters (repairUsed, recoveryUsed, completed) = MAX (never
  *   reset; the intended safety across restarts).
- * - REPLAY/CONSUMPTION keys (consumedApprovals) = UNION as a multiset: two
- *   independent consumptions of the same approval BOTH record (1+1=2), so
- *   the replay deny fires on either. Dedupe here would undercount.
+ * - REPLAY/CONSUMPTION keys (consumedApprovals) = IDEMPOTENT SET UNION on
+ *   consumption-event ids: two independent consumption events carry
+ *   distinct ids so BOTH record (the replay deny fires on either); the SAME
+ *   event re-merged dedupes (no copy growth).
  * - Bars (cancelled) = set UNION (a bar once laid is never lifted by merge).
  * - Lineage (restarts) + sessions = UNION with live-wins on conflict (the
  *   live map saw the latest settle).
@@ -768,7 +793,7 @@ export function mergeFileLedger(live: DelegateLedger, filed: DelegateLedger): vo
     if (!live.cancelled.includes(id)) live.cancelled.push(id);
   }
   for (const key of filed.consumedApprovals) {
-    live.consumedApprovals.push(key);
+    if (!live.consumedApprovals.includes(key)) live.consumedApprovals.push(key);
   }
   for (const [k, v] of Object.entries(filed.restarts)) {
     if (live.restarts[k] === undefined) live.restarts[k] = v;
@@ -963,7 +988,7 @@ export async function runDelegate(
     }
     // F3-APPR-02 replay protection: the record is consumed at spawn — a
     // second spawn on the same record denies.
-    if (ledger.consumedApprovals.includes(approvalKey(env.taskId, workflow.approval))) {
+    if (isApprovalConsumed(ledger, env.taskId, workflow.approval)) {
       return `refuse: dispatch_task ${env.taskId} not launched — approval already consumed — re-approve (F3-SD-01/F3-APPR-02)`;
     }
   }
@@ -1096,7 +1121,7 @@ export async function runDelegate(
     return `refuse: dispatch_task ${env.taskId} — ${err instanceof Error ? err.message : "unknown"}`;
   }
   // F3-APPR-02: consume the approval record at spawn (replay protection).
-  if (workflow.approval !== null) ledger.consumedApprovals.push(approvalKey(env.taskId, workflow.approval));
+  if (workflow.approval !== null) ledger.consumedApprovals.push(consumptionEventId(env.taskId, workflow.approval));
   const extras = [sessionNote, rolloverNote].filter((s) => s !== "").join(" ");
   const extraSuffix = extras === "" ? "" : `\n${extras}`;
   // Spawn with the bounded crash-recovery loop (F5-DS-06): a crashed/timeout
@@ -1170,7 +1195,7 @@ export async function runDelegate(
       }
       if ("escalate" in decision) {
         recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
-        return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06);${chargeNote}`;
+        return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06) — ${POISONED_CLEAR_PATH};${chargeNote}`;
       }
       recoveryNote += ` recovery attempt ${decision.attempts} of max ${MAX_AUTO_RECOVERY_PER_TASK} (reconcile-first, no replay);${chargeNote}`;
       continue;

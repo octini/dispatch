@@ -208,6 +208,7 @@ describe("PRODUCTION recovery: dispatch_task crashes ride the loop live", () => 
     const tool = buildDispatchTaskTool({ runner, ledger, handles: new Map(), ledgerFile: null });
     const text = await runTool(tool, stdParams("tR"), dispatcherCtx("/tmp"));
     assert.match(text, /^escalate: dispatch_task tR crash/);
+    assert.match(text, /clear path/, "the terminal escalate discloses the user-clear path");
     assert.equal(runner.calls, 3, "never a fourth automatic attempt");
   });
 });
