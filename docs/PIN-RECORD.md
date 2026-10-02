@@ -639,3 +639,70 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 - Probe evidence 2026-10-02: 735 tests green (731 + 4 new: gate reachability,
   gate narrowing, tool-level reachability, in-flight race) + tsc --noEmit
   clean. Committed, no push.
+
+## 22. F5 BAND PINS (issue tgo-kyve, 2026-10-02)
+
+- The council band's 5 pin-level findings (unanimous CONCERNS) are pinned
+  below; no new budgets, no invented numbers beyond the two BUILD-PIN
+  defaults (pending user confirmation), no credential values read or printed.
+- F-1 merge classes (HIGH): the ledger load/merge takes per counter class —
+  the MERGE TABLE (in code at mergeFileLedger): BUDGET counters
+  (repairUsed, recoveryUsed, completed) = MAX; REPLAY/CONSUMPTION keys
+  (consumedApprovals) = UNION as a multiset (two independent consumptions of
+  the same approval BOTH record — 1+1=2, the replay deny fires); bars
+  (cancelled) = set UNION; lineage + sessions = UNION, live-wins. Tests:
+  union count = 2 on twin consumptions; budgets max; same-approval replay
+  denies as already-consumed.
+- F-2 lineage authority (HIGH): the replacement-task linkage is written ONLY
+  by recordRestartLinkage (the sole system writer — the sanctioned restart
+  path plus the mid-rollover replacement assignment). A caller-supplied
+  lineage claim (claimedLineage) is IGNORED — linkage derives from the
+  system's own restarts records, never the caller's assertion. Lineage
+  LENGTH CAP = MAX_LINEAGE_LENGTH 4 (BUILD PIN, pending confirmation:
+  the original + up to 3 replacements); growth past the cap drops the oldest
+  member. Tests: forged claim still denies as stale; 5-chain prunes to 4;
+  refusals (no instruction, self-link, non-cancelled target) write nothing.
+- F-3 durability + growth (MED): (a) ATOMIC save (tmp-file + rename — a
+  torn write never leaves a half file at the target); (b) ONE
+  terminal-settle write per lifecycle (runDelegate performs no file IO — the
+  single write lands at the tool-path settle point via
+  saveDelegateLedgerMerged); (c) SWEEP policy: at ledger load, session
+  entries older than LEDGER_SWEEP_TTL_MS prune WITH DISCLOSURE (the sweep
+  note rides the tool result; bars/budgets/consumption/lineage are never
+  swept); the TTL default 7 days is a BUILD PIN pending confirmation
+  (conservative); (d) POISONED-ENTRY bound: every blocked launch (spent
+  budget, murky signals) carries the block reason PLUS POISONED_CLEAR_PATH
+  (the user clears the entry per F1 arbitration; the sweep handles the
+  aged). Tests: torn bytes load fresh + reseed whole; sweep prunes aged
+  with named disclosure; blocked launches disclose the clear path.
+- F-4 count coherence (MED): ONE entry per settle (intermediate crashes write
+  nothing — only terminal branches record); RECONCILE-FIRST explicit (the
+  loop verifies what landed BEFORE charging recovery — a complete report
+  despite a nonzero exit reconciles to success with no charge, no retry);
+  fresh-id restart budget = lineage-scoped consumption
+  (lineageRecoveryAttempts: MAX over the lineage — a fresh id never resets
+  its lineage's spent crash budget; F5-DS-06/C5). Tests: landed work skips
+  the retry (1 call, 0 charged, completed); spent-lineage restart blocks
+  pre-launch with 0 calls.
+- F-5 anchors (LOW): the no-rollback promise anchors to the F5 spec cancel
+  text (spec section 2.2 / F5-DS-04: cancellation promises no rollback —
+  C3); the host-side re-bind (buildToolWorkflow binds taskId + revision
+  host-side, never caller-supplied) anchors as the PS-INV-01
+  never-silent enforcement (authority changes disclose loudly or refuse);
+  CONSUMPTION SEMANTICS = per-lineage once (the approval is consumed at the
+  first spawn; each lineage member consumes its own key once — one entry per
+  member, unioned per F-1; the unrelated task outside the lineage denies).
+  Tests: member inherits without re-request; the same member never consumes
+  twice.
+- Missed-cheap: concurrent dispatch on one file = atomic load-merge-save
+  (no lost update — max/union instead of clobber; honest limit: sequential
+  atomicity, no inter-process locking; readers never see a torn file);
+  cancel orphan = the in-flight child killed (inFlightKilled) AND the
+  cancelled entry recorded at cancel; session-fixation = the reuse hit
+  verifies the sessionId binding (resolveSessionReuseForTask — a foreign
+  session DENIES, F5Q4/F5-DS-01); session/lineage cardinality = one lineage
+  = one active session (the second live member parks, F5-DS-04/11); cost
+  model = DEFERRED, auto-context-measurement deferred (the budget rides the
+  caller's attested tokens; no invented threshold or tokenizer stands in).
+- Probe evidence 2026-10-02: 752 tests green (735 + 17 new pin proofs) +
+  tsc --noEmit clean. Committed, no push.

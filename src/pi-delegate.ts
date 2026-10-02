@@ -22,7 +22,7 @@
 // Expert = read + review. SECURITY: spawn env passes through untouched and
 // is never logged — credential values never print.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -197,7 +197,9 @@ export function liveBeadsLinkLookup(cwd: string): (issueId: string) => BeadsLink
 export type BudgetVerdict = { spawn: true } | { parked: string };
 
 /** Increment-check before spawn: repair bound, per-seat ceiling, global-8
- * ceiling, cancelled-task bar. Parked, never launched past a ceiling. */
+ * ceiling, cancelled-task bar, lineage cardinality. Parked, never launched
+ * past a ceiling. Cardinality (F5-DS-04/11): one lineage = one active
+ * session — a second live member of the same lineage parks. */
 export function checkDelegateBudget(
   ledger: DelegateLedger,
   seat: DelegateSeat,
@@ -208,6 +210,13 @@ export function checkDelegateBudget(
   if (ledger.cancelled.includes(taskId)) {
     return {
       parked: `cancelled task ${taskId} restarts only on user instruction as a fresh task id, never by reusing the cancelled session (F5-DS-03/04)`,
+    };
+  }
+  const root = lineageRoot(ledger, taskId);
+  const busy = ledger.active.find((a) => a.taskId !== taskId && lineageRoot(ledger, a.taskId) === root);
+  if (busy !== undefined) {
+    return {
+      parked: `lineage busy: ${taskId} shares a lineage with active ${busy.taskId} — one lineage = one active session, never concurrent members (F5-DS-04/11)`,
     };
   }
   if (!Number.isInteger(repairCycle) || repairCycle < 0 || repairCycle > MAX_REPAIR_CYCLES) {
@@ -254,6 +263,62 @@ export function lineageRoot(ledger: DelegateLedger, taskId: string): string {
     root = next;
   }
   return root;
+}
+
+/** Lineage LENGTH CAP (BUILD PIN, pending user confirmation): the original
+ * task plus up to 3 replacements (4 members). Conservative default; the user
+ * confirms the value at the pin step (same pattern as the TTL/staleness
+ * pins). Growth past the cap drops the oldest member (cap enforced). */
+export const MAX_LINEAGE_LENGTH = 4 as const;
+
+/** Lineage chain from the task up to its root (fresh first, root last).
+ * Pure; capped by the same guard as lineageRoot. */
+export function lineageChain(ledger: DelegateLedger, taskId: string): string[] {
+  const chain: string[] = [taskId];
+  for (let guard = 0; guard < 64; guard += 1) {
+    const next = ledger.restarts[chain[chain.length - 1] as string];
+    if (next === undefined) return chain;
+    chain.push(next);
+  }
+  return chain;
+}
+
+/** THE LINEAGE WRITER (sole system authority, F5-DS-04): the ONLY writer of
+ * the replacement-task linkage. Call sites: the sanctioned restart path in
+ * runDelegate (validated here) and the mid-rollover replacement assignment.
+ * A caller-supplied lineage CLAIM is never linkage — linkage derives from the
+ * system's own records (this map), never the caller's assertion. Throws the
+ * refusal text on a missing instruction, a self-link, or a non-cancelled
+ * target; enforces the length cap by dropping the oldest member. */
+export function recordRestartLinkage(ledger: DelegateLedger, fresh: string, replaced: string, userInstruction: boolean): void {
+  if (userInstruction !== true) {
+    throw new Error("restart refused: user instruction plus fresh session required (F5-DS-04)");
+  }
+  if (fresh === replaced) {
+    throw new Error("restart needs a fresh task id, never the cancelled session's own id (F5-DS-04)");
+  }
+  if (!ledger.cancelled.includes(replaced)) {
+    throw new Error(`restart linkage refused: ${replaced} is not a cancelled task (F5-DS-04)`);
+  }
+  ledger.restarts[fresh] = replaced;
+  const chain = lineageChain(ledger, fresh);
+  while (chain.length > MAX_LINEAGE_LENGTH) {
+    const secondOldest = chain[chain.length - 2] as string;
+    delete ledger.restarts[secondOldest];
+    chain.splice(chain.length - 2, 1);
+  }
+}
+
+/** Lineage-scoped crash budget (F-1 merge table): the attempts base for a
+ * task is the MAX over its lineage ancestors plus itself — a fresh restart id
+ * never resets the crash budget its lineage already spent (F5-DS-06/C5, no
+ * resets across sessions). Pure. */
+export function lineageRecoveryAttempts(ledger: DelegateLedger, taskId: string): number {
+  let attempts = ledger.recoveryUsed[taskId] ?? 0;
+  for (const member of lineageChain(ledger, taskId)) {
+    attempts = Math.max(attempts, ledger.recoveryUsed[member] ?? 0);
+  }
+  return attempts;
 }
 
 /** True when candidate is the task itself or a strict restart-descendant of
@@ -344,6 +409,17 @@ export function resolveReuseVerdict(verdict: ReuseVerdict): ReuseResolution {
   };
 }
 
+/** Session-fixation guard (F5Q4/F5-DS-01): a reuse hit consults ONLY the
+ * entry bound to its own task id. A prior state naming another session
+ * (foreign sessionId) DENIES — the hit never crosses sessions, it refuses.
+ * Entries without a sessionId predate the binding and validate as before. */
+export function resolveSessionReuseForTask(taskId: string, prior?: ReuseState | null): ReuseResolution {
+  if (prior?.sessionId !== undefined && prior.sessionId !== taskId) {
+    return { kind: "refused", reason: `session fixation refused: prior session ${prior.sessionId} does not belong to task ${taskId} — a foreign session never reuses (F5Q4/F5-DS-01)` };
+  }
+  return resolveSessionReuse(prior);
+}
+
 export function resolveSessionReuse(prior?: ReuseState | null): ReuseResolution {
   if (prior === undefined || prior === null) {
     return { kind: "fresh", notice: "fresh dispatch: no prior session recorded (F5-DS-08)", drifted: false };
@@ -379,7 +455,7 @@ export function chargeRecovery(
   confirmedActions: string[],
   replayRequested: string[],
 ): { attempt: true; attempts: number } | { escalate: string } {
-  const decision = decideRecovery({ attempts: ledger.recoveryUsed[taskId] ?? 0 }, signals, confirmedActions, replayRequested);
+  const decision = decideRecovery({ attempts: lineageRecoveryAttempts(ledger, taskId) }, signals, confirmedActions, replayRequested);
   if ("attempt" in decision) ledger.recoveryUsed[taskId] = decision.attempts;
   return decision;
 }
@@ -507,7 +583,14 @@ export interface CancelDelegateOutcome {
   artifactsPreserved: true;
   uncertainReported: true;
   parkedBranch: string;
+  /** No-rollback promise, anchored to the F5 spec cancel text (F5-DS-04 /
+   * spec section 2.2: cancellation promises no rollback of external
+   * effects; C3). Always false — the promise is the absence. */
   rollbackPromised: false;
+  /** True when a live in-flight handle was killed at cancel (the orphan is
+   * killed AND recorded — the cancelled session entry below — never left
+   * running past the bar). */
+  inFlightKilled: boolean;
 }
 
 /** Kill a running spawn: stops new affected actions, preserves artifacts and
@@ -523,13 +606,39 @@ export function cancelDelegate(
   opts?: { wholeRun?: boolean; wholeRunExplicitlyAsked?: boolean },
 ): CancelDelegateOutcome {
   scopeNamedCancel(taskId, opts?.wholeRun ?? false, opts?.wholeRunExplicitlyAsked ?? false);
+  const slot = ledger.active.find((a) => a.taskId === taskId);
   const handle = handles.get(taskId);
+  let inFlightKilled = false;
   if (handle !== undefined) {
     handle.kill();
     handles.delete(taskId);
+    inFlightKilled = true;
   }
   ledger.active = ledger.active.filter((a) => a.taskId !== taskId);
   if (!ledger.cancelled.includes(taskId)) ledger.cancelled.push(taskId);
+  // The cancel orphan is recorded, not just killed: a cancelled session-map
+  // entry lands when the slot seat is known and no entry stands yet (an
+  // existing partial-with-progress is never clobbered). The cancelled bar
+  // refuses any later reuse either way (F5-DS-03/04).
+  if (slot !== undefined && ledger.sessions[taskId] === undefined) {
+    const fingerprint = {
+      model: "unpinned-default", variant: "default", preset: "dispatch",
+      seatConfig: slot.seat, toolsSkills: "seat-toolset", hostVersion: "pi",
+    };
+    ledger.sessions[taskId] = {
+      hasProgress: false,
+      runTerminal: true,
+      overBudget: false,
+      identity: { ...fingerprint },
+      expectedIdentity: { ...fingerprint },
+      permissionNarrowed: false,
+      status: "cancelled",
+      seat: slot.seat,
+      sessionId: taskId,
+      updatedAt: new Date().toISOString(),
+      model: "unpinned-default",
+    };
+  }
   return {
     stopped: [taskId],
     underwayStopRequested: true,
@@ -537,6 +646,7 @@ export function cancelDelegate(
     uncertainReported: true,
     parkedBranch: taskId,
     rollbackPromised: false,
+    inFlightKilled,
   };
 }
 
@@ -583,8 +693,10 @@ function stringRecord(v: unknown): Record<string, string> {
   return out;
 }
 
-/** Load the persisted ledger; fresh when missing, corrupt, or misshapen. */
-export function loadDelegateLedger(filePath: string): DelegateLedger {
+/** Read the persisted ledger WITHOUT sweeping (sweep rides the wrappers
+ * below so every load prunes alike). Fresh when missing, corrupt, or
+ * misshapen. */
+function readLedgerFile(filePath: string): DelegateLedger {
   const fresh = createDelegateLedger();
   let raw: unknown;
   try {
@@ -618,9 +730,32 @@ export function loadDelegateLedger(filePath: string): DelegateLedger {
   };
 }
 
-/** Merge persisted state into the live ledger: counters take the max (never
- * reset), lists and lineage union, filed sessions fill gaps the live map
- * lacks. The live map wins on conflict (it saw the latest settle). */
+/** Load the persisted ledger with the sweep applied; returns the pruned ids
+ * alongside for disclosure (the tool path appends sweepDisclosure). */
+export function loadDelegateLedgerWithSweep(filePath: string, nowMs: number = Date.now()): { ledger: DelegateLedger; swept: string[] } {
+  const ledger = readLedgerFile(filePath);
+  return { ledger, swept: sweepLedger(ledger, nowMs) };
+}
+
+/** Load the persisted ledger; fresh when missing, corrupt, or misshapen.
+ * The sweep applies identically (aged entries prune); disclosure rides
+ * loadDelegateLedgerWithSweep + the tool path. */
+export function loadDelegateLedger(filePath: string): DelegateLedger {
+  const ledger = readLedgerFile(filePath);
+  sweepLedger(ledger);
+  return ledger;
+}
+
+/** Ledger MERGE TABLE (F-1 pin, per counter class):
+ * - BUDGET counters (repairUsed, recoveryUsed, completed) = MAX (never
+ *   reset; the intended safety across restarts).
+ * - REPLAY/CONSUMPTION keys (consumedApprovals) = UNION as a multiset: two
+ *   independent consumptions of the same approval BOTH record (1+1=2), so
+ *   the replay deny fires on either. Dedupe here would undercount.
+ * - Bars (cancelled) = set UNION (a bar once laid is never lifted by merge).
+ * - Lineage (restarts) + sessions = UNION with live-wins on conflict (the
+ *   live map saw the latest settle).
+ * Merge persisted state into the live ledger accordingly. */
 export function mergeFileLedger(live: DelegateLedger, filed: DelegateLedger): void {
   for (const [k, n] of Object.entries(filed.repairUsed)) {
     live.repairUsed[k] = Math.max(live.repairUsed[k] ?? 0, n);
@@ -633,7 +768,7 @@ export function mergeFileLedger(live: DelegateLedger, filed: DelegateLedger): vo
     if (!live.cancelled.includes(id)) live.cancelled.push(id);
   }
   for (const key of filed.consumedApprovals) {
-    if (!live.consumedApprovals.includes(key)) live.consumedApprovals.push(key);
+    live.consumedApprovals.push(key);
   }
   for (const [k, v] of Object.entries(filed.restarts)) {
     if (live.restarts[k] === undefined) live.restarts[k] = v;
@@ -643,15 +778,71 @@ export function mergeFileLedger(live: DelegateLedger, filed: DelegateLedger): vo
   }
 }
 
-/** Save the ledger (minus live spawn slots); best-effort — throws only on
- * unserializable state, never on missing directories (created). Callers on
- * the tool path catch and note; dispatch itself never fails on persist. */
-export function saveDelegateLedger(ledger: DelegateLedger, filePath: string): void {
+/** Ledger SWEEP TTL (BUILD PIN, pending user confirmation): parked/spent
+ * session entries older than this prune at load, with disclosure. Default 7
+ * days (conservative); the user confirms the value at the pin step. Bars,
+ * budgets, consumption keys, and lineage are NEVER swept (only the user
+ * clears a bar per the poisoned-entry bound below). */
+export const LEDGER_SWEEP_TTL_MS: number = 7 * 24 * 3600 * 1000;
+
+/** Poisoned-entry clear path (F5-DS-06/BQ1+BQ2): appended to every blocked
+ * launch — the block reason rides the outcome text, this names the way out.
+ * Per F1 arbitration the USER clears the entry; the sweep handles the aged. */
+export const POISONED_CLEAR_PATH =
+  "clear path: the user clears the spent entry (dispatch_cancel bars the poisoned id; a user-instructed fresh-id restart re-scopes; aged session entries sweep after the TTL) — per F1 arbitration the user clears, the sweep handles the aged (F5-DS-06/BQ1+BQ2)";
+
+/** Sweep aged session entries (older than the TTL by updatedAt); returns the
+ * pruned task ids for disclosure. Entries without a parseable updatedAt stay
+ * (never prune on unknown age). Pure mutation of the passed ledger. */
+export function sweepLedger(ledger: DelegateLedger, nowMs: number = Date.now()): string[] {
+  const swept: string[] = [];
+  for (const [taskId, entry] of Object.entries(ledger.sessions)) {
+    const stamped = typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : NaN;
+    if (Number.isFinite(stamped) && nowMs - (stamped as number) > LEDGER_SWEEP_TTL_MS) {
+      delete ledger.sessions[taskId];
+      swept.push(taskId);
+    }
+  }
+  return swept.sort();
+}
+
+/** Sweep disclosure line for tool-path results (PS-INV-01 never-silent:
+ * pruning discloses, never hides). Empty when nothing swept. */
+export function sweepDisclosure(swept: string[]): string {
+  if (swept.length === 0) return "";
+  return `note: ledger sweep pruned ${swept.length} aged session ${swept.length === 1 ? "entry" : "entries"} older than the TTL (${swept.join(", ")}) — bars/budgets/consumption/lineage retained (F5-DS-09)`;
+}
+
+/** Atomic ledger write (F-3 durability): tmp-file + rename, never a direct
+ * overwrite — a torn write leaves the previous file intact, never a half
+ * file at the target path. Throws only on unserializable state. */
+function writeLedgerAtomic(ledger: DelegateLedger, filePath: string): void {
   const dir = filePath.split("/").slice(0, -1).join("/") || ".";
   mkdirSync(dir, { recursive: true });
   const { active: _dropped, ...persisted } = ledger;
   void _dropped;
-  writeFileSync(filePath, JSON.stringify({ ...persisted, active: [] }, null, 2), "utf-8");
+  const tmp = `${filePath}.tmp.${process.pid}`;
+  writeFileSync(tmp, JSON.stringify({ ...persisted, active: [] }, null, 2), "utf-8");
+  renameSync(tmp, filePath);
+}
+
+/** Save the ledger (minus live spawn slots); best-effort — throws only on
+ * unserializable state, never on missing directories (created). Callers on
+ * the tool path catch and note; dispatch itself never fails on persist. */
+export function saveDelegateLedger(ledger: DelegateLedger, filePath: string): void {
+  writeLedgerAtomic(ledger, filePath);
+}
+
+/** Atomic load-merge-save (concurrent-dispatch safety): reload the filed
+ * state, merge the live ledger in (merge table above — max/union, no lost
+ * update), and write atomically. Two dispatches racing on one task id union
+ * their consumptions and max their counters instead of clobbering. Honest
+ * limit: sequential atomicity only — true inter-process locking is out of
+ * scope; tmp+rename still guarantees readers never see a torn file. */
+export function saveDelegateLedgerMerged(ledger: DelegateLedger, filePath: string): void {
+  const base = readLedgerFile(filePath);
+  mergeFileLedger(base, ledger);
+  writeLedgerAtomic(base, filePath);
 }
 
 // --- Full dispatch flow (budget → spawn → report; every outcome has text) ---
@@ -687,6 +878,11 @@ export interface DelegateRequest {
    * the approval seam accepts lineage members (same revision, no
    * re-request) while unrelated replays still deny. */
   restartOf?: string | undefined;
+  /** Caller-supplied lineage CLAIM (untrusted, IGNORED): never consulted for
+   * linkage — the approval seam reads the system's own restarts records
+   * (written only by recordRestartLinkage), never the caller's assertion. A
+   * forged/self-declared claim without a system record still denies. */
+  claimedLineage?: string | undefined;
   /** F5-DS-07 mid-rollover crash phase: charges the outgoing task when the
    * crash lands before handover, else the replacement's task. Defaults to
    * replacement-after-dispatch (the only phase the spawn path can observe
@@ -742,19 +938,17 @@ export async function runDelegate(
     : req.workflow;
   const raiseSuffix = workflow.tierRaiseNote !== undefined ? ` — ${workflow.tierRaiseNote}` : "";
   // F5-DS-04 lineage linkage (recorded BEFORE the approval seam reads it):
-  // a fresh task replacing a cancelled task links here. Same revision +
-  // in-scope restart = no re-request; anything else still denies as stale.
+  // a fresh task replacing a cancelled task links here via the sole system
+  // writer recordRestartLinkage. req.claimedLineage (when present) is NEVER
+  // consulted — a caller assertion without a system record grants nothing.
+  // Same revision + in-scope restart = no re-request; anything else still
+  // denies as stale.
   if (req.restartOf !== undefined) {
-    if (req.restart?.userInstruction !== true) {
-      return `refuse: dispatch_task ${env.taskId} not launched — restart refused: user instruction plus fresh session required (F5-DS-04)`;
+    try {
+      recordRestartLinkage(ledger, env.taskId, req.restartOf, req.restart?.userInstruction === true);
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
     }
-    if (env.taskId === req.restartOf) {
-      return `refuse: dispatch_task ${env.taskId} not launched — restart needs a fresh task id, never the cancelled session's own id (F5-DS-04)`;
-    }
-    if (!ledger.cancelled.includes(req.restartOf)) {
-      return `refuse: dispatch_task ${env.taskId} not launched — restart linkage refused: ${req.restartOf} is not a cancelled task (F5-DS-04)`;
-    }
-    ledger.restarts[env.taskId] = req.restartOf;
   }
   // F3-APPR-02: re-validate the approval binding at spawn (task id AND
   // revision must match the current spawn; a mismatch denies as stale).
@@ -822,7 +1016,7 @@ export async function runDelegate(
   const prior = req.priorSession ?? mapped;
   let sessionNote = "";
   if (prior !== undefined) {
-    const resolution = resolveSessionReuse(prior);
+    const resolution = resolveSessionReuseForTask(env.taskId, prior);
     if (resolution.kind === "refused") {
       return `refuse: dispatch_task ${env.taskId} not launched — ${resolution.reason}`;
     }
@@ -885,9 +1079,9 @@ export async function runDelegate(
   const replayRequested: string[] = req.recovery?.replayRequested ?? [];
   if (req.recovery !== undefined) {
     try {
-      const probe = decideRecovery({ attempts: ledger.recoveryUsed[env.taskId] ?? 0 }, signals, confirmedActions, replayRequested);
+      const probe = decideRecovery({ attempts: lineageRecoveryAttempts(ledger, env.taskId) }, signals, confirmedActions, replayRequested);
       if ("escalate" in probe) {
-        return `escalate: dispatch_task ${env.taskId} not launched — ${probe.escalate} (pre-launch: the crash budget stands spent or the signals need reconcile-first; state record preserved, F5-DS-06)`;
+        return `escalate: dispatch_task ${env.taskId} not launched — ${probe.escalate} (pre-launch: the crash budget stands spent or the signals need reconcile-first; state record preserved, F5-DS-06) — ${POISONED_CLEAR_PATH}`;
       }
     } catch (err) {
       return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
@@ -935,6 +1129,14 @@ export async function runDelegate(
         recordSettledSession(ledger, env, buildSettledEntry(env, "cancelled", cancelledProgress));
         return `cancelled: dispatch_task ${env.taskId} cancelled — no respawn; new affected actions stopped, artifacts preserved, branch parked (F5-DS-04)`;
       }
+      // RECONCILE-FIRST (F5-DS-06/F4-BI-06 count coherence): verify what
+      // landed BEFORE charging recovery — a complete report despite a
+      // nonzero exit is a landed effect, never a wasted retry: no recovery
+      // charged, fall through to the success handling below. ONE entry per
+      // settle still holds (the success path records once).
+      if (parseDelegateReport(done.out).ok) {
+        recoveryNote += ` reconciled: the report landed despite exit ${String(done.code)} — no recovery charged (reconcile-first, F5-DS-06);`;
+      } else {
       const crashedHow = done.err.includes("spawn timeout") ? "timeout" : "crash";
       // Mid-rollover crash (F5-DS-07 band fix): the outgoing-before-handover
       // crash charges the outgoing task; the replacement-after-dispatch
@@ -972,6 +1174,7 @@ export async function runDelegate(
       }
       recoveryNote += ` recovery attempt ${decision.attempts} of max ${MAX_AUTO_RECOVERY_PER_TASK} (reconcile-first, no replay);${chargeNote}`;
       continue;
+      }
     }
     const report = parseDelegateReport(done.out);
     if (!report.ok) {
@@ -1409,13 +1612,19 @@ export function buildDispatchTaskTool(deps?: {
       const contextBudget = usedTokens !== undefined && limitTokens !== undefined
         ? { usedTokens, limitTokens, checkpoint: checkpointParam(checkpointRaw) }
         : undefined;
-      // F5-DS-06 persistence: the filed ledger merges in before dispatch and
-      // saves after, so budgets, bars, lineage, and the session map survive
-      // a restart. Null disables file IO (tests). Failures note, never fail.
+      // F5-DS-06 persistence: the filed ledger merges in before dispatch
+      // (sweep disclosure rides along) and the ONE terminal-settle write
+      // lands after (atomic load-merge-save — no lost update). runDelegate
+      // itself performs no file IO: exactly one write per lifecycle, at the
+      // tool-path settle point. Null disables file IO (tests). Failures
+      // note, never fail.
       const file = ledgerFile === null ? null : (ledgerFile ?? ledgerFilePath(c.cwd));
+      let sweepNote = "";
       if (file !== null) {
         try {
-          mergeFileLedger(ledger, loadDelegateLedger(file));
+          const loaded = loadDelegateLedgerWithSweep(file);
+          mergeFileLedger(ledger, loaded.ledger);
+          sweepNote = sweepDisclosure(loaded.swept);
         } catch {
           // Unreadable state starts live-only; the save below re-seeds it.
         }
@@ -1426,14 +1635,15 @@ export function buildDispatchTaskTool(deps?: {
         rolloverPhase: phaseRaw as "outgoing-before-handover" | "replacement-after-dispatch",
         contextBudget,
       }, ceiling).then((text) => {
+        const notes = sweepNote === "" ? [] : [sweepNote];
         if (file !== null) {
           try {
-            saveDelegateLedger(ledger, file);
+            saveDelegateLedgerMerged(ledger, file);
           } catch (err) {
-            return textResult(`${text}\nnote: ledger persist skipped (${err instanceof Error ? err.message : "unknown"})`);
+            notes.push(`note: ledger persist skipped (${err instanceof Error ? err.message : "unknown"})`);
           }
         }
-        return textResult(text);
+        return textResult(notes.length === 0 ? text : `${text}\n${notes.join("\n")}`);
       });
     },
   };
@@ -1477,9 +1687,12 @@ export function buildDispatchCancelTool(deps?: {
         return Promise.resolve(textResult("error: dispatch_cancel needs taskId — nothing stopped"));
       }
       const file = ledgerFile === null ? null : (ledgerFile ?? ledgerFilePath(c.cwd));
+      let sweepNote = "";
       if (file !== null) {
         try {
-          mergeFileLedger(ledger, loadDelegateLedger(file));
+          const loaded = loadDelegateLedgerWithSweep(file);
+          mergeFileLedger(ledger, loaded.ledger);
+          sweepNote = sweepDisclosure(loaded.swept);
         } catch {
           // Unreadable state starts live-only; the save below re-seeds it.
         }
@@ -1495,13 +1708,17 @@ export function buildDispatchCancelTool(deps?: {
       }
       if (file !== null) {
         try {
-          saveDelegateLedger(ledger, file);
+          saveDelegateLedgerMerged(ledger, file);
         } catch {
           // The cancel stands; persistence retries on the next mutation.
         }
       }
+      const killNote = outcome.inFlightKilled
+        ? "the in-flight child was killed and the cancelled entry recorded (F5-DS-04)"
+        : "no live handle stood (already settled or never spawned); the cancelled bar is recorded (F5-DS-04)";
+      const tail = sweepNote === "" ? "" : `\n${sweepNote}`;
       return Promise.resolve(textResult(
-        `ok: dispatch_cancel ${taskId} stopped [${outcome.stopped.join(", ")}]; underway stop requested; artifacts and evidence preserved (nothing deleted); uncertain outcomes reported; branch ${outcome.parkedBranch} parked; no rollback promised. The cancelled id never reuses (F5-DS-03/04) — restart only on user instruction as a fresh task id.`,
+        `ok: dispatch_cancel ${taskId} stopped [${outcome.stopped.join(", ")}]; underway stop requested; ${killNote}; artifacts and evidence preserved (nothing deleted); uncertain outcomes reported; branch ${outcome.parkedBranch} parked; no rollback promised. The cancelled id never reuses (F5-DS-03/04) — restart only on user instruction as a fresh task id.${tail}`,
       ));
     },
   };
