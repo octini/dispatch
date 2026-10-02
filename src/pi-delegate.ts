@@ -4,11 +4,15 @@
 // gate enforces via the dispatcher seat toolset, so the other seats never
 // see the tool (defense in depth: execute re-checks the session seat).
 //
-// F5 minimal surface: repair-cycle + global-8 budget counters (increment on
-// spawn, ceilings enforced), STATUS/CHANGES/VERIFIED/GAPS report collection
-// (the tool returns the subagent's final message to the Dispatcher), and
-// killable spawns (artifacts preserved; cancelled sessions never reused via
-// the F5-DS-03 reuse bar).
+// F5 lifecycle wiring (tgo-kyve): the session map (F5 spec shape) + guarded
+// reuse, planned rollover, the two-attempt crash budget, named cancel with
+// handover safety, drift-as-fresh, outage/authority/envelope pre-launch gates,
+// and terminal escalation all run inside the live delegate path below
+// (runDelegate consults them before spawning; cancelDelegate enforces the
+// named scope). Repair-cycle + global-8 budget counters (increment on spawn,
+// ceilings enforced), STATUS/CHANGES/VERIFIED/GAPS report collection (the tool
+// returns the subagent's final message to the Dispatcher), and killable spawns
+// (artifacts preserved; cancelled sessions never reused via the F5-DS-03 bar).
 //
 // Seat identity reaches the spawned process via DISPATCH_SEAT (read by
 // pi-seat.ts at session_start), so the gate applies that seat's policy;
@@ -33,6 +37,25 @@ import { checkHeavyRecord, checkStandardRecord } from "./workflow/records.js";
 import { composeReviewKindForTier, routeTierReview } from "./workflow/routing.js";
 import { buildCouncilSink } from "./council/sink.js";
 import { validateTinyBeadsLink, type BeadsLinkLive, type TinyCompactRecord } from "./sessions/tiny.js";
+import {
+  validateReuse,
+  dispatchBackup,
+  planRollover,
+  chargeMidRolloverCrash,
+  cancelTask,
+  restartAfterCancel,
+  releaseOwnership,
+  decideRecovery,
+  persistBudgets,
+  guardTrackerAccess,
+  requireRevisionEnvelope,
+  validateLaunchAuthority,
+  MAX_AUTO_RECOVERY_PER_TASK,
+  type ReuseState,
+  type RolloverCheckpoint,
+  type RecoverySignals,
+  type LaunchAuthority,
+} from "./sessions/index.js";
 import { BD_OUTPUT_BOUND, parseBdIssues, realBdRunner } from "./pi-beads.js";
 import { seatToolNames } from "./permission-gate.js";
 import { seatForSession } from "./pi-seat.js";
@@ -111,10 +134,17 @@ export interface DelegateLedger {
   cancelled: string[];
   /** F3-APPR-02 replay protection: approval keys consumed at spawn. */
   consumedApprovals: string[];
+  /** F5-DS-06 crash budget per task: automatic recovery attempts consumed.
+   * Separate from repair/integration budgets; never resets across sessions. */
+  recoveryUsed: Record<string, number>;
+  /** F5 session map (spec shape): prior session state per task id, written
+   * explicitly when real progress/identity evidence lands (store schemas stay
+   * downstream per F5 section 7); the delegate path only READS it here. */
+  sessions: Record<string, ReuseState>;
 }
 
 export function createDelegateLedger(): DelegateLedger {
-  return { active: [], completed: 0, repairUsed: {}, cancelled: [], consumedApprovals: [] };
+  return { active: [], completed: 0, repairUsed: {}, cancelled: [], consumedApprovals: [], recoveryUsed: {}, sessions: {} };
 }
 
 /** Live git reversibility probe (F3-TIER-01): true = the touch entries are
@@ -194,6 +224,114 @@ export function recordSpawn(ledger: DelegateLedger, seat: DelegateSeat, taskId: 
 export function settleSpawn(ledger: DelegateLedger, taskId: string): void {
   ledger.active = ledger.active.filter((a) => a.taskId !== taskId);
   ledger.completed += 1;
+}
+
+// --- F5 lifecycle wiring (tgo-kyve: reuse gates, rollover, recovery budget,
+// cancel scope, drift-as-fresh, terminal escalation; F5 spec governs, no
+// invented values — budgets/counters ride the records' pins) ---
+
+/** Write a session-map entry when real progress/identity evidence lands. */
+export function recordSessionEntry(ledger: DelegateLedger, taskId: string, state: ReuseState): void {
+  ledger.sessions[taskId] = state;
+}
+
+/** Read a session-map entry; null when no prior session is recorded. */
+export function readSessionEntry(ledger: DelegateLedger, taskId: string): ReuseState | null {
+  return ledger.sessions[taskId] ?? null;
+}
+
+export type ReuseResolution =
+  | { kind: "reuse"; notice: string }
+  | { kind: "fresh"; notice: string; drifted: boolean }
+  | { kind: "refused"; reason: string };
+
+/** Reuse gate (F5-DS-01/02/03/08): guarded prior state continues; completed/
+ * cancelled/Expert never reuse; drift and other ineligibility fall to a
+ * fresh revalidated dispatch, never a relaxed resume. Absent state is a
+ * fresh dispatch with no prior to consult. */
+export function resolveSessionReuse(prior?: ReuseState | null): ReuseResolution {
+  if (prior === undefined || prior === null) {
+    return { kind: "fresh", notice: "fresh dispatch: no prior session recorded (F5-DS-08)", drifted: false };
+  }
+  const verdict = validateReuse(prior);
+  if (verdict.eligible) {
+    return { kind: "reuse", notice: "reuse: continuing prior session with artifacts and remaining budgets intact (F5-DS-01)" };
+  }
+  const terminal = verdict.reasons.some((r) => r.includes("never reused") || r.includes("always fresh"));
+  if (terminal) {
+    return { kind: "refused", reason: verdict.reasons.join("; ") };
+  }
+  const drifted = verdict.reasons.some((r) => r.includes("identity drift"));
+  return {
+    kind: "fresh",
+    notice: drifted
+      ? `fresh revalidated dispatch after identity drift, never a relaxed resume (${verdict.reasons.join("; ")})`
+      : `fresh dispatch after ineligible prior (${verdict.reasons.join("; ")})`,
+    drifted,
+  };
+}
+
+export interface RolloverRequest {
+  checkpoint: RolloverCheckpoint;
+  envelopeValid: boolean;
+  transcriptCarried: boolean;
+}
+
+/** Planned rollover (F5-DS-07): validated envelope + recorded checkpoint,
+ * never the transcript; budgets persist and history travels. Throws on an
+ * invalid envelope or transcript carry — the delegate path renders the
+ * refusal, never launches past it. */
+export function requestRollover(req: RolloverRequest): { planned: true; note: string } {
+  planRollover(req.checkpoint, req.envelopeValid, req.transcriptCarried);
+  persistBudgets(req.checkpoint.remainingBudgets);
+  return { planned: true, note: "rollover: fresh dispatch with validated envelope + recorded checkpoint, never the transcript (F5-DS-07)" };
+}
+
+/** Crash-budget charging (F5-DS-06): at most two automatic recoveries per
+ * task on the delegate ledger; reconcile-first with no confirmed-effect
+ * replay; earlier escalation on non-progress, murky effects, or conflict.
+ * Throws on replay of a confirmed action; returns the escalate branch (never
+ * a silent retry) at the cap or on earlier-escalation signals. */
+export function chargeRecovery(
+  ledger: DelegateLedger,
+  taskId: string,
+  signals: RecoverySignals,
+  confirmedActions: string[],
+  replayRequested: string[],
+): { attempt: true; attempts: number } | { escalate: string } {
+  const decision = decideRecovery({ attempts: ledger.recoveryUsed[taskId] ?? 0 }, signals, confirmedActions, replayRequested);
+  if ("attempt" in decision) ledger.recoveryUsed[taskId] = decision.attempts;
+  return decision;
+}
+
+/** Named cancel scope (F5-DS-04): the whole run cancels only when explicitly
+ * asked; otherwise the refusal throws before anything stops. */
+export function scopeNamedCancel(namedTask: string, wholeRun: boolean, wholeRunExplicitlyAsked: boolean): { scoped: true } {
+  cancelTask({ namedTask, wholeRun, wholeRunExplicitlyAsked });
+  return { scoped: true };
+}
+
+/** Restart-after-cancel authorization (F5-DS-04): a user instruction plus a
+ * fresh session; without the instruction the refusal throws. Cancelled task
+ * ids still never reuse — the fresh session carries a fresh task id. */
+export function authorizeRestartAfterCancel(userInstruction: boolean): { fresh: true } {
+  return restartAfterCancel(userInstruction);
+}
+
+/** Fresh-on-drift backup (F5-DS-02/Q4): a named backup is always a fresh
+ * dispatch with logged notice, never an equality exception; revoked rights
+ * stay revoked (the park throws). */
+export function freshBackupDispatch(namedBackup: string, authorityRevoked: boolean): { fresh: true; notice: string } {
+  return dispatchBackup(namedBackup, authorityRevoked);
+}
+
+/** Terminal escalation (F5-DS-05 band fix): the unconfirmable stop escalates
+ * with the state record — the replacement does not act, never a silent
+ * retry loop. */
+export function escalateTerminalStop(): { escalate: string } {
+  const outcome = releaseOwnership(false, true);
+  if ("escalate" in outcome) return outcome;
+  throw new Error("unreachable: unconfirmable stop always escalates (F5-DS-05)");
 }
 
 // --- Spawn seam (tests inject fakes; the bridge spawns real pi) ---
@@ -295,12 +433,16 @@ export interface CancelDelegateOutcome {
 /** Kill a running spawn: stops new affected actions, preserves artifacts and
  * evidence (nothing is deleted — outputs stay captured, the cwd untouched),
  * parks the branch. The task id lands on the cancelled list so the reuse bar
- * (F5-DS-03) refuses it forever; restart needs a fresh task id. */
+ * (F5-DS-03) refuses it forever; restart needs a user instruction plus a
+ * fresh task id (F5-DS-04). The named scope guard runs first: a whole-run
+ * cancel without an explicit ask throws before anything stops. */
 export function cancelDelegate(
   ledger: DelegateLedger,
   handles: Map<string, SpawnHandle>,
   taskId: string,
+  opts?: { wholeRun?: boolean; wholeRunExplicitlyAsked?: boolean },
 ): CancelDelegateOutcome {
+  scopeNamedCancel(taskId, opts?.wholeRun ?? false, opts?.wholeRunExplicitlyAsked ?? false);
   const handle = handles.get(taskId);
   if (handle !== undefined) {
     handle.kill();
@@ -327,6 +469,29 @@ export function isCancelled(ledger: DelegateLedger, taskId: string): boolean {
 export interface DelegateRequest {
   envelope: DispatchEnvelope;
   cwd: string;
+  /** F5 reuse gate: explicit prior session state (overrides the ledger
+   * session-map entry when both hold). Absent + no map entry = fresh. */
+  priorSession?: ReuseState;
+  /** F5-DS-08 validate-before-launch authority. Absent = the workflow gates
+   * alone decide (back-compat); present and parked = park, never launch. */
+  authority?: LaunchAuthority;
+  /** F5-DS-10 outage guard. Explicit false refuses new delegation and new
+   * recovery; absent/true proceeds (back-compat). */
+  trackerAvailable?: boolean;
+  /** F5-DS-07 planned rollover: fresh dispatch with envelope + checkpoint. */
+  rollover?: RolloverRequest;
+  /** F5-DS-02 drift backup: named model for the fresh dispatch notice. */
+  backupModel?: { name: string; authorityRevoked: boolean };
+  /** F5-DS-06 crash recovery context: enables the bounded automatic-retry
+   * loop (at most two per task, reconcile-first, no replay). Absent =
+   * legacy single-shot error on crash (back-compat). */
+  recovery?: { signals: RecoverySignals; confirmedActions: string[]; replayRequested: string[] };
+  /** F5-DS-05 handover gate: stop/safe-isolation must confirm before the
+   * replacement owns the work; unconfirmable stop escalates, never launches. */
+  handover?: { oldStoppedOrIsolated: boolean; attemptsExhausted: boolean };
+  /** F5-DS-04 restart intent after cancel: validated, but the cancelled task
+   * id still never reuses — the fresh session needs a fresh task id. */
+  restart?: { userInstruction: boolean };
   /** F3 authority gates (SD-01/07/11): REQUIRED — absent means the spawn is
    * refused fail-closed, never the legacy silent bypass. The Dispatcher's
    * plan/requirements task spawns first (tiny with its compact record); the
@@ -395,6 +560,92 @@ export async function runDelegate(
   } catch (err) {
     return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}${raiseSuffix}`;
   }
+  // F5 pre-launch gates (validate before any launch; revoked/insufficient
+  // authority parks, tracker outage refuses — F5-DS-08/10). Optional fields
+  // only: absent keeps the workflow-gate behavior above (back-compat).
+  if (req.trackerAvailable === false) {
+    const gate = guardTrackerAccess(false);
+    if ("refused" in gate) return `refuse: dispatch_task ${env.taskId} not launched — ${gate.refused}`;
+  }
+  if (req.authority !== undefined) {
+    const verdict = validateLaunchAuthority(req.authority);
+    if ("parked" in verdict) return `park: dispatch_task ${env.taskId} not launched — ${verdict.parked}`;
+  }
+  try {
+    requireRevisionEnvelope(env.specRevision !== "");
+  } catch (err) {
+    return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+  }
+  // F5-DS-05 handover gate: stop/safe-isolation confirms before the
+  // replacement owns the work; the unconfirmable stop escalates (terminal
+  // handover) and never launches.
+  if (req.handover !== undefined) {
+    try {
+      const handover = releaseOwnership(req.handover.oldStoppedOrIsolated, req.handover.attemptsExhausted);
+      if ("escalate" in handover) {
+        return `escalate: dispatch_task ${env.taskId} not launched — ${handover.escalate} (terminal handover; the replacement does not act, F5-DS-05)`;
+      }
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
+  // F5-DS-01/02/03/08 reuse gates: the session map (explicit prior state
+  // wins over the ledger entry) is consulted BEFORE spawning.
+  const mapped: ReuseState | undefined = ledger.sessions[env.taskId];
+  const prior = req.priorSession ?? mapped;
+  let sessionNote = "";
+  if (prior !== undefined) {
+    const resolution = resolveSessionReuse(prior);
+    if (resolution.kind === "refused") {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${resolution.reason}`;
+    }
+    if (resolution.kind === "reuse") {
+      sessionNote = resolution.notice;
+    } else if (resolution.drifted && req.backupModel !== undefined) {
+      // F5-DS-02/Q4 drift: a named backup is a FRESH dispatch with logged
+      // notice, never an equality exception.
+      try {
+        const backup = freshBackupDispatch(req.backupModel.name, req.backupModel.authorityRevoked);
+        sessionNote = `${resolution.notice} — ${backup.notice}`;
+      } catch (err) {
+        return `park: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+      }
+    } else {
+      sessionNote = resolution.notice;
+    }
+  }
+  // F5-DS-04 restart intent: validated, but the cancelled task id still
+  // never reuses — the budget bar below parks it; the fresh session needs
+  // a fresh task id.
+  if (req.restart !== undefined && ledger.cancelled.includes(env.taskId)) {
+    try {
+      authorizeRestartAfterCancel(req.restart.userInstruction);
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
+  // F5-DS-07 planned rollover: validated envelope + recorded checkpoint,
+  // never the transcript. The refusal throws before anything spawns.
+  let rolloverNote = "";
+  if (req.rollover !== undefined) {
+    try {
+      rolloverNote = requestRollover(req.rollover).note;
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} rollover refused — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
+  // F5-DS-06 reconcile-first guard before any launch carrying replay
+  // context: confirmed actions are never replayed (throws as refusal).
+  const signals: RecoverySignals = req.recovery?.signals ?? { repeatedNonProgress: false, uncertainExternalEffects: false, ownershipConflict: false };
+  const confirmedActions: string[] = req.recovery?.confirmedActions ?? [];
+  const replayRequested: string[] = req.recovery?.replayRequested ?? [];
+  if (req.recovery !== undefined) {
+    try {
+      decideRecovery({ attempts: 0 }, signals, confirmedActions, replayRequested);
+    } catch (err) {
+      return `refuse: dispatch_task ${env.taskId} not launched — ${err instanceof Error ? err.message : "unknown"}`;
+    }
+  }
   const budget = checkDelegateBudget(ledger, env.seat, env.taskId, env.repairCycle, globalCeiling);
   if (!("spawn" in budget)) return `park: dispatch_task ${env.taskId} not launched — ${budget.parked}`;
   let systemPrompt: string;
@@ -405,16 +656,53 @@ export async function runDelegate(
   }
   // F3-APPR-02: consume the approval record at spawn (replay protection).
   if (workflow.approval !== null) ledger.consumedApprovals.push(approvalKey(env.taskId, workflow.approval));
-  recordSpawn(ledger, env.seat, env.taskId, env.repairCycle);
-  const handle = runner.start("pi", ["-p", "--no-session", "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
-    cwd: req.cwd,
-    env: { ...process.env, DISPATCH_SEAT: env.seat, DISPATCH_TASK: env.taskId },
-  });
-  handles.set(env.taskId, handle);
-  try {
-    const done = await handle.wait();
+  const extras = [sessionNote, rolloverNote].filter((s) => s !== "").join(" ");
+  const extraSuffix = extras === "" ? "" : `\n${extras}`;
+  // Spawn with the bounded crash-recovery loop (F5-DS-06): a crashed/timeout
+  // spawn gets at most two automatic recoveries per task (the pin, never
+  // invented), reconcile-first with no replay; the third refusal and the
+  // earlier-escalation branch escalate with the state record, never a silent
+  // retry loop. Without recovery context the legacy single-shot error stands.
+  let recoveryNote = "";
+  for (;;) {
+    recordSpawn(ledger, env.seat, env.taskId, env.repairCycle);
+    const handle = runner.start("pi", ["-p", "--no-session", "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
+      cwd: req.cwd,
+      env: { ...process.env, DISPATCH_SEAT: env.seat, DISPATCH_TASK: env.taskId },
+    });
+    handles.set(env.taskId, handle);
+    let done: { code: number | null; out: string; err: string };
+    try {
+      done = await handle.wait();
+    } finally {
+      handles.delete(env.taskId);
+      settleSpawn(ledger, env.taskId);
+    }
     if (done.code !== 0) {
-      return `error: dispatch_task ${env.taskId} (${env.seat}) spawn exited ${String(done.code)}: ${done.err === "" ? "no stderr" : done.err} (no blind replay — reconcile live state first, F4-BI-06)`;
+      const crashedHow = done.err.includes("spawn timeout") ? "timeout" : "crash";
+      // Mid-rollover crash (F5-DS-07 band fix): the replacement-after-dispatch
+      // crash charges the replacement's task budget.
+      const chargeNote = req.rollover === undefined
+        ? ""
+        : ` mid-rollover crash charged to ${chargeMidRolloverCrash("replacement-after-dispatch")} (F5-DS-07);`;
+      if (req.recovery === undefined) {
+        return `error: dispatch_task ${env.taskId} (${env.seat}) spawn exited ${String(done.code)}: ${done.err === "" ? "no stderr" : done.err} (no blind replay — reconcile live state first, F4-BI-06)`;
+      }
+      // Outage parks the bounded-reversible unit, never silently re-runs.
+      if (req.trackerAvailable === false) {
+        return `park: dispatch_task ${env.taskId} ${crashedHow} parked — outage: bounded-reversible unit preserved, never silently re-run (F5-DS-10);${chargeNote}`;
+      }
+      let decision: { attempt: true; attempts: number } | { escalate: string };
+      try {
+        decision = chargeRecovery(ledger, env.taskId, signals, confirmedActions, replayRequested);
+      } catch (err) {
+        return `refuse: dispatch_task ${env.taskId} recovery refused — ${err instanceof Error ? err.message : "unknown"}`;
+      }
+      if ("escalate" in decision) {
+        return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06);${chargeNote}`;
+      }
+      recoveryNote += ` recovery attempt ${decision.attempts} of max ${MAX_AUTO_RECOVERY_PER_TASK} (reconcile-first, no replay);${chargeNote}`;
+      continue;
     }
     const report = parseDelegateReport(done.out);
     if (!report.ok) {
@@ -435,10 +723,8 @@ export async function runDelegate(
       review.verification === "dispatcher-self"
         ? `review: dispatcher-self (tiny compact, F3-SD-05)`
         : `review: ${review.verification} — ${review.disclosure}`;
-    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}`;
-  } finally {
-    handles.delete(env.taskId);
-    settleSpawn(ledger, env.taskId);
+    const recoverySuffix = recoveryNote === "" ? "" : `\n${recoveryNote.trim()}`;
+    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}${extraSuffix}${recoverySuffix}`;
   }
 }
 
