@@ -325,18 +325,37 @@ export const USER_PRIMARY_BASH_ALLOW_REASON =
  * non-beads audit attribution keys here, never as writer-seat actions. */
 export const USER_PRIMARY_SEAT = "user-primary" as const;
 
-/** User-primary toolset (BAND-1): explicit list authorized by the user's
- * keep-decision — NEVER derived from the Writer seat config, so Writer
- * config edits cannot silently revoke the user's own shell (no hidden
- * coupling). Mirrors the Writer's current non-mutation surface by value;
- * drift is a conscious record update, not a silent grant change. */
+/** User-primary toolset (tgo-88fa probe fix): explicit list authorized by the
+ * user's keep-decision — the DISPATCHER's toolset UNION {bash}. NEVER derived
+ * from the Writer seat config (the probe defect: the bash-substitution
+ * mechanism conflated seat resolution with toolset/grants and inherited the
+ * Writer seat, so dispatch_task denied in the user's own session). Drift is a
+ * conscious record update, not a silent grant change: the
+ * user-primary-matches-dispatcher-union-bash test pins the set equality, so a
+ * Dispatcher toolset change fails loudly here instead of drifting silently. */
 export const USER_PRIMARY_TOOLS: readonly string[] = [
   "web_search",
   "web_fetch",
-  "edit",
-  "write",
+  "memory_recall",
+  "memory_read",
+  "ctx_archive_read",
+  "ctx_archive_write",
+  "beads_create",
+  "beads_update",
+  "beads_claim",
+  "beads_close",
+  "beads_reopen",
+  "beads_dep",
+  "beads_show",
+  "beads_list",
+  "beads_search",
+  "beads_ready",
+  "beads_blocked",
+  "beads_memories",
+  "dispatch",
+  "dispatch_task",
+  "dispatch_cancel",
   "read",
-  "dispatch_status",
   "dispatch_board",
   "dispatch_git_log",
   "dispatch_git_show",
@@ -344,16 +363,6 @@ export const USER_PRIMARY_TOOLS: readonly string[] = [
   "dispatch_git_rev_parse",
   "dispatch_git_ls_files",
   "bash",
-  "beads_show",
-  "beads_list",
-  "beads_search",
-  "beads_ready",
-  "beads_blocked",
-  "beads_memories",
-  "memory_recall",
-  "memory_read",
-  "ctx_archive_read",
-  "ctx_archive_write",
 ];
 
 /** KNOWN-PASSES patterns (BAND-4, honest-misses record §16): best-effort
@@ -657,9 +666,11 @@ export class PermissionGate {
   }
 
   /** Returns a decision when the seat policy settles the call, else null.
-   * BAND-1: user-primary mirrors the writer policy branch (sole-editing
-   * semantics) under its own audit seat — authorization source stays the
-   * user keep-decision, never the Writer config. */
+   * user-primary mirrors the DISPATCHER policy branch (dispatcher grants +
+   * bash; bash settles in the shell-arbitrary branch above) under its own
+   * audit seat — authorization source stays the user keep-decision, never
+   * the Writer config. Artifact edits route through Writer subagents via
+   * dispatch_task (F1-AR-01/02); the user's direct shell stays bash. */
   private seatPolicy(call: GateToolCall, toolClass: ToolClass, targets: string[]): GateDecision | null {
     switch (call.seat) {
       case "dispatcher":
@@ -678,12 +689,13 @@ export class PermissionGate {
         }
         return null;
       case "user-primary":
-        // User's own shell: writer-mirroring policy, user-decision source.
-        if (toolClass === "beads-mutation") {
-          return this.record(call, targets, "deny-and-log", "user-primary holds Beads reads only; mutation is dispatcher-exclusive");
-        }
-        if (toolClass === "shell-bounded" || toolClass === "dispatch") {
-          return this.record(call, targets, "deny-and-log", `user-primary holds no ${toolClass} authority`);
+        // Dispatcher grants + bash (tgo-88fa probe fix): no artifact-edit
+        // authority; dispatch + beads-mutation evaluate as dispatcher
+        // (scope-checked below). Shell-bounded has no grant in the
+        // user-primary toolset, so the gate membership check above denies
+        // it before this branch.
+        if (toolClass === "edit") {
+          return this.record(call, targets, "deny-and-log", "user-primary holds no artifact-edit authority");
         }
         return null;
       case "seeker":

@@ -10,14 +10,15 @@
 // Seat model (tgo-88fa; BAND-1+BAND-2): the session seat is detected per
 // call (pi-seat.ts). A primary (user) session runs the Dispatcher seat:
 // it gets the assembled Dispatcher prompt core and the F9 bootstrap.
-// Tool-call enforcement audits primary-session non-beads calls (incl. bash)
-// as the fifth evaluation class "user-primary" — authorized by the user's
-// recorded keep-decision (F2-PE-01, PIN-RECORD.md §§15-17), never the Writer
-// config; revocation rides a new user instruction (F2-PE-06). Guard layers
-// match the writer screen in full; audit keys to user-primary, never writer.
-// Pi runs one model that both edits artifacts and manages beads, so flipping
-// the gate seat to dispatcher would deny every edit/write call in a primary
-// session. The probe reports both seats to keep the split visible. Beads
+// Tool-call enforcement evaluates primary-session non-beads calls (incl.
+// bash) as the fifth evaluation class "user-primary" — the Dispatcher's
+// toolset UNION {bash} (tgo-88fa probe fix; never the Writer config),
+// authorized by the user's recorded keep-decision (F2-PE-01, PIN-RECORD.md
+// §§15-17); revocation rides a new user instruction (F2-PE-06). Bash guard
+// layers match the writer screen in full; audit keys to user-primary, never
+// writer. Typed artifact edits in a primary session deny (they route through
+// Writer subagents via dispatch_task, F1-AR-01/02); the user's direct shell
+// stays bash. The probe reports both seats to keep the split visible. Beads
 // calls alone evaluate under the session seat (Dispatcher-owned typed
 // mutations, F4-BS-03); the F18
 // tracker statusline refreshes on session events plus manual probe runs.
@@ -39,7 +40,7 @@ import { appendFileSync } from "node:fs";
 import { Type } from "typebox";
 import { BEADS_MUTATION_TOOLS } from "./beads/index.js";
 import type { PolicyConfig, SeatId } from "./config.js";
-import { PermissionGate, USER_PRIMARY_SEAT, seatToolNames } from "./permission-gate.js";
+import { PermissionGate, USER_PRIMARY_SEAT, seatToolNames, type GateSeat } from "./permission-gate.js";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractSourceLinks } from "./claims/detector.js";
@@ -51,7 +52,7 @@ import { buildBeadsTools, buildDispatchBoardTool, pokeTrackerStatus } from "./pi
 import { buildDispatchCancelTool, buildDispatchTaskTool } from "./pi-delegate.js";
 import { buildGitTools } from "./pi-git.js";
 import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
-import { bridgePackageRoot, maybeBootstrap, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
+import { bridgePackageRoot, maybeBootstrap, readBootstrapParks, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
 import { runStartupCheck } from "./update/index.js";
 import { buildPromptCore } from "./prompt.js";
 
@@ -186,7 +187,7 @@ function attachedGate(): PermissionGate {
  * on this host, e.g. web_search or the bounded-shell forms) stay out.
  * Optimization only: the tool_call gate REMAINS the enforcement and denies
  * anything outside the seat toolset whether exposed or not. */
-export function seatExposure(seat: SeatId, registered: readonly string[]): { active: string[]; ignored: string[] } {
+export function seatExposure(seat: GateSeat, registered: readonly string[]): { active: string[]; ignored: string[] } {
   const known = new Set(registered);
   const active: string[] = [];
   const ignored: string[] = [];
@@ -200,7 +201,7 @@ export function seatExposure(seat: SeatId, registered: readonly string[]): { act
 /** Narrow the session's active (model-declared) tools to the seat set.
  * Fail-closed posture on error: log and leave the host set untouched — the
  * gate still denies every out-of-seat call. */
-function applySeatExposure(seat: SeatId): void {
+function applySeatExposure(seat: GateSeat): void {
   if (host === null) {
     debugLog("exposure skipped: no host API captured");
     return;
@@ -223,9 +224,16 @@ function onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext): void 
   // F18 statusline presence: session_start always refreshes (F18-VT-05).
   pokeTrackerStatus(ctx, ctx.cwd, false);
   // Per-seat exposure narrowing (Pi 0.99.x setActiveTools): the session seat
-  // keeps only its seat-config tools declared to the model.
-  applySeatExposure(seatForSession(ctx));
-  exposureApplied = true;
+  // keeps only its seat-config tools declared to the model. A primary
+  // session exposes the user-primary set (dispatcher union bash, tgo-88fa
+  // probe fix) — never the bare dispatcher set, which would hide bash.
+  applySeatExposure(isPrimarySession(ctx) ? PI_TOOL_SEAT : seatForSession(ctx));
+  // Parked bootstrap failures surface at load (F9-BS-14 visibility): a
+  // silent park strands the project half-set-up (the probe's AGENTS-present
+  // plus .beads-absent split with no notice).
+  for (const park of readBootstrapParks(ctx.cwd)) {
+    emitLoadWarn(`parked bootstrap failure on ${park.step} (${park.failures} failures, F3-SD-04a): ${park.reason}; re-check or explicit user action may re-attempt`);
+  }
 }
 
 function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext): undefined {
@@ -308,7 +316,7 @@ function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext)
   // here once, on the first turn. Later runtime registrations stay
   // active-but-gated (the gate denies every out-of-seat call).
   if (!exposureApplied) {
-    applySeatExposure(seat);
+    applySeatExposure(primary ? PI_TOOL_SEAT : seat);
     exposureApplied = true;
   }
   // F18 statusline presence: every turn re-reads (the honest baseline — no tracker-change push exists).
@@ -460,6 +468,7 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
       const boot = bootstrapSummary === null ? "bootstrap pending" : `bootstrap ${bootstrapSummary}`;
       // Manual tracker refresh (F18-VT-05): invoking the probe re-reads independent of the retry cap.
       const toolCtx = ctx as unknown as ExtensionContext;
+      const warns = lastLoadWarnings();
       const tracker = pokeTrackerStatus(toolCtx, toolCtx.cwd, true);
       // Live exposure state: the session's active (model-declared) tool set.
       let exposure = "exposure unknown";
@@ -472,7 +481,7 @@ export default function registerDispatchExtension(pi: ExtensionAPI): void {
         content: [
           {
             type: "text",
-            text: `${base}; session seat=${seat} (primary non-beads audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}; update ${loadUpdateNote ?? "update check pending"}`,
+            text: `${base}; session seat=${seat} (primary non-beads audit seat=${PI_TOOL_SEAT}); mode=${mode}; ${exposure}; before_agent_start fired=${String(beforeAgentStartFired)} keys=${beforeAgentStartKeys.join(",")}; ${inj}; ${boot}; tracker ${tracker.text}; warnings=[${warns.join(" | ")}]; update ${loadUpdateNote ?? "update check pending"}`,
           },
         ],
         details: undefined,

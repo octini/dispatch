@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_KILL_SWITCHES,
+  SETUP_RETRY_CAP,
   evaluateTrigger,
   freshFailures,
   runBootstrap,
@@ -35,6 +36,14 @@ export const ADVICE_END = "<!-- DISPATCH-BEADS-END -->";
 export const PLUGIN_STABLE_LINE = THIN_ALWAYS_ON_LAYER;
 export const ADVICE_STABLE_LINE = "Track project work in beads (`bd`): file issues before coding, claim before editing.";
 
+/** Dispatcher thinking-level pin (F7 PIN-07, tgo-88fa probe fix): Pi resolves
+ * per-model levels from settings `modelThinkingLevels["provider/model"]`
+ * before the global default (model-resolver order). The key below matches the
+ * live-observed user default (provider opencode-go, model glm-5.3-flash) and
+ * the PIN-RECORD 10.2 floor (low/high/max, default max). Merge-only, never
+ * clobber: a user-set entry for this model always wins. */
+export const DISPATCHER_THINKING_MODEL_KEY = "opencode-go/glm-5.3-flash";
+export const DISPATCHER_THINKING_LEVEL = "max";
 const GITIGNORE_MARKER = "# Added by dispatch bootstrap (F9-BS-06): local-only runtime state";
 const GITIGNORE_LINES = [GITIGNORE_MARKER, ".pi/dispatch-bootstrap.json"];
 const STATE_FILE = join(".pi", "dispatch-bootstrap.json");
@@ -269,7 +278,10 @@ export function createFsEffects(o: FsEffectsOptions): BootstrapEffects {
       }
     },
     mergeSettings() {
-      // Create-or-merge: user keys never clobbered; the packages entry appends.
+      // Create-or-merge: user keys never clobbered; the packages entry
+      // appends, and the Dispatcher thinking-level pin lands only when the
+      // user holds no entry for that model (tgo-88fa probe fix: the
+      // statusline showed "high" against the F7 max pin).
       try {
         const path = join(o.cwd, SETTINGS_FILE);
         mkdirSync(join(o.cwd, ".pi"), { recursive: true });
@@ -283,6 +295,15 @@ export function createFsEffects(o: FsEffectsOptions): BootstrapEffects {
         const pkgs = Array.isArray(parsed["packages"]) ? (parsed["packages"] as unknown[]) : [];
         if (!pkgs.some((p) => p === o.packageRef)) pkgs.push(o.packageRef);
         parsed["packages"] = pkgs;
+        const levels = parsed["modelThinkingLevels"];
+        if (levels === undefined) {
+          parsed["modelThinkingLevels"] = { [DISPATCHER_THINKING_MODEL_KEY]: DISPATCHER_THINKING_LEVEL };
+        } else if (typeof levels === "object" && levels !== null && !Array.isArray(levels)) {
+          const table = levels as Record<string, unknown>;
+          if (table[DISPATCHER_THINKING_MODEL_KEY] === undefined) {
+            table[DISPATCHER_THINKING_MODEL_KEY] = DISPATCHER_THINKING_LEVEL;
+          }
+        }
         writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf-8");
         return "ok";
       } catch {
@@ -316,6 +337,32 @@ export function createFsEffects(o: FsEffectsOptions): BootstrapEffects {
       return o.ask(m);
     },
   };
+}
+
+/** Parked steps persisted in the bootstrap state file (F9-BS-14
+ * visibility): steps whose failure count reached the retry cap. The
+ * session_start load surfaces these as load-time warnings (the probe's
+ * silent-park defect: the AGENTS-present plus .beads-absent split with no
+ * notice). Missing, corrupt, or below-cap state reads as none — never
+ * throws. */
+export function readBootstrapParks(cwd: string): Array<{ step: StepId; failures: number; reason: string }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(join(cwd, STATE_FILE), "utf-8"));
+  } catch {
+    return [];
+  }
+  if (typeof parsed !== "object" || parsed === null) return [];
+  const saved = (parsed as { failures?: unknown }).failures;
+  if (typeof saved !== "object" || saved === null) return [];
+  const out: Array<{ step: StepId; failures: number; reason: string }> = [];
+  for (const step of ["step1-git", "step2-settings", "step3-beads", "step4-agents"] as StepId[]) {
+    const n = (saved as Record<string, unknown>)[step];
+    if (typeof n === "number" && n >= SETUP_RETRY_CAP) {
+      out.push({ step, failures: n, reason: "parked failure persists; no re-attempt requested" });
+    }
+  }
+  return out;
 }
 
 export interface BootstrapRequest {

@@ -264,6 +264,22 @@ describe("retry cap and parked failure (F9-BS-14)", () => {
     assert.equal(report.parks.length, 0);
   });
 
+  it("pre-park failures disclose visibly: attempt count plus the park threshold (tgo-88fa probe fix)", () => {
+    const effects = stubEffects();
+    runBootstrap({
+      signals: setupSignals({ gitRepoPresent: false }),
+      kill: DEFAULT_KILL_SWITCHES,
+      firstPass: true,
+      failures: freshFailures(),
+      reattemptParked: false,
+      effects: { ...effects, gitInit: () => { effects.calls.push("gitInit"); return "failed"; } },
+    });
+    assert.ok(
+      effects.disclosures.some((d) => d.includes("step1-git") && d.includes("attempt 1 of 3") && d.includes("parks visibly")),
+      `pre-park failure undisclosed: ${JSON.stringify(effects.disclosures)}`,
+    );
+  });
+
   it("a parked step stays parked without re-attempt; a re-check re-attempts it", () => {
     const parked: Record<StepId, number> = freshFailures();
     parked["step1-git"] = 3;

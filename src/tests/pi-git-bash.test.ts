@@ -286,25 +286,56 @@ describe("user-primary evaluation class (BAND-1+BAND-2)", () => {
     assert.match(installing.reason, /outside approved scope/);
   });
 
-  it("user-primary toolset is independent: holds bash without the Writer config", () => {
+  it("user-primary toolset is the dispatcher set union bash, never the writer set", () => {
     const gate = new PermissionGate(POLICY);
-    assert.ok(gate.seatTools("user-primary").includes("bash"));
-    assert.ok(gate.seatTools("user-primary").includes("edit"));
-    assert.ok(!gate.seatTools("user-primary").includes("beads_create"));
+    const tools = gate.seatTools("user-primary");
+    for (const t of ["bash", "dispatch_task", "dispatch_cancel", "beads_create", "beads_show", "dispatch_board", "read"]) {
+      assert.ok(tools.includes(t), `user-primary missing ${t}`);
+    }
+    for (const t of ["edit", "write"]) {
+      assert.ok(!tools.includes(t), `user-primary leaks ${t}`);
+    }
   });
 
-  it("user-primary mirrors writer denials: beads mutation and dispatch refuse", () => {
+  it("user-primary matches dispatcher-union-bash exactly (drift fails loudly)", () => {
     const gate = new PermissionGate(POLICY);
+    assert.deepEqual(
+      [...gate.seatTools("user-primary")].sort(),
+      [...gate.seatTools("dispatcher"), "bash"].sort(),
+    );
+  });
+
+  it("user-primary allows dispatch_task (the probe fix); beads mutations evaluate as dispatcher", () => {
+    const gate = new PermissionGate(POLICY);
+    const task = gate.decide({
+      seat: "user-primary",
+      tool: "dispatch_task",
+      operation: "call",
+      args: { seat: "writer", taskId: "t1", objective: "x" },
+      cwd: "/repo",
+      taskId: "t-up-4",
+      scopePaths: [],
+    });
+    assert.equal(task.outcome, "allow");
+    assert.equal(gate.audit[gate.audit.length - 1]?.seat, "user-primary");
     const mut = gate.decide({
       seat: "user-primary",
       tool: "beads_create",
       operation: "create",
       args: { title: "x" },
       cwd: "/repo",
-      taskId: "t-up-4",
-      scopePaths: [],
+      taskId: "t-up-5",
+      scopePaths: ["/repo"],
     });
-    assert.equal(mut.outcome, "deny-and-log");
+    assert.equal(mut.outcome, "allow");
+    assert.equal(gate.audit[gate.audit.length - 1]?.seat, "user-primary");
+  });
+
+  it("user-primary typed artifact edits deny (they route through writer subagents)", () => {
+    const gate = new PermissionGate(POLICY);
+    const d = gate.decide(call({ seat: "user-primary", tool: "edit", operation: "write", args: { path: "src/a.ts" }, taskId: "t-up-6" }));
+    assert.equal(d.outcome, "deny-and-log");
+    assert.match(d.reason, /outside the seat toolset/);
     assert.equal(gate.audit[gate.audit.length - 1]?.seat, "user-primary");
   });
 });

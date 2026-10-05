@@ -13,7 +13,9 @@
 // tie-break) + lastRefreshed indicator + the pinned 120s staleness
 // disclosure (STALENESS_MAX_AGE_MS). Refresh on session events + manual
 // (dispatch_status); no tracker-change push exists (honest baseline,
-// F18-VT-05). Empty store renders "no issues"; zero current tasks means no
+// F18-VT-05). Empty store renders "no issues" ONLY when the store exists and
+// reads clean; a missing/unreadable store renders the explicit error row.
+// Zero current tasks means no
 // highlight (the statusline carries no current-task segment in v1).
 // Failures render an explicit error row, never blank (tgo-hv6 lesson,
 // F18-VT-09); the retry is attempt-count bounded and the MANUAL refresh
@@ -565,7 +567,31 @@ export function trackerErrorText(message: string, retriesLeft: number, now: numb
  * serves the last-known snapshot (staleness disclosed on it) or the error
  * row when nothing was ever read — never blank.
  */
+/** True when text parses as bd JSON (array or object); garbage — notably the
+ * "no beads database found" notice bd prints with exit 0 — never reads as
+ * an empty store (tgo-88fa probe fix). */
+function readsAsBdJson(text: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) || (typeof parsed === "object" && parsed !== null);
+  } catch {
+    return false;
+  }
+}
+
 export function buildTrackerRefresh(cwd: string, runner: BdRunner, manual: boolean, now: number, state: TrackerState): TrackerRefresh {
+  // Missing store reads as the explicit error row, never the empty state
+  // (F18: "no issues" ONLY when the store exists and reads clean). bd
+  // prints its no-database notice with exit 0, so the JSON guard below is
+  // the second layer — neither path renders blank or "no issues".
+  if (!existsSync(join(cwd, ".beads"))) {
+    const message = "beads store missing (.beads/ absent — run bd init via the bootstrap step 3 or manually)";
+    state.lastError = message;
+    const rec = state.retry.recordFailure();
+    void rec;
+    const retriesLeft = Math.max(0, TRACKER_READ_RETRY_CAP - state.retry.attempts);
+    return { text: trackerErrorText(message, retriesLeft, now, state.snapshot?.lastRefreshedAt ?? null), snapshot: state.snapshot, error: message, retriesLeft };
+  }
   if (!manual && state.retry.exhausted) {
     if (state.snapshot !== null) {
       const line = renderStatusline(state.snapshot, { now, maxAgeMs: STALENESS_MAX_AGE_MS });
@@ -580,8 +606,9 @@ export function buildTrackerRefresh(cwd: string, runner: BdRunner, manual: boole
   }
   const list = runner.run(["list", "--all", "--json"], cwd);
   const ready = runner.run(["ready", "--json"], cwd);
-  if (!list.ok || !ready.ok) {
-    const failure = !list.ok ? list.out : ready.out;
+  const unreadable = list.ok && ready.ok && (!readsAsBdJson(list.out) || !readsAsBdJson(ready.out));
+  if (!list.ok || !ready.ok || unreadable) {
+    const failure = !list.ok ? list.out : !ready.ok ? ready.out : `unreadable tracker output (expected bd JSON): ${(list.out === "" ? ready.out : list.out).slice(0, 160)}`;
     const message = failure === "" ? "bd returned no output" : failure;
     state.lastError = message;
     const rec = state.retry.recordFailure();

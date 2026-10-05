@@ -3,7 +3,7 @@
 // no network, no global installs).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -27,10 +27,12 @@ import { STALENESS_MAX_AGE_MS } from "../tracker/index.js";
 import {
   ADVICE_BEGIN,
   ADVICE_END,
+  DISPATCHER_THINKING_MODEL_KEY,
   PLUGIN_BEGIN,
   PLUGIN_END,
   classifyBlock,
   maybeBootstrap,
+  readBootstrapParks,
   settingsEntryPresent,
   type BootstrapRunner,
 } from "../pi-bootstrap.js";
@@ -139,6 +141,51 @@ describe("bootstrap real effects in a temp project", () => {
     assert.ok(gitignore.includes(".pi/dispatch-bootstrap.json"));
 
     assert.ok(existsSync(join(cwd, ".pi", "dispatch-bootstrap.json")));
+  });
+
+  it("settings merge pins the dispatcher thinking level without clobbering user keys", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-pi-"));
+    assert.ok(maybeBootstrap(request(cwd)) !== null);
+    const settings = JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf-8")) as {
+      packages: string[];
+      modelThinkingLevels?: Record<string, string>;
+    };
+    assert.equal(settings.modelThinkingLevels?.[DISPATCHER_THINKING_MODEL_KEY], "max");
+  });
+
+  it("a user-set thinking level for the dispatcher model always wins", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-pi-"));
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "settings.json"),
+      JSON.stringify({ packages: ["user-pkg"], modelThinkingLevels: { [DISPATCHER_THINKING_MODEL_KEY]: "high" }, custom: 1 }),
+      "utf-8",
+    );
+    assert.ok(maybeBootstrap(request(cwd)) !== null);
+    const settings = JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf-8")) as {
+      packages: string[];
+      modelThinkingLevels?: Record<string, string>;
+      custom?: number;
+    };
+    assert.equal(settings.modelThinkingLevels?.[DISPATCHER_THINKING_MODEL_KEY], "high");
+    assert.ok(settings.packages.includes("user-pkg") && settings.packages.includes("test-dispatch-pkg"));
+    assert.equal(settings.custom, 1);
+  });
+
+  it("readBootstrapParks surfaces at-cap steps; missing or clean state reads empty", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-pi-"));
+    assert.deepEqual(readBootstrapParks(cwd), []);
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "dispatch-bootstrap.json"),
+      JSON.stringify({ version: 1, failures: { "step1-git": 0, "step2-settings": 0, "step3-beads": 3, "step4-agents": 1 } }),
+      "utf-8",
+    );
+    const parks = readBootstrapParks(cwd);
+    assert.equal(parks.length, 1);
+    assert.equal(parks[0]?.step, "step3-beads");
+    writeFileSync(join(cwd, ".pi", "dispatch-bootstrap.json"), "{corrupt", "utf-8");
+    assert.deepEqual(readBootstrapParks(cwd), []);
   });
 
   it("second run is idempotent: present surfaces skip, no duplicate blocks", () => {
@@ -265,7 +312,17 @@ describe("F4 beads typed tools (tgo-88fa step 2)", () => {
   });
 });
 
+/** Temp project WITH a beads store: the F18 edge-state contract (tgo-88fa
+ * probe fix) reads missing-store as the error row, so store-present reads
+ * need a real .beads dir. */
+function repoWithStore(): string {
+  const cwd = mkdtempSync(join(tmpdir(), "dispatch-tracker-"));
+  mkdirSync(join(cwd, ".beads"), { recursive: true });
+  return cwd;
+}
+
 describe("F18 tracker statusline (tgo-88fa step 3)", () => {
+  const cwd = repoWithStore();
   const LIST_TWO = JSON.stringify([
     { id: "a", title: "Alpha", status: "open", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
     { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
@@ -280,7 +337,7 @@ describe("F18 tracker statusline (tgo-88fa step 3)", () => {
 
   it("renders open count + bd-ready-order next + last-refreshed indicator", () => {
     const state = createTrackerState();
-    const r = buildTrackerRefresh("/repo", okRunner(LIST_TWO, READY_C), false, 1_000_000, state);
+    const r = buildTrackerRefresh(cwd, okRunner(LIST_TWO, READY_C), false, 1_000_000, state);
     assert.equal(r.error, null);
     assert.ok(r.snapshot !== null);
     assert.match(r.text, /2 open/);
@@ -290,34 +347,61 @@ describe("F18 tracker statusline (tgo-88fa step 3)", () => {
 
   it("empty store renders no issues; stale snapshot discloses the 120s max-age", () => {
     const state = createTrackerState();
-    const empty = buildTrackerRefresh("/repo", okRunner("[]", "[]"), false, 1_000_000, state);
+    const empty = buildTrackerRefresh(cwd, okRunner("[]", "[]"), false, 1_000_000, state);
     assert.match(empty.text, /no issues/);
     const failing: BdRunner = { run: () => ({ ok: false, out: "gone" }) };
-    const stale = buildTrackerRefresh("/repo", failing, false, 1_000_000 + STALENESS_MAX_AGE_MS + 1000, state);
+    const stale = buildTrackerRefresh(cwd, failing, false, 1_000_000 + STALENESS_MAX_AGE_MS + 1000, state);
     assert.match(stale.text, /no issues/);
     assert.match(stale.text, /stale.*120s/);
+  });
+
+  it("missing store renders the explicit error row, never the empty state (tgo-88fa probe fix)", () => {
+    const bare = mkdtempSync(join(tmpdir(), "dispatch-nostore-"));
+    const state = createTrackerState();
+    const r = buildTrackerRefresh(bare, okRunner("[]", "[]"), false, 1_000_000, state);
+    assert.match(r.text, /tracker error/);
+    assert.match(r.text, /\.beads\/ absent/);
+    assert.ok(!r.text.includes("no issues"), `missing store read as empty: ${r.text}`);
+    assert.equal(r.snapshot, null);
+  });
+
+  it("ok-but-garbage bd output (the exit-0 no-database notice) reads as error, never empty", () => {
+    const state = createTrackerState();
+    const notice = "Error: no beads database found\nHint: run 'bd init' to create a new database";
+    const r = buildTrackerRefresh(cwd, okRunner(notice, notice), false, 1_000_000, state);
+    assert.match(r.text, /tracker error/);
+    assert.match(r.text, /unreadable tracker output/);
+    assert.ok(!r.text.includes("no issues"), `garbage read as empty: ${r.text}`);
+  });
+
+  it("missing store on the board path renders the error row with the refresh way", () => {
+    const bare = mkdtempSync(join(tmpdir(), "dispatch-nostore-"));
+    const text = executeBoardRead(okRunner("[]", "[]"), bare, 1_000_000, createTrackerState());
+    assert.match(text, /tracker error/);
+    assert.match(text, /\.beads\/ absent/);
   });
 
   it("error rows never blank and manual refresh bypasses the exhausted cap", () => {
     const state = createTrackerState();
     let calls = 0;
     const failing: BdRunner = { run: () => { calls += 1; return { ok: false, out: "" }; } };
-    let r = buildTrackerRefresh("/repo", failing, false, 1_000_000, state);
+    let r = buildTrackerRefresh(cwd, failing, false, 1_000_000, state);
     assert.match(r.text, /tracker error/);
     assert.match(r.text, /retries left/);
     for (let i = 0; i < TRACKER_READ_RETRY_CAP + 1; i++) {
-      r = buildTrackerRefresh("/repo", failing, false, 1_000_000 + i, state);
+      r = buildTrackerRefresh(cwd, failing, false, 1_000_000 + i, state);
     }
     const afterExhaust = calls;
-    buildTrackerRefresh("/repo", failing, false, 2_000_000, state);
+    buildTrackerRefresh(cwd, failing, false, 2_000_000, state);
     assert.equal(calls, afterExhaust, "exhausted non-manual refresh attempts no new read");
-    buildTrackerRefresh("/repo", failing, true, 2_000_001, state);
+    buildTrackerRefresh(cwd, failing, true, 2_000_001, state);
     assert.ok(calls > afterExhaust, "manual refresh always re-reads independent of the cap");
     assert.match(r.text, /tracker error/);
   });
 });
 
 describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
+  const cwd = repoWithStore();
   const LIST = JSON.stringify([
     { id: "a", title: "Alpha", status: "open", priority: 1, assignee: "ryangking", created_at: "2026-09-30T20:00:00Z", dependencies: [{ depends_on_id: "c" }] },
     { id: "b", title: "Beta", status: "blocked", priority: 3, created_at: "2026-09-30T22:00:00Z", dependencies: [] },
@@ -331,7 +415,7 @@ describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
   }
 
   it("renders open/ready/blocked with the five fields plus next-ready and the depth bound", () => {
-    const text = executeBoardRead(okRunner(LIST, READY), "/repo", 1_000_000, createTrackerState());
+    const text = executeBoardRead(okRunner(LIST, READY), cwd, 1_000_000, createTrackerState());
     assert.match(text, /beads board: 3 open/);
     assert.match(text, /next c \(bd-ready-order\)/);
     assert.match(text, /open \(3\)/);
@@ -347,18 +431,18 @@ describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
     const withCurrent = JSON.stringify([
       { id: "a", title: "Alpha", status: "in_progress", priority: 1, created_at: "2026-09-30T20:00:00Z", dependencies: [] },
     ]);
-    const absent = executeBoardRead(okRunner(withCurrent, withCurrent), "/repo", 1_000_000, createTrackerState());
+    const absent = executeBoardRead(okRunner(withCurrent, withCurrent), cwd, 1_000_000, createTrackerState());
     assert.match(absent, /current: a - Alpha · progress absent \(disclosed\)/);
   });
 
   it("empty store renders no issues; stale board discloses the 120s max-age", () => {
-    const text = executeBoardRead(okRunner("[]", "[]"), "/repo", 1_000_000, createTrackerState());
+    const text = executeBoardRead(okRunner("[]", "[]"), cwd, 1_000_000, createTrackerState());
     assert.match(text, /beads board: no issues/);
   });
 
   it("failed reads render the explicit error row (never blank) with retries-left", () => {
     const failing: BdRunner = { run: () => ({ ok: false, out: "" }) };
-    const text = executeBoardRead(failing, "/repo", 1_000_000, createTrackerState());
+    const text = executeBoardRead(failing, cwd, 1_000_000, createTrackerState());
     assert.match(text, /beads board: tracker error/);
     assert.match(text, /retries left/);
     assert.match(text, /manual refresh stays available/);
@@ -368,9 +452,9 @@ describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
   it("manual board reads bypass the exhausted retry cap", () => {
     const state = createTrackerState();
     const failing: BdRunner = { run: () => ({ ok: false, out: "x" }) };
-    for (let i = 0; i < TRACKER_READ_RETRY_CAP + 1; i++) executeBoardRead(failing, "/repo", 1_000_000 + i, state);
+    for (let i = 0; i < TRACKER_READ_RETRY_CAP + 1; i++) executeBoardRead(failing, cwd, 1_000_000 + i, state);
     assert.equal(state.retry.exhausted, true);
-    const text = executeBoardRead(okRunner(LIST, READY), "/repo", 2_000_000, state);
+    const text = executeBoardRead(okRunner(LIST, READY), cwd, 2_000_000, state);
     assert.match(text, /beads board: 3 open/);
   });
 

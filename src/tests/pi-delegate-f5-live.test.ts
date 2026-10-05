@@ -252,14 +252,20 @@ describe("PRODUCTION cancel: dispatch_cancel works on the live path", () => {
       assert.ok(!hidden.active.includes("dispatch_cancel"), `${seat} leaks dispatch_cancel`);
     }
     // Gate: the live spawned shape (taskId-only args, empty scope) allows
-    // for the dispatcher and denies for every other seat.
+    // for the dispatcher and user-primary (dispatcher grants + bash) and
+    // denies for writer/seeker/expert.
     const gate = new PermissionGate({ revision: "reachability", protectedPaths: [], scopedExceptions: [] });
     const allow = gate.decide({
       seat: "dispatcher", tool: "dispatch_cancel", operation: "call",
       args: { taskId: "tC" }, cwd: "/tmp", taskId: "t", scopePaths: [],
     });
     assert.equal(allow.outcome, "allow");
-    for (const seat of ["writer", "seeker", "expert", "user-primary"] as const) {
+    const upAllow = gate.decide({
+      seat: "user-primary", tool: "dispatch_cancel", operation: "call",
+      args: { taskId: "tC" }, cwd: "/tmp", taskId: "t", scopePaths: [],
+    });
+    assert.equal(upAllow.outcome, "allow");
+    for (const seat of ["writer", "seeker", "expert"] as const) {
       const denied = gate.decide({
         seat, tool: "dispatch_cancel", operation: "call",
         args: { taskId: "tC" }, cwd: "/tmp", taskId: "t", scopePaths: [],

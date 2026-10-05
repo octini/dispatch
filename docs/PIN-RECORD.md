@@ -402,7 +402,7 @@ Retrieval-recorded 2026-09-29; nothing pins finally until the Phase-2 confirm (S
 - muse-spark-1.3-contributor = YES.
 - mimo-v2.6-pro = YES.
 - mimo-v2.6-flash = YES.
-- glm-5.3-flash = provider-level YES (HF natively multimodal) but the GO FLAG UNVERIFIED (the Go sheet has no image_input column).
+- glm-5.3-flash = YES (verified 2026-10-02: the orchestrator read the user's screenshot directly).
 
 ## 11. S-SUITE → REQUIREMENT-ID MAPPING (recorded 2026-09-29, issue tgo-7a26)
 

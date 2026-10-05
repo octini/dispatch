@@ -273,34 +273,43 @@ describe("gate-level seat-toolset membership (defense in depth)", () => {
 });
 
 describe("dispatch_task is Dispatcher-owned only (F1 delegation)", () => {
-  it("dispatcher dispatch_task allows; every other seat refuses at the gate", () => {
+  it("dispatcher and user-primary dispatch_task allow; writer/seeker/expert refuse at the gate", () => {
     const gate = new PermissionGate(POLICY);
     const d = gate.decide(
       call({ seat: "dispatcher", tool: "dispatch_task", operation: "delegate", args: { seat: "seeker" }, scopePaths: ["/repo"] }),
     );
     assert.equal(d.outcome, "allow");
+    const up = gate.decide(
+      call({ seat: "user-primary", tool: "dispatch_task", operation: "delegate", args: { seat: "seeker" }, scopePaths: [] }),
+    );
+    assert.equal(up.outcome, "allow");
     for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
       const r = gate.decide(call({ seat, tool: "dispatch_task", operation: "delegate", args: { seat: "seeker" } }));
       assert.equal(r.outcome, "deny-and-log", `${seat} must never see dispatch_task`);
     }
   });
 
-  it("narrowing hides dispatch_task from every non-dispatcher seat", () => {
+  it("narrowing hides dispatch_task from writer/seeker/expert; dispatcher and user-primary keep it", () => {
     const gate = new PermissionGate(POLICY);
     for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
       assert.deepEqual(gate.narrowTools(seat, ["read", "dispatch_task"]), ["read"]);
     }
     assert.deepEqual(gate.narrowTools("dispatcher", ["read", "dispatch_task"]), ["read", "dispatch_task"]);
+    assert.deepEqual(gate.narrowTools("user-primary", ["read", "dispatch_task"]), ["read", "dispatch_task"]);
   });
 
-  it("dispatch_cancel is reachable for the dispatcher on the live spawned path; every other seat denies", () => {
+  it("dispatch_cancel is reachable for the dispatcher and user-primary on the live path; writer/seeker/expert deny", () => {
     const gate = new PermissionGate(POLICY);
     // Live spawned shape: taskId-only args, empty scope (non-beads_ tool).
     const d = gate.decide(
       call({ seat: "dispatcher", tool: "dispatch_cancel", operation: "call", args: { taskId: "tC" }, scopePaths: [] }),
     );
     assert.equal(d.outcome, "allow");
-    for (const seat of ["writer", "seeker", "expert", "user-primary"] as GateSeat[]) {
+    const up = gate.decide(
+      call({ seat: "user-primary", tool: "dispatch_cancel", operation: "call", args: { taskId: "tC" }, scopePaths: [] }),
+    );
+    assert.equal(up.outcome, "allow");
+    for (const seat of ["writer", "seeker", "expert"] as GateSeat[]) {
       const r = gate.decide(
         call({ seat, tool: "dispatch_cancel", operation: "call", args: { taskId: "tC" }, scopePaths: [] }),
       );
@@ -308,9 +317,10 @@ describe("dispatch_task is Dispatcher-owned only (F1 delegation)", () => {
     }
   });
 
-  it("narrowing keeps dispatch_cancel for the dispatcher only", () => {
+  it("narrowing keeps dispatch_cancel for the dispatcher and user-primary only", () => {
     const gate = new PermissionGate(POLICY);
     assert.deepEqual(gate.narrowTools("dispatcher", ["read", "dispatch_cancel"]), ["read", "dispatch_cancel"]);
+    assert.deepEqual(gate.narrowTools("user-primary", ["read", "dispatch_cancel"]), ["read", "dispatch_cancel"]);
     for (const seat of ["writer", "seeker", "expert"] as SeatId[]) {
       assert.deepEqual(gate.narrowTools(seat, ["read", "dispatch_cancel"]), ["read"]);
     }

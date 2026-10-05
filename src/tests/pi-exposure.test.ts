@@ -7,9 +7,12 @@
 // model-only; no web_search/fetch/crawl, no shell_* builtins).
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import registerDispatchExtension, { seatExposure } from "../pi-entry.js";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import registerDispatchExtension, { lastLoadWarnings, seatExposure } from "../pi-entry.js";
 import { buildDispatchTaskTool } from "../pi-delegate.js";
-import { seatToolNames } from "../permission-gate.js";
+import { PermissionGate, seatToolNames } from "../permission-gate.js";
 
 /** Live-observed 0.99.2 registered names (headless --no-session probe). */
 const LIVE_REGISTERED = [
@@ -125,7 +128,7 @@ describe("seatExposure derives the active set from the seat configs", () => {
   });
 
   it("every exposed name is a registered name (setActiveTools never guesses)", () => {
-    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+    for (const seat of ["dispatcher", "writer", "seeker", "expert", "user-primary"] as const) {
       const { active } = seatExposure(seat, LIVE_REGISTERED);
       for (const name of active) assert.ok(LIVE_REGISTERED.includes(name), `${seat} exposes unknown ${name}`);
       assert.deepEqual([...active].sort(), [...new Set(active)].sort(), `${seat} exposes duplicates`);
@@ -133,7 +136,7 @@ describe("seatExposure derives the active set from the seat configs", () => {
   });
 
   it("dispatch_board stays ignored until the host registers it, then exposes per seat config (tgo-1y7u)", () => {
-    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+    for (const seat of ["dispatcher", "writer", "seeker", "expert", "user-primary"] as const) {
       const pre = seatExposure(seat, LIVE_REGISTERED);
       assert.ok(pre.ignored.includes("dispatch_board"), `${seat} should ignore the unregistered board`);
       const post = seatExposure(seat, [...LIVE_REGISTERED, "dispatch_board"]);
@@ -142,7 +145,7 @@ describe("seatExposure derives the active set from the seat configs", () => {
   });
 
   it("exposure matches the seat configs exactly (single-source rule)", () => {
-    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+    for (const seat of ["dispatcher", "writer", "seeker", "expert", "user-primary"] as const) {
       const { active, ignored } = seatExposure(seat, LIVE_REGISTERED);
       const configured = seatToolNames(seat);
       assert.deepEqual(
@@ -192,15 +195,50 @@ describe("session_start narrows the live active set per seat", () => {
     else process.env["DISPATCH_SEAT"] = savedSeat;
   });
 
-  it("primary session narrows to the Dispatcher set", () => {
+  it("primary session narrows to the user-primary set (dispatcher union bash)", () => {
     const pi = fakePi();
     registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
     pi.fire("session_start", {}, fakeCtx("/tmp/pi-probe/sessions/x.json"));
     const active = pi.getActiveTools();
     assert.ok(active.includes("dispatch_task"));
     assert.ok(active.includes("beads_create"));
+    assert.ok(active.includes("bash"));
     assert.ok(!active.includes("edit"));
-    assert.ok(!active.includes("bash"));
+    assert.ok(!active.includes("write"));
+  });
+
+  it("user-primary dispatch_task passes gate+exposure: the spawn proceeds", () => {
+    const { active } = seatExposure("user-primary", LIVE_REGISTERED);
+    assert.ok(active.includes("dispatch_task"));
+    assert.ok(active.includes("bash"));
+    const gate = new PermissionGate({ revision: "exposure-probe", protectedPaths: [], scopedExceptions: [] });
+    const d = gate.decide({
+      seat: "user-primary",
+      tool: "dispatch_task",
+      operation: "delegate",
+      args: { seat: "writer" },
+      cwd: "/tmp/pi-probe",
+      taskId: "t-expo",
+      scopePaths: [],
+    });
+    assert.equal(d.outcome, "allow");
+  });
+
+  it("session_start surfaces a persisted bootstrap park as a load-time warning (F9-BS-14 visibility)", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-park-"));
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "dispatch-bootstrap.json"),
+      JSON.stringify({ version: 1, failures: { "step1-git": 0, "step2-settings": 0, "step3-beads": 3, "step4-agents": 0 } }),
+      "utf-8",
+    );
+    const pi = fakePi();
+    registerDispatchExtension(pi as unknown as Parameters<typeof registerDispatchExtension>[0]);
+    pi.fire("session_start", {}, { ...fakeCtx("/tmp/pi-probe/sessions/x.json"), cwd });
+    assert.ok(
+      lastLoadWarnings().some((w) => w.includes("step3-beads") && w.includes("parked")),
+      `park invisible at load: ${JSON.stringify(lastLoadWarnings())}`,
+    );
   });
 
   it("DISPATCH_SEAT=seeker spawn does NOT see edit/mutation tools", () => {

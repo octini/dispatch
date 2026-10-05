@@ -368,11 +368,17 @@ export function runBootstrap(input: BootstrapInput): BootstrapReport {
     return { step, status: "parked", detail: reason, failures: failures[step] };
   };
 
-  /** Single failure-accounting point: 3 failures park, fewer report failed. */
+  /** Single failure-accounting point: 3 failures park, fewer report failed.
+   * Every failure discloses visibly (tgo-88fa probe fix): the pre-park
+   * silence stranded the project half-set-up (step 4 ran while step 3 kept
+   * failing) with no user-visible notice until the third failure parked. */
   const fail = (step: StepId, reason: string): StepReport => {
     failures[step] += 1;
     if (failures[step] >= SETUP_RETRY_CAP) return parkVisible(step, reason);
     log(step, "step-failed");
+    disclose(
+      `step ${step} failed (attempt ${failures[step]} of ${SETUP_RETRY_CAP}): ${reason} — retries on the next turn; parks visibly at ${SETUP_RETRY_CAP} failures`,
+    );
     return { step, status: "failed", detail: reason, failures: failures[step] };
   };
 
