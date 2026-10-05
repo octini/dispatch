@@ -38,7 +38,7 @@ Residual case, stated explicitly: if the user — or anyone — deploys a Dispat
 
 The native Pi extension form of donsetch (`pi-extension.ts`: spawns `donsetch mcp` at session start, proxies dynamically-discovered tools via `pi.registerTool()` — PIN-RECORD SCHED-03) is NOT admitted by default. Per F10-WR-02/GATE-03 (PS-GATE-03), it may be admitted only if probes prove BOTH the AGPL boundary AND F2-PE-13 enforceability.
 
-Current status: the fallback is ungated — never shipped as default. The primary remains the CLI/MCP subprocess adapter (live-verified: `donsetch mcp` stdio run, serverInfo 4.3.3, four tools; PIN-RECORD Phase-B PS-GATE-03). The LICENSE-text fetch is CLOSED 2026-09-29 (AGPL-3.0-only, sourced — see section 5); the boundary ruling is now sourced (still UNSIGNED pending the signature).
+Current status: the fallback is ungated — never shipped as default. The primary remains the CLI/MCP subprocess adapter (live-verified: `donsetch mcp` stdio run, serverInfo 4.3.3, four tools; PIN-RECORD Phase-B PS-GATE-03). The LICENSE-text fetch is CLOSED 2026-09-29 (AGPL-3.0-only, sourced — see section 5); the boundary ruling is now sourced; user signature SIGNED 2026-09-29 (signature block §6 — PS-SEAM-07 satisfied).
 
 ## 5. The license record
 

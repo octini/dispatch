@@ -207,7 +207,7 @@ Phase 2 records complete; Phase 3 planning next. Both probe passes landed; this 
 - Four tools: web_fetch / web_search / web_crawl / web_screenshot. VERIFIED.
 - PRIMARY = the CLI/MCP subprocess adapter (the AGPL separate-process boundary). RECORDED (probe result, not a final pin).
 - The native pi-extension = fallback candidate only (it registers dynamically-discovered tools in-process), needing BOTH the AGPL-boundary ruling and F2-PE-13 enforceability. RECORDED.
-- The LICENSE-text fetch is CLOSED 2026-09-29 (issue tgo-esi6; see PS-GATE-03 pin block): AGPL-3.0-only, sourced. Boundary ruling now sourced (still UNSIGNED pending signature).
+- The LICENSE-text fetch is CLOSED 2026-09-29 (issue tgo-esi6; see PS-GATE-03 pin block): AGPL-3.0-only, sourced. Boundary ruling sourced; user signature SIGNED 2026-09-29 (docs/AGPL-BOUNDARY-REVIEW.md signature block; PIN-RECORD §9.3 item 5 — PS-SEAM-07 satisfied).
 
 ### SCHED-04 the AFT interception
 
@@ -328,7 +328,7 @@ Probe installs ran in /tmp/psgate (never in the repo); no publish, no push, no c
 ## 8. GAPS (Phase-B carried)
 
 1. The permissions-enforcement surface hunt (Phase 3).
-2. The donsetch LICENSE fetch — CLOSED 2026-09-29 (AGPL-3.0-only, sourced; see PS-GATE-03). Boundary ruling now sourced; only the user signature stays open.
+2. The donsetch LICENSE fetch — CLOSED 2026-09-29 (AGPL-3.0-only, sourced; see PS-GATE-03). Boundary ruling sourced; user signature SIGNED 2026-09-29 (docs/AGPL-BOUNDARY-REVIEW.md; §9.3 item 5) — CLOSED.
 3. The Magic path-(a) live cleanliness run + the TUI mount-visibility prototype (Phase 3).
 4. The TinyFish direct endpoint (indirect only).
 5. The Terra/Luna vision flags + the tokenizer identity (open at the confirm).
@@ -341,7 +341,7 @@ Agreed on all. Supersedes the section-7 PIN FILLS deferred note: the five chosen
 ### 9.1 Corrections (recorded, supersede earlier lines where stated)
 
 - Writer/Seeker price record: Writer/Seeker = gpt-5.6-luna $0.20 in / $1.20 out per 1M short-context. The section-1(a) "GPT-6 Luna $0.10/$0.50" record is RETIRED (it matched no catalog).
-- GATE-05: session_before_compact IS present in the Magic 0.43.2 bundle (compaction-off mode yields to native compaction). The Phase-2 "UNCONFIRMED" was wrong. The path-(a) pin stands pending the user's path-(b) exploration; the Magic path-(a) pin CONFIRMED by the user 2026-09-28 (the path-(b) custom-archiver exploration = the documented F12 fallback; the pilot watches for a fidelity gap).
+- GATE-05: session_before_compact IS present in the Magic 0.43.2 bundle (compaction-off mode yields to native compaction). The Phase-2 "UNCONFIRMED" was wrong. SETTLED per the user's 2026-09-28 agreement on path (a) vs path (b) (build-pin §9 "Agreed on all", issue tgo-esi6): path (a) PINS (disable-historian + native compaction); path (b) = the DOCUMENTED F12 FALLBACK (adopt only if the pilot demonstrates a fidelity gap vs the incremental store); the custom-archiver exploration is CLOSED.
 - GATE-02: the Pi permission surface = VERIFIED ABSENCE (agent loop, TUI, ExtensionAPI hunt across pi-agent-core 0.87.1, pi-coding-agent 0.87.1, @mariozechner/pi 0.70.6). F2-PE-13 enforcement = Dispatch-side (our permission-gate).
 - GATE-01: harness 0.6.1 + SHA 084b400b + NO DRIFT (tag v0.6.1 = 72af548 -> b99b194; dist.shasum 084b400b1d8be9c0a2498728246f511ce3ee2a8c). Pi core 0.87.1 (the fork-line lag stands: harness CI pins 0.74.2/0.75.4).
 - GATE-03: donsetch 4.3.3 MCP stdio verified (initialize -> serverInfo 4.3.3; tools/list -> web_fetch / web_search / web_crawl / web_screenshot). Subprocess primary (AGPL separate-process boundary); native pi-extension stays fallback behind the gate.
@@ -365,7 +365,7 @@ Agreed on all. Supersedes the section-7 PIN FILLS deferred note: the five chosen
 3. mimo-v2.6-pro + glm-5.3-flash vision flags: UNKNOWN. REFINED by the 2026-09-29 retrieval (section 10.3) — mimo YES/YES, glm provider-level YES but GO FLAG UNVERIFIED.
 4. DeepSeek Go-promo post-Sep-27 enforcement: UNKNOWN (sheet still displayed the promo one day past the end date).
 5. AGPL-3.0-only confirmed + the boundary review SIGNED by the user 2026-09-29 (PS-SEAM-07 satisfied).
-6. Magic path-(b) exploration: in flight (user's).
+6. Magic path-(b): exploration CLOSED; stands as the DOCUMENTED FALLBACK — adopt only if the pilot demonstrates a fidelity gap vs the incremental store (user agreement 2026-09-28; build-pin §9, issue tgo-esi6).
 7. TUI mount-visibility: needs a live TUI (placement UNPINNED; disclosed fallback stands).
 
 ## 10. Build-pin retrievals (issue tgo-esi6, Nas retrieval 2026-09-29, record-only)
@@ -713,13 +713,8 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 - Probe evidence 2026-10-02: 752 tests green (735 + 17 new pin proofs) +
   tsc --noEmit clean. Committed, no push.
 
-## 23. AGE TIE-BREAK CLOCK SOURCE (issue tgo-1y7u, wiring-pass-2 band condition BAND-PINS, 2026-10-02)
+## 23. CONFIRMED PINS — wiring-pass-2 approval, user-worded 2026-09-30 (band-condition record 2026-10-02, issue tgo-1y7u)
 
-- The F18 next-ready age tie-break (F18-VT-01/F18-Q6, VT-18) runs on the
-  WALL CLOCK: issue age by created/updated timestamps (milliseconds since
-  epoch as read from the store; TrackerIssue.createdAt). Recorded choice,
-  not a new number.
-- Reason: the tie-break orders issues across processes and restarts — a
-  monotonic clock resets per process and cannot order persisted timestamps.
-- BOARD_DEP_DEPTH_CAP stays 3: the user's confirm, already disclosed
-  UNVERIFIED — unchanged by this pass.
+- Age tie-break clock (F18-VT-01/F18-Q6, VT-18): WALL CLOCK — issue age by created/updated timestamps (milliseconds since epoch as read from the store; TrackerIssue.createdAt). CONFIRMED user pin (the user's 2026-09-30 wiring-pass-2 approval; reason: the tie-break orders issues across processes and restarts — a monotonic clock resets per process and cannot order persisted timestamps).
+- BOARD_DEP_DEPTH_CAP=3: CONFIRMED user pin (the user's 2026-09-30 approval; user-worded value). The earlier disclosed-UNVERIFIED label is RETIRED by this pass.
+- Progress-path shape .tgo/<issueId>/progress.md: CONFIRMED user pin (the user's 2026-09-30 approval; user-worded shape; evidenced by docs/HANDOFF.md and the per-issue .tgo progress files).
