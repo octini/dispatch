@@ -617,11 +617,17 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
   no path targets and the live spawned path bears scopePaths=[] for
   non-beads_ tools, so beads-mutation would park it at the missing-scope
   floor and defeat reachability. The gate membership check permits the
-  dispatcher with no seat-policy edit (dispatch allows for dispatcher,
-  denies for writer/user-primary/seeker/expert); cancel authority stays
-  Dispatcher-owned, so user-primary denies too. Reachability tests prove the
+  dispatcher with no seat-policy edit (dispatch allows for dispatcher and
+  user-primary, denies for writer/seeker/expert); cancel authority stays
+  Dispatcher-owned with the user-primary grant. [CORRECTED 2026-10-06
+  (tgo-88fa probe-fix review, §24): the earlier "denies for
+  writer/user-primary/seeker/expert ... user-primary denies too" line is
+  superseded by the 434c65b user-primary re-pin (dispatcher-union-bash),
+  which made dispatch_cancel ALLOW for user-primary; gate.test.ts:301
+  proves the current grants. The record documents the CURRENT class
+  grants.] Reachability tests prove the
   tool-level path (gate allow + exposure declared + execute ok for the
-  dispatcher; gate deny for every other seat).
+  dispatcher and user-primary; gate deny for writer/seeker/expert).
 - Cancel-vs-recovery race (HIGH): the spawn loop re-checks the cancelled bar
   at the top of the crash branch, BEFORE charging recovery or respawning — a
   cancelled task never respawns, it breaks to `cancelled:` with the session
@@ -718,3 +724,13 @@ record. NO DRIFT claimed beyond the version bump; the harness CI matrix
 - Age tie-break clock (F18-VT-01/F18-Q6, VT-18): WALL CLOCK — issue age by created/updated timestamps (milliseconds since epoch as read from the store; TrackerIssue.createdAt). CONFIRMED user pin (the user's 2026-09-30 wiring-pass-2 approval; reason: the tie-break orders issues across processes and restarts — a monotonic clock resets per process and cannot order persisted timestamps).
 - BOARD_DEP_DEPTH_CAP=3: CONFIRMED user pin (the user's 2026-09-30 approval; user-worded value). The earlier disclosed-UNVERIFIED label is RETIRED by this pass.
 - Progress-path shape .tgo/<issueId>/progress.md: CONFIRMED user pin (the user's 2026-09-30 approval; user-worded shape; evidenced by docs/HANDOFF.md and the per-issue .tgo progress files).
+
+## 24. PROBE-FIX REVIEW RECORD CORRECTIONS (Horowitz review of the probe-fixes pass, issue tgo-88fa, 2026-10-06)
+
+- The review VERIFIED the code behavior (the user-primary class, the step-3 disclosure, the edge states, the variant pin — all green); the 4 gaps below are RECORD-LEVEL. No code changes in this pass; no credential values read or printed.
+- GAP-1 (cancel-grant line): the §21 line is CORRECTED inline (the "[CORRECTED 2026-10-06]" bracket): dispatch_cancel ALLOWS for dispatcher and user-primary, denies for writer/seeker/expert. Provenance: the 434c65b user-primary re-pin (dispatcher-union-bash) supersedes the earlier "user-primary denies too" line; gate.test.ts:301 proves the current grants. The record documents the CURRENT class grants.
+- GAP-2 (step-3 root-cause diagnosis, F9 step-3 section): WHAT FAILED — step 3 (bd init) in the user's 2026-10-02 session (~/pi/test): .beads absent while the AGENTS.md plugin block landed (step 4 ran while step 3 kept failing — the half-set-up split). Only the symptom sat in the record pre-fix: "bd init failed" via the settle→fail path (bootstrap/index.ts:371-374), with no per-failure disclosure until the third failure parked (the silence 434c65b fixed). EVIDENCE — (a) fresh-temp-dir probe 2026-10-06: `bd init` exit 0, .beads/ appears, full output captured (bd 1.1.2); the mechanism works in a clean environment. (b) ~/pi/test current state (read-only check 2026-10-06): .beads/ present, dispatch-bootstrap.json failures all 0, AGENTS.md + CLAUDE.md present — the failure state is repaired, so no live failure remains to capture; the 2026-10-02 failure evidence is the historical record only. (c) realRunner.bdInit shells `bd init` via PATH lookup (pi-bootstrap.ts:96-98); bd lives at /Users/ryan/.local/bin/bd (user-local dir). ROOT CAUSE vs HYPOTHESIS — no evidence supports a firm root cause, so this is recorded explicitly as HYPOTHESIS: the failure was session/environment-specific; leading candidate is bd PATH visibility for the Pi-spawned extension process vs the user's shell PATH (spawnSync("bd", ...) fails when the user-local bin dir is absent from the extension host PATH); secondary candidate is the cwd at step-3 execution. EXPECTED REPAIR PATH — the user's next session F9 repair retries step 3 with the now-visible per-failure + load-time park disclosure (434c65b); that is the designed repair path. This diagnosis did NOT mutate ~/pi/test (read-only checks only: ls, state-file read, CLAUDE.md head).
+- GAP-2b (CLAUDE.md origin, recorded honestly): dispatch code never writes CLAUDE.md — src/ holds zero CLAUDE mentions (grep-verified 2026-10-06) and pi-bootstrap.ts writes AGENTS.md only (AGENTS_FILE const; every surface write targets AGENTS.md). bd's own setup creates CLAUDE.md: fresh `bd init` prints "Created new CLAUDE.md with beads integration", and the probe CLAUDE.md head is byte-identical (same BEADS INTEGRATION v:1 profile:minimal hash) to ~/pi/test/CLAUDE.md. So the ~/pi/test CLAUDE.md is bd-created, not dispatch-created.
+- GAP-3 (variant-key limitation, next to the provenance): DISPATCHER_THINKING_MODEL_KEY (pi-bootstrap.ts:45) = "opencode-go/glm-5.3-flash" matches ONLY that exact live-observed default string — provenance is the live-observed user default plus the PIN-RECORD 10.2 floor (low/high/max, default max), merge-only never-clobber. LIMITATION: a differing provider/model key or variant string MISSES the pin (no entry lands for the actual model; the global default governs instead). No code change (docs-only surface); the merge-only/never-clobber guarantee still holds for the pinned key.
+- GAP-4 (stale-board note, known minor behavior): with a prior zero-issue snapshot, deleting the store splits the surfaces — verified live 2026-10-06 via a dist probe (snapshot, delete .beads, re-read past the 120s max-age): the statusline shows the error row ("tracker error (beads store missing ...)"), while the board path renders the stale zero-issue board with the staleness disclosure ("no issues · stale (max-age 120s ...)"). By construction (manual board reads serve the last-known snapshot with staleness disclosed; the statusline shows the error row); never blank either way. Recorded, not fixed.
+- Probe evidence 2026-10-06: 798 tests green (no code changes — the suite confirms nothing broke) + tsc --noEmit clean. Committed, no push.
