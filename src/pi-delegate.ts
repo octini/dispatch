@@ -28,6 +28,12 @@ import type { ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding
 import { Type } from "typebox";
 import { buildPromptCore } from "./prompt.js";
 import {
+  presetForOrchestratorProvider,
+  seatFallbackDisclosure,
+  seatSpawnTarget,
+} from "./seat-models.js";
+import type { PresetPath } from "./config.js";
+import {
   approvalKey,
   authorizeDispatch,
   type CombinedApproval,
@@ -112,16 +118,18 @@ export function buildEnvelopePrompt(env: DispatchEnvelope, projectRoot: string):
     `Evidence (with omissions): ${env.evidence}`,
     `Omissions: ${env.omissions}`,
     `Constraints: ${env.constraints}`,
-    `Authority: scope=${env.touchSet}; ${env.seat} seat policy applies; model=default unpinned (seat pins stay CANDIDATE, never hard-pinned).`,
+    `Authority: scope=${env.touchSet}; ${env.seat} seat policy applies; model=seat-configured spawn flag where qualified, else orchestrator default with notice (seat pins stay CANDIDATE, never hard-pinned).`,
     `Repair-cycle accounting: task=${env.taskId} cycle=${env.repairCycle} of max ${MAX_REPAIR_CYCLES} (F1-AR-12; never resets).`,
     `Return contract: end with sections STATUS / CHANGES / VERIFIED / GAPS. ${env.returnContract}`,
   ].join("\n");
 }
 
 /** Subagent system prompt: the seat core via prompt.ts (additive, never the
- * host prompt discarded). A refused core refuses the dispatch, never trims. */
-export function buildSubagentSystemPrompt(seat: DelegateSeat, livingSpecPointer: string): { prompt: string } {
-  const core = buildPromptCore({ seat, livingSpecPointer });
+ * host prompt discarded). A refused core refuses the dispatch, never trims.
+ * The preset rides host-side (same path as the spawn model flags below) so
+ * the identity line names the seat's model WITHOUT env access. */
+export function buildSubagentSystemPrompt(seat: DelegateSeat, livingSpecPointer: string, preset: PresetPath = "personal"): { prompt: string } {
+  const core = buildPromptCore({ seat, livingSpecPointer, preset });
   if (core.refused) {
     throw new Error(`dispatch refused: subagent prompt core over cap (${core.warnings.join("; ")}) — never silent-trim`);
   }
@@ -928,6 +936,11 @@ export interface DelegateRequest {
   /** SD-05 Beads-link forgery check for the tiny path (tests inject fakes;
    * the tool path reads live). Absent = shape-only check as before. */
   beadsLinkLookup?: (issueId: string) => BeadsLinkLive;
+  /** Active preset for the seat-model spawn (host-side, never caller
+   * authority — the tool path derives it from the orchestrator session's
+   * provider; direct callers set it in tests). Absent = the live default
+   * (personal). */
+  preset?: PresetPath;
 }
 
 export async function runDelegate(
@@ -1114,12 +1127,23 @@ export async function runDelegate(
   }
   const budget = checkDelegateBudget(ledger, env.seat, env.taskId, env.repairCycle, globalCeiling);
   if (!("spawn" in budget)) return `park: dispatch_task ${env.taskId} not launched — ${budget.parked}`;
+  // Seat-model spawn (F7-MP-01/02; tgo-88fa second probe fix): the seat's
+  // configured model rides --provider/--model (+ --thinking where graded
+  // effort is supported) so subagents stop inheriting the orchestrator's
+  // model. Unqualified presets (work today: no evidenced provider) fall back
+  // to the orchestrator model WITH DISCLOSURE, never silent.
+  const preset: PresetPath = req.preset ?? "personal";
   let systemPrompt: string;
   try {
-    systemPrompt = buildSubagentSystemPrompt(env.seat, env.specRevision).prompt;
+    systemPrompt = buildSubagentSystemPrompt(env.seat, env.specRevision, preset).prompt;
   } catch (err) {
     return `refuse: dispatch_task ${env.taskId} — ${err instanceof Error ? err.message : "unknown"}`;
   }
+  const spawnTarget = seatSpawnTarget(env.seat, preset);
+  const modelArgs = spawnTarget === null
+    ? []
+    : ["--provider", spawnTarget.provider, "--model", spawnTarget.skuId, ...(spawnTarget.thinking !== undefined ? ["--thinking", spawnTarget.thinking] : [])];
+  const modelNote = spawnTarget === null ? `\n${seatFallbackDisclosure(env.seat, preset)}` : "";
   // F3-APPR-02: consume the approval record at spawn (replay protection).
   if (workflow.approval !== null) ledger.consumedApprovals.push(consumptionEventId(env.taskId, workflow.approval));
   const extras = [sessionNote, rolloverNote].filter((s) => s !== "").join(" ");
@@ -1132,7 +1156,7 @@ export async function runDelegate(
   let recoveryNote = "";
   for (;;) {
     recordSpawn(ledger, env.seat, env.taskId, env.repairCycle);
-    const handle = runner.start("pi", ["-p", "--no-session", "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
+    const handle = runner.start("pi", ["-p", "--no-session", ...modelArgs, "--append-system-prompt", systemPrompt, buildEnvelopePrompt(env, req.cwd)], {
       cwd: req.cwd,
       env: { ...process.env, DISPATCH_SEAT: env.seat, DISPATCH_TASK: env.taskId },
     });
@@ -1152,7 +1176,7 @@ export async function runDelegate(
       if (isCancelled(ledger, env.taskId)) {
         const cancelledProgress = done.out.trim() !== "";
         recordSettledSession(ledger, env, buildSettledEntry(env, "cancelled", cancelledProgress));
-        return `cancelled: dispatch_task ${env.taskId} cancelled — no respawn; new affected actions stopped, artifacts preserved, branch parked (F5-DS-04)`;
+        return `cancelled: dispatch_task ${env.taskId} cancelled — no respawn; new affected actions stopped, artifacts preserved, branch parked (F5-DS-04)${modelNote}`;
       }
       // RECONCILE-FIRST (F5-DS-06/F4-BI-06 count coherence): verify what
       // landed BEFORE charging recovery — a complete report despite a
@@ -1179,23 +1203,23 @@ export async function runDelegate(
         // single-shot error stands. The tool path always supplies recovery,
         // so production never lands here — it rides the loop below.
         recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
-        return `error: dispatch_task ${env.taskId} (${env.seat}) spawn exited ${String(done.code)}: ${done.err === "" ? "no stderr" : done.err} (no blind replay — reconcile live state first, F4-BI-06)`;
+        return `error: dispatch_task ${env.taskId} (${env.seat}) spawn exited ${String(done.code)}: ${done.err === "" ? "no stderr" : done.err} (no blind replay — reconcile live state first, F4-BI-06)${modelNote}`;
       }
       // Outage parks the bounded-reversible unit, never silently re-runs.
       if (req.trackerAvailable === false) {
         recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
-        return `park: dispatch_task ${env.taskId} ${crashedHow} parked — outage: bounded-reversible unit preserved, never silently re-run (F5-DS-10);${chargeNote}`;
+        return `park: dispatch_task ${env.taskId} ${crashedHow} parked — outage: bounded-reversible unit preserved, never silently re-run (F5-DS-10);${chargeNote}${modelNote}`;
       }
       let decision: { attempt: true; attempts: number } | { escalate: string };
       try {
         decision = chargeRecovery(ledger, env.taskId, signals, confirmedActions, replayRequested);
       } catch (err) {
         recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
-        return `refuse: dispatch_task ${env.taskId} recovery refused — ${err instanceof Error ? err.message : "unknown"}`;
+        return `refuse: dispatch_task ${env.taskId} recovery refused — ${err instanceof Error ? err.message : "unknown"}${modelNote}`;
       }
       if ("escalate" in decision) {
         recordSettledSession(ledger, env, buildSettledEntry(env, "partial", progressLanded));
-        return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06) — ${POISONED_CLEAR_PATH};${chargeNote}`;
+        return `escalate: dispatch_task ${env.taskId} ${crashedHow} — ${decision.escalate} (state record preserved; never a silent retry loop, F5-DS-06) — ${POISONED_CLEAR_PATH};${chargeNote}${modelNote}`;
       }
       recoveryNote += ` recovery attempt ${decision.attempts} of max ${MAX_AUTO_RECOVERY_PER_TASK} (reconcile-first, no replay);${chargeNote}`;
       continue;
@@ -1227,7 +1251,7 @@ export async function runDelegate(
     const extrasLine = `${extraSuffix}${lineageNote}`;
     const recoverySuffix = recoveryNote === "" ? "" : `\n${recoveryNote.trim()}`;
     recordSettledSession(ledger, env, buildSettledEntry(env, "completed", true));
-    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}${extrasLine}${recoverySuffix}`;
+    return `ok: dispatch_task ${env.taskId} (${env.seat}) returned report:\n${bound(done.out)}\n${reviewLine}${raiseSuffix}${extrasLine}${recoverySuffix}${modelNote}`;
   }
 }
 
@@ -1654,9 +1678,14 @@ export function buildDispatchTaskTool(deps?: {
           // Unreadable state starts live-only; the save below re-seeds it.
         }
       }
+      // Seat-model preset (host-side, never caller authority): the spawned
+      // seat runs the SAME preset as the orchestrator session — a closed-union
+      // deduction off the live provider, never a caller param (per-task model
+      // switching stays refused, F7-MP-01/02).
+      const preset = presetForOrchestratorProvider((seatCtx as { model?: { provider?: string } }).model?.provider);
       return runDelegate(runner, ledger, handles, {
         envelope, cwd: c.cwd, workflow, beadsLinkLookup: liveBeadsLinkLookup(c.cwd),
-        recovery, restart, restartOf,
+        preset, recovery, restart, restartOf,
         rolloverPhase: phaseRaw as "outgoing-before-handover" | "replacement-after-dispatch",
         contextBudget,
       }, ceiling).then((text) => {

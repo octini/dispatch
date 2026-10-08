@@ -44,6 +44,26 @@ export const ADVICE_STABLE_LINE = "Track project work in beads (`bd`): file issu
  * clobber: a user-set entry for this model always wins. */
 export const DISPATCHER_THINKING_MODEL_KEY = "opencode-go/glm-5.3-flash";
 export const DISPATCHER_THINKING_LEVEL = "max";
+/** Personal-path per-model thinking pins (tgo-88fa second probe fix): one
+ * entry per seat model on the live preset, each merge-only never-clobber.
+ * Keys are live-evidenced provider/model pairs (the dispatcher key is
+ * session-observed; spark/mimo resolve under opencode-go in the live catalog
+ * cache, ids only, 2026-10-08). Levels per PIN-RECORD 10.2: glm max (the
+ * 10.2 floor low/high/max, default max; catalog max supported); spark xhigh
+ * (xhigh-cap CONFIRMED, max REFUTED — never max); mimo high = the
+ * enabled-state (no graded effort: low/medium/high enabled-indistinguishable
+ * per the SCHED-08 map, xhigh/max unsupported — "highest-available" is NOT
+ * pinned, an invalid level would clamp to off downstream). Work-path models
+ * stay unpinned: no provider string is evidenced in-repo (F7-MP-10). */
+export interface ThinkingPin {
+  key: string;
+  level: string;
+}
+export const PERSONAL_THINKING_PINS: ThinkingPin[] = [
+  { key: DISPATCHER_THINKING_MODEL_KEY, level: DISPATCHER_THINKING_LEVEL },
+  { key: "opencode-go/muse-spark-1.3-contributor", level: "xhigh" },
+  { key: "opencode-go/mimo-v2.6-pro", level: "high" },
+];
 const GITIGNORE_MARKER = "# Added by dispatch bootstrap (F9-BS-06): local-only runtime state";
 const GITIGNORE_LINES = [GITIGNORE_MARKER, ".pi/dispatch-bootstrap.json"];
 const STATE_FILE = join(".pi", "dispatch-bootstrap.json");
@@ -279,9 +299,10 @@ export function createFsEffects(o: FsEffectsOptions): BootstrapEffects {
     },
     mergeSettings() {
       // Create-or-merge: user keys never clobbered; the packages entry
-      // appends, and the Dispatcher thinking-level pin lands only when the
+      // appends, and each personal-path thinking pin lands only when the
       // user holds no entry for that model (tgo-88fa probe fix: the
-      // statusline showed "high" against the F7 max pin).
+      // statusline showed "high" against the F7 max pin; second fix pins
+      // every personal seat model, not the dispatcher alone).
       try {
         const path = join(o.cwd, SETTINGS_FILE);
         mkdirSync(join(o.cwd, ".pi"), { recursive: true });
@@ -297,11 +318,13 @@ export function createFsEffects(o: FsEffectsOptions): BootstrapEffects {
         parsed["packages"] = pkgs;
         const levels = parsed["modelThinkingLevels"];
         if (levels === undefined) {
-          parsed["modelThinkingLevels"] = { [DISPATCHER_THINKING_MODEL_KEY]: DISPATCHER_THINKING_LEVEL };
+          parsed["modelThinkingLevels"] = Object.fromEntries(PERSONAL_THINKING_PINS.map((pin) => [pin.key, pin.level]));
         } else if (typeof levels === "object" && levels !== null && !Array.isArray(levels)) {
           const table = levels as Record<string, unknown>;
-          if (table[DISPATCHER_THINKING_MODEL_KEY] === undefined) {
-            table[DISPATCHER_THINKING_MODEL_KEY] = DISPATCHER_THINKING_LEVEL;
+          for (const pin of PERSONAL_THINKING_PINS) {
+            if (table[pin.key] === undefined) {
+              table[pin.key] = pin.level;
+            }
           }
         }
         writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf-8");

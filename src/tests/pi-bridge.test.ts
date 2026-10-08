@@ -28,6 +28,7 @@ import {
   ADVICE_BEGIN,
   ADVICE_END,
   DISPATCHER_THINKING_MODEL_KEY,
+  PERSONAL_THINKING_PINS,
   PLUGIN_BEGIN,
   PLUGIN_END,
   classifyBlock,
@@ -151,6 +152,35 @@ describe("bootstrap real effects in a temp project", () => {
       modelThinkingLevels?: Record<string, string>;
     };
     assert.equal(settings.modelThinkingLevels?.[DISPATCHER_THINKING_MODEL_KEY], "max");
+  });
+
+  it("settings merge pins every personal seat model (dispatcher max, spark xhigh, mimo enabled-state)", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-pi-"));
+    assert.ok(maybeBootstrap(request(cwd)) !== null);
+    const settings = JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf-8")) as {
+      modelThinkingLevels?: Record<string, string>;
+    };
+    assert.deepEqual(settings.modelThinkingLevels, Object.fromEntries(PERSONAL_THINKING_PINS.map((pin) => [pin.key, pin.level])));
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/glm-5.3-flash"], "max");
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/muse-spark-1.3-contributor"], "xhigh");
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/mimo-v2.6-pro"], "high");
+  });
+
+  it("a user-set thinking level per seat model always wins; unset seats still pin", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-pi-"));
+    mkdirSync(join(cwd, ".pi"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "settings.json"),
+      JSON.stringify({ packages: ["user-pkg"], modelThinkingLevels: { "opencode-go/muse-spark-1.3-contributor": "medium" } }),
+      "utf-8",
+    );
+    assert.ok(maybeBootstrap(request(cwd)) !== null);
+    const settings = JSON.parse(readFileSync(join(cwd, ".pi", "settings.json"), "utf-8")) as {
+      modelThinkingLevels?: Record<string, string>;
+    };
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/muse-spark-1.3-contributor"], "medium");
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/glm-5.3-flash"], "max");
+    assert.equal(settings.modelThinkingLevels?.["opencode-go/mimo-v2.6-pro"], "high");
   });
 
   it("a user-set thinking level for the dispatcher model always wins", () => {

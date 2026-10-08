@@ -17,7 +17,8 @@
 //
 // EXPOSURE BOUND (band re-check, unanimous) PINNED (user-worded 2026-09-28): The exposure budget (the lazy skill bodies + tool schemas + injected policy + handoff material per F8-PS-09) is a CONFIGURABLE BOUND — the default is 2000 tokens (DEFAULT_EXPOSURE_BOUND); warnings at 75%; the breach path is enforced now: the F8-Q9 trim order (evidence, then skill-meta) then park/escalate — never unbounded, never silent.
 
-import type { SeatId } from "./config.js";
+import type { PresetPath, SeatId } from "./config.js";
+import { seatIdentityLine } from "./seat-models.js";
 import * as dispatcher from "./seats/dispatcher.js";
 import * as writer from "./seats/writer.js";
 import * as seeker from "./seats/seeker.js";
@@ -128,6 +129,9 @@ export interface PromptCoreInput {
   seat: SeatId;
   /** Caller-supplied living-spec pointer (F12-Q3 item 3); revision supplied, never invented. */
   livingSpecPointer: string;
+  /** Active preset for the seat identity line (host-side, never caller
+   * authority). Absent = the live default (personal). */
+  preset?: PresetPath;
   /** Optional evidence trims FIRST under pressure (F8-Q9 order). */
   optionalEvidence?: string[];
   /** Non-required skill metadata lines trims SECOND. Required content never trims. */
@@ -173,7 +177,7 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
 
   const requiredParts = [
     `Style core (top): ${STYLE_CORE}`,
-    `Seat ${seat.id}: ${seat.instructions}`,
+    `Seat ${seat.id} (${seatIdentityLine(input.seat, input.preset ?? "personal")}): ${seat.instructions}`,
     // F3-SD-05: the Dispatcher's session carries the FULL classification
     // guide (seats/dispatcher.ts), not the one-line mention alone — the
     // Dispatcher classifies every task before dispatching.

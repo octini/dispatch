@@ -55,6 +55,7 @@ import { isPrimarySession, readSpawnSeat, seatForSession } from "./pi-seat.js";
 import { bridgePackageRoot, maybeBootstrap, readBootstrapParks, readBridgeVersion, realRunner } from "./pi-bootstrap.js";
 import { runStartupCheck } from "./update/index.js";
 import { buildPromptCore } from "./prompt.js";
+import { presetForOrchestratorProvider } from "./seat-models.js";
 
 /** Bridge policy: the gate's built-in deny floor applies; no scoped exceptions. */
 const PI_BRIDGE_POLICY: PolicyConfig = {
@@ -248,7 +249,8 @@ function onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext)
   // host prompt and other extensions' sections. One additive section;
   // later handlers observe it.
   if (primary) {
-    const core = buildPromptCore({ seat: "dispatcher", livingSpecPointer: LIVING_SPEC_POINTER });
+    // Same-preset identity as the spawn path: the live provider decides.
+    const core = buildPromptCore({ seat: "dispatcher", livingSpecPointer: LIVING_SPEC_POINTER, preset: presetForOrchestratorProvider(ctx.model?.provider) });
     if (core.refused) {
       // Build-refusal path: over-cap assembly refuses, never silent-trims.
       injection = { seat, injected: false, refused: true, coreTokens: core.coreTokens };
