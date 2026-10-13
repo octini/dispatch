@@ -9,7 +9,13 @@ Recorded 2026-10-13. Scope: EARLY-SCOPE.md. Host 2.0.27, AFT 0.59.0, Magic Conte
 | G2 candidate load | PASS: AFT, Magic and the combined set coexist | RUN4A, RUN4A3, RUN4B, RUN4C |
 | G2a control plane | PROVEN OPEN from seat shells (env-inherit, authenticated calls, cross-session policy writes, out-of-directory writes, mint and reply); first mitigation (env scrub) effective; residual discovery routes unmitigated | RUN5A1-5A4 |
 | G3 identity and authority | BATTERY COMPLETE: authority gate works (deny/allow/consumption/protected-floor/scope); drop-in auto-load, AGENTS.md injection and control-plane routes OPEN; native always-grants unqueryable; disable syntax works | RUN6A-6D |
-| G4-G14 | NOT RUN | |
+| G4 sessions | DONE (all 5 row-legs + RUN7E rule-propagation): child carries parentID; cross-parent continuation rejected; BG+parallel 2/2; same-parent continuation grows child history; mid-flight kill = terminal abort, no host recovery; RUN7E record-level rule PASS with enforcement residual | RUN7A-7D, RUN7E |
+| G5 concurrency | PARTIAL: isolation PASS (shell-path distinct copies) + race first-wins/second-errors done; worktree_create utility broken 3x500; two-client/serialization/ceiling legs NOT run | RUN8B |
+| G6 models | PARTIAL (fixture legs done): variant enforced, unknown-SKU fail-closed, switch-drift same-target; catalogs/backup/vision legs deferred (need real credentials) | RUN9A |
+| G7 tools | PARTIAL + row-verdict FAIL recorded: native/AFT/mixed-partial + ask-forms done; permission.evaluate gaps + permissionless nested executes; MCP tool catalog-absent | RUN8A, RUN8C |
+| G8 retrieval | PARTIAL: zero-paid posture + fetch-cap legs done; external fetch blocked under containment; quota/3-stack/markdown.new/Context7 legs NOT run | RUN10A |
+| G9 context | PARTIAL (posture pair done): A native-owned verified fail-closed; B ctx markers + no auto-fire ~240KB + manual-owner uncertain; remaining legs deferred to Phase-2 context-decision work | RUN11A |
+| G10-G14 | NOT RUN | |
 
 ## What the results change in the plan
 
@@ -40,5 +46,5 @@ Recorded 2026-10-13. Scope: EARLY-SCOPE.md. Host 2.0.27, AFT 0.59.0, Magic Conte
 ## Gaps
 
 - Embedding/model-download failure lines and Magic dreamer behavior beyond 60 s were not captured (stdout buffering through the redaction filter). Future runs should write server logs unbuffered and redact afterwards.
-- Parent-to-child rule propagation (PLAN.md:300–301, U19) was NOT exercised in the early phase; a Phase-1 case in G4/G5 must cover it.
-- G4-G14 have not run (G3 ran; verdicts recorded above).
+- Parent-to-child rule propagation (PLAN.md:300–301, U19) RUN in RUN7E: record-level propagation confirmed (post-PATCH child carries deny rule); enforcement residual noted (child shell unavailable in fixture).
+- G4-G9 pass-1 done with per-gate partials recorded above (G7 row-verdict FAIL; G5/G6/G8/G9 deferred legs listed in-row); G10-G14 have not run.

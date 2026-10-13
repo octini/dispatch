@@ -1609,3 +1609,4 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 ## Per-phase process contract (2026-10-13, user directive)
 
 - Each migration phase follows implement → Horowitz review → fix → commit → next phase, with periodic checks against the migration plan and the original 18 feature specs. Implemented behavior is distinguished from proposed behavior in every record; proposed text is never reported as executed evidence.
+- 2026-10-13 — Phase-1 scope (the disposable probes G4-G9) = approved via the user's standing directive: "per-phase implement/review/fix/commit with periodic spec checks against the migration plan AND the original feature list".

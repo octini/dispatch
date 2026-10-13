@@ -51,13 +51,19 @@ draft are discovery pointers, not the complete experiment evidence packet.
 | E36 | G3 consumption + shell policy: consumed-on-use approval records closed the replay gap (the replayed unapproved edit was then denied); the shell command-policy denied credential and port-probing commands and allowed safe ones | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN6B-G3-CONSUMPTION.md |
 | E37 | G3 always-grant: decision:always replies were accepted and consumed (204) but the grant persisted nowhere queryable (session, project, form and file inventories empty; re-mint creates an ask-type request) - native saved approvals are unusable for Dispatch's grant-store design; Dispatch must own its approval registry | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN6C-G3-ALWAYS-REVOCATION.md |
 | E38 | G3 surfaces: project-local plugin drop-ins auto-load and fire hooks without config registration (surface OPEN); the config disable syntax (-name) works (a defense candidate); AGENTS.md content reaches the model as an Instructions-from block inside system message[0] (the injection surface OPEN in headless run). Residual: a CLI-run 500 versus API 200 discrepancy on the disabled-config serve needs A/B isolation | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN6D-G3-SURFACES.md |
+| E39 | G4 session legs done (RUN7A-7D): child carries parentID; cross-parent continuation rejected verbatim; BG+parallel 2/2; same-parent continuation grows child history; mid-flight kill = terminal abort, no host recovery | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN7A-G4-SESSIONS.md; EARLY-4MW3-RUN7B-G4-CONTINUATION.md; EARLY-4MW3-RUN7C-G4-SAMEPARENT.md; EARLY-4MW3-RUN7D-G4-REMAINING.md |
+| E40 | G5 worktree/race legs (RUN8B): shell-path worktree isolation PASS - distinct copies; same-file race first-wins/second-errors; worktree_create utility broken 3x500 | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN8B-G5-WORKTREE-RACE.md |
+| E41 | G6 model legs (RUN9A): #high variant enforced; unknown SKU = explicit unavailable error, no child; switch lands on child session not parent | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN9A-G6-MODELS.md |
+| E42 | G8 retrieval legs (RUN10A): no-key search fails both configs; extension fetches transport-blocked under containment; loopback fetch preview + spillover cap | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN10A-G8-RETRIEVAL.md |
+| E43 | G9 context postures (RUN11A): posture A native-owned fail-closed; posture B ctx markers + no auto-fire ~240KB + manual-owner uncertain | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN11A-G9-CONTEXT.md |
+| E44 | G4U rule-propagation leg (RUN7E, U19 case): parent shell-deny PATCH persisted (204); child created post-PATCH carries the deny rule (record-level propagation PASS, timestamp-ordered); enforcement UNVERIFIED - child shell tool unavailable in fixture (general agent), no deny-baseline exercised | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN7E-G4U-RULES.md |
 
 ## Source and runtime uncertainties
 
 | ID | Uncertainty | Evidence required |
 |---|---|---|
 | U01 | Tool-hook exact fields and coverage for nested tools, child/utility sessions; hook-order failures | Pin published API/source and execute G2/G7 |
-| U02 | Whether native subagent `sessionID` continuation works at runtime: older issues contradict current docs (source change cited in issue 43297). The wire schema confirms `model`, `sessionID` and `background` on the native subagent tool (E26), but schema presence does not prove runtime continuation. | Run real G4 session-continuation cases; docs take precedence over old issue inference but do not prove runtime behavior. |
+| U02 | Same-parent sessionID continuation PROVEN (RUN7C: child msgs 3->6); cross-parent continuation REJECTED (RUN7A:43, 7B:37); parent-to-child RULE propagation = record-level PASS per RUN7E (E44), enforcement residual noted (child shell unavailable) | Done RUN7A-7D (E39) + RUN7E (E44) |
 | U03 | Ask/question delivery for background/headless/disconnected clients | G3/G4 TUI and API evidence; historical issue reports are risk hints, not current defects |
 | U04 | TinyFish anonymous quota and exact free-route terms, network availability | Recheck primary provider response/source and G8; prior 50/day report is not a permanent guarantee |
 | U05 | Actual Go/Copilot variants, entitlement and image flags | Account catalog + metadata/request probes; no cost-bearing calls without authorization |
@@ -74,7 +80,7 @@ draft are discovery pointers, not the complete experiment evidence packet.
 | U16 | Magic sidecar suppression and secondary-memory admission, including shared-service headless sessions | G9/G10 invocation and seat/task-scoping tests in both modes; preserve F11/F12 constraints |
 | U17 | Other projects' active TGO waits/convoys/worktrees and obsolete discovery/config | Pre-cutover project inventory with drain/reconcile ownership; capture full .tgo state |
 | U18 | Pilot-to-production identity/state/history transfer; native export/import ID and attachment fidelity | G14 with terminal pilot tasks, explicit identity/provenance map, budgets/bars/consumed approvals/revocations reconciled before admission; no reset or active-grant revival |
-| U19 | Parent session-rule propagation can widen child authority or preserve intended task limits | G2a/G3 creation, continuation and revocation tests on both agent and inherited session-rule layers |
+| U19 | Parent session-rule propagation can widen child authority or preserve intended task limits | RUN7E record-level PASS (E44: deny PATCH 204 persisted, post-PATCH child carries rule); enforcement residual (child shell unavailable); full enforcement/revocation still needs shell-capable child |
 
 ## Repository findings and provenance
 

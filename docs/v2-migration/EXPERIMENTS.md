@@ -1,6 +1,6 @@
 # Early V2 compatibility experiment proposal
 
-Prepared 2026-10-12. Status: proposed, not executed. Authority: approved PLAN
+Prepared 2026-10-12. Phase-1 scope (disposable probes G4-G9) approved 2026-10-13 per docs/DECISIONS.md Per-phase process contract. Authority: approved PLAN
 sections 7–9. User approval of that plan did not authorize installs or production
 access. Scope approval must name fixture roots, exact artifacts and allowed actions
 before running these experiments. Beads owns scheduling and results.
@@ -93,8 +93,8 @@ FAIL recorded) and all live-grant decisions parked pending the control-plane des
 
 ## Approval and later experiments
 
-Before execution, publish exact roots/artifacts, synthetic versus copied-data
+Before execution (Phase-1 G4-G9 approved 2026-10-13 per docs/DECISIONS.md Per-phase process contract), publish exact roots/artifacts, synthetic versus copied-data
 boundaries, allowed subprocess/network actions and teardown commands. Selecting a
-candidate framework is not selecting a product mechanism. G4–G14, full requirement
+candidate framework is not selecting a product mechanism. G4–G9 executed per the DECISIONS.md Phase-1 row (pass-1 with per-gate partials); G10–G14, full requirement
 coverage and production cutover remain later gates. Phase 0 can reconcile the ledger
 alongside approved G1–G3 probes; pilot admission still requires the completed matrix.
