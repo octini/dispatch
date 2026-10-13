@@ -1,5 +1,15 @@
 # Dispatch planning — handoff (2026-09-23)
 
+> Current direction (2026-10-13): migrate Dispatch to OpenCode V2 for the macOS
+> CLI, replacing TGO while preserving the approved feature contracts and history.
+> Current orientation docs: `v2-migration/PLAN.md`, `v2-migration/EARLY-RESULTS.md`
+> and the requirements ledgers (`v2-migration/REQUIREMENTS-F1-F9.md`,
+> `v2-migration/REQUIREMENTS-F10-F18.md`, `v2-migration/REQUIREMENTS.md`).
+> The early synthetic experiment phase is complete (RUN1–RUN6D). The migration
+> plan is a draft; no upgrade, production cutover, or implementation is authorized
+> by saving it. The remainder of this handoff is historical and contains stale
+> completion/status claims. Tracker: `dispatch-emo` in this repository's Beads store.
+
 ## What this is
 
 Dispatch = Pi successor plugin for the Pi coding agent (@earendil-works/pi-coding-agent). Four seats: Dispatcher (orchestrator-planner), Writer (implementer), Seeker (researcher-documenter), Expert (reviewer + complex-problem escalation). Personal work tool; Windows+macOS required; planning phase only — no installs, no implementation, no runtime configuration. The product will ultimately live in a SEPARATE repository from TGO (extraction pending user authorization; this package is self-contained and portable).
