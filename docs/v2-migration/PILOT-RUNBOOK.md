@@ -22,17 +22,17 @@ Record-only preparation for ticket `dispatch-4mw.21`. No installs, no runtime pr
 
 Quoted from repo records where they exist; everything else is OPEN QUESTION. **Every step below needs the user's explicit authorization before execution** (no installs authorized in this ticket).
 
-1. **[AUTH REQUIRED] Install the pinned host.** OPEN QUESTION: exact installer command/version pin for the pilot host is not recorded in the repo's own install docs (F6-PD-01 git-tag path governs the Pi-era Dispatch package, not the OpenCode V2 host). Candidate host seen in probes: `@opencode/cli-darwin-arm64` 2.0.27 (EARLY-SCOPE.md §2). Confirm host version + install command with the user before proceeding.
-2. **[AUTH REQUIRED] Create the isolated installation.** Per PLAN.md:319 the pilot runs in an *isolated V2 installation while V1/TGO remains production*; per PLAN.md:417-420 keep V1/TGO intact and prohibit concurrent hosts writing the same project. OPEN QUESTION: isolated directory path, config/home scoping, and service-port assignment are not yet specified for the pilot.
-3. **[AUTH REQUIRED] Register the Dispatch V2 plugin.** What the repo records about the mechanism (quotes):
+1. **[AUTHORIZED 2026-10-13; INSTALLED 2026-10-14] Install the pinned host.** RESOLVED: host pin = `@opencode/cli-darwin-arm64` 2.0.27 (user decision, verbatim). Install command (RUN1 pattern): `curl` the platform tarball direct from `https://registry.npmjs.org/@opencode/cli-darwin-arm64/-/cli-darwin-arm64-2.0.27.tgz` into the isolated root's `artifacts/` (no CLI-wrapper postinstall), SRI-verify (`0BAa…RATtA==`, identical to EARLY-SCOPE.md §2), extract, launch by absolute path. Installed state: `/Users/ryan/opencode/dispatch-pilot/artifacts/cli-darwin-arm64-2.0.27/bin/opencode` (Mach-O arm64, 186,071,504 B); `--version` = `opencode v2.0.27`.
+2. **[AUTHORIZED 2026-10-13; CREATED 2026-10-14] Create the isolated installation.** RESOLVED (user decisions, verbatim): isolated root = `/Users/ryan/opencode/dispatch-pilot/` with own `home/ config/ data/ state/ cache/ tmp/ workspace/ artifacts/ deps/ evidence/` + `OWNERSHIP.marker`; service port 49375; zero overlap with `~/.config/opencode`, `~/.local/share/opencode`, `~/.cache/opencode` (verified via `debug paths` — every path under the pilot root). Env keys (RUN2-G1 launch env remapped): HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME, XDG_STATE_HOME, TMPDIR, OPENCODE_CONFIG_DIR, OPENCODE_DB (`data/opencode.db`), MAGIC_CONTEXT_STORAGE_DIR (`data/magic-context`), minimal PATH; cwd `workspace/`. Sourced via `pilot-env.sh`. Per PLAN.md:319 V1/TGO remains production; per PLAN.md:417-420 no concurrent hosts on the same project.
+3. **[AUTHORIZED 2026-10-13; REGISTERED 2026-10-14] Register the Dispatch V2 plugin.** What the repo records about the mechanism (quotes):
    - "Plugin packages support pinned specs/local paths/Git specs; explicit update" (EVIDENCE.md E17, source `https://opencode.ai/v2/docs/plugins/`).
    - "OpenCode also loads direct `.ts` and `.js` files and immediate plugin package directories from every discovered `.opencode/plugins/` directory." (RUN6D §2, quoting `https://opencode.ai/v2/docs/plugins/`).
    - Disable syntax: "Prefix an ID or wildcard with `-` to disable it" (RUN6D §2).
 
-   OPEN QUESTION: the Dispatch V2 plugin's distributable form (package dir vs git spec vs drop-in file), its plugin id, and the exact config spelling for the pilot are not recorded — user to confirm.
-4. **[AUTH REQUIRED] Carry compatible AFT/Magic versions.** Per PLAN.md:360-361 carry selected AFT/Magic versions compatible with the tested host. Probes used AFT 0.59.0 + Magic 0.48.0 on host 2.0.27 with noted peer skew (AFT pins `@opencode/plugin` peer 2.0.11 vs host 2.0.27; EARLY-SCOPE.md §2) — re-verify load evidence against the pilot build before pilot entry (EARLY-SCOPE.md §4 ordering rule).
-5. **[AUTH REQUIRED] Configure credentials/providers.** Per PLAN.md:446 + decision slate item 8, the G6/G8/G9 catalog/vision/quota legs need a real key; the pilot is the natural place. OPEN QUESTION: which keys the user authorizes into the isolated install (Tavily/TinyFish/provider keys, console billing), and key storage handling (PLAN.md:367-368: "Do not auto-copy Pi session IDs into V2 or migrate credentials").
-6. **[AUTH REQUIRED] Verify before first real task.** Confirm plugin load (`plugin.list` non-empty; note E29 startup race — readiness must poll, EARLY-RESULTS.md §"What the results change" item 4), gate health, and teardown/revocation operability. OPEN QUESTION: pilot-specific teardown script and listener/grant inventory procedure.
+   RESOLVED 2026-10-14: distributable form = package dir (local path; RUN4A/RUN14A pattern — `dist/v2/` is dependency-free by design, so a pilot-owned adapter dir bridges the host surface); plugin id = stable `dispatch` (verified: adapter import yields id `dispatch`, hasSetup true; `validatePackageDescriptor` errors []); config spelling = `{"package": "<abs dir>"}` with `options: {logDir, tag, workspaceRoot}` for dispatch, DIR-form `{"package": dir}` (no options) for AFT/Magic. Registered in `/Users/ryan/opencode/dispatch-pilot/config/opencode.json` (local paths only). GAP: descriptor declares CLI entry `dist/v2/cli.js`; file absent on disk — server entry is the load path, CLI entry unresolved. Build coupling: the pilot adapter imports the working-tree `/Users/ryan/opencode/dispatch/dist/v2/` (a local-build dependency; stable-copy consideration stands for the pilot's duration).
+4. **[AUTHORIZED 2026-10-13; CARRIED 2026-10-14] Carry compatible AFT/Magic versions.** Per PLAN.md:360-361 carry selected AFT/Magic versions compatible with the tested host. Carried 2026-10-14 per user decision (verbatim): AFT 0.59.0 + Magic 0.48.0 installed into `deps/node_modules` (`--legacy-peer-deps --ignore-scripts`; the legacy flag accepts the RECORDED peer skew `@opencode/plugin` 2.0.11 vs host 2.0.27, EARLY-SCOPE.md §2 — same shape as the lab's warned-through bun install). Versions verified on disk (2.0.27 / 0.59.0 / 0.48.0). Load re-verification against the pilot build stays a post-sign-in drill item (EARLY-SCOPE.md §4 ordering rule).
+5. **[AUTHORIZED 2026-10-13; PARTLY PREPARED 2026-10-14] Configure credentials/providers.** User decisions (verbatim): OpenCode Go sign-in ONLY (no Copilot); no paid search keys; Exa remote MCP (`mcp.servers.exa`, `type: remote`) as the zero-paid primary. Prepared: `mcp.servers.exa = {type: remote, url: https://mcp.exa.ai/mcp}` in the isolated config (URL = canonical endpoint candidate; no headers/keys — none recorded); ready-to-run user command (NOT run by agent — interactive): `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh && pilot-opencode auth login` then `pilot-opencode auth list` to confirm. No `model` key set pending sign-in. Per PLAN.md:367-368 nothing auto-copied or migrated. RECORDED EXCEPTION (G6-catalogs, this run): GitHub Copilot login SKIPPED per 2026-10-13 authorization — Copilot-backed catalog legs stay uncovered; recorded as exception, never as pass.
+6. **[PREPARED 2026-10-14, NOT RUN — sign-in blocks it] Verify before first real task.** Drill commands (`.tgo/dispatch-4mw.21/progress.md` 2026-10-14 entry): serve on 127.0.0.1:49375 with transient `OPENCODE_SERVER_PASSWORD`/`OPENCODE_PASSWORD` (never recorded) → load poll (`api plugin.list` until non-empty; E29 startup race — first query ~5s returns `data:[]`, re-poll ~5s × 12; expect 88 builtin + `dispatch` + `aft-opencode` + `opencode-magic-context`, all `active`) → gate health (`GET /` → 200) → teardown/revocation (stop recorded PID only; verify 49375 closed; revoke pilot-scoped grants + saved permissions; dir removal alone is NOT revocation, §5).
 
 ## 3. Candidate project criteria (+ named candidates)
 
@@ -42,7 +42,7 @@ Criteria (PLAN.md:319; PLAN.md:394-410):
 2. V1/TGO stays production; no concurrent hosts writing the same project (PLAN.md:417-420).
 3. Active work drained/cancelled/reconciled or checkpointed with owner + recovery procedure (PLAN.md:350-352).
 
-Named candidates: **none named in the plan or earlier records — OPEN QUESTION for the user** (propose 1–2 copied-workspace or exclusively-owned projects).
+Named candidates: **none named in the plan or earlier records — three 2026-10-14 candidates proposed in §7 (user selection OPEN)** (copied-workspace or exclusively-owned projects per criteria above).
 
 ## 4. Supervision protocol — watched metrics (F13-VH-05 / PRD:303-305)
 
@@ -83,3 +83,32 @@ Instrumentation is counters and logs only; nothing measured gates anything in v1
 | G5/G7 residuals (worktree_create 3x500; permission.evaluate gaps; nested executes; MCP catalog) + G10–G14 live gates (Phase-4 synthetic rehearsal only) | EARLY-RESULTS.md G5/G7/G10–G14 rows |
 
 OPEN QUESTION: pilot window length, task count, and which deferred legs are in-scope vs recorded exceptions for this pilot run.
+
+## 7. Candidate pilot projects (user picks one; proposed 2026-10-14)
+
+All candidates are fresh, purpose-built, exclusively owned by the pilot
+(PLAN.md:319 exclusive-ownership lane — no copied workspaces, no V1/TGO
+overlap), live under `/Users/ryan/opencode/dispatch-pilot/workspace/`, carry
+real features plus a test suite, and exercise the §4 watched metrics
+(refusals, resume decisions, verifier fails, repeat-call canary).
+
+1. **Pilot ledger CLI** — append/query tool over a JSONL task/lineage log
+   (record, list, filter by seat, verify hash chain).
+   Acceptance: `record` + `list --seat writer` + `verify` round-trip green;
+   suite ≥ 15 cases covering malformed-line and tamper legs; every mutation
+   gated by a Dispatch approval record.
+2. **Scoped workspace janitor** — dry-run-first cleanup (list candidates,
+   approve, sweep) confined to the pilot workspace with scope-throw on any
+   out-of-root path.
+   Acceptance: dry-run/list/sweep round-trip green incl. an out-of-scope
+   denial case; suite ≥ 12 cases; zero writes outside the pilot root
+   (verified by test).
+3. **Retrieval comparison harness** — Exa (remote MCP, keyless tier) vs local
+   fallback on a fixed question set; records citations, fallback disclosures,
+   and per-tier failure counters.
+   Acceptance: fixed 10-question set runs end-to-end; output carries
+   per-answer provenance (tier + citation or disclosure); suite ≥ 10 cases;
+   no paid-key path exercised.
+
+OPEN: user selection + pilot window length/task count + which deferred legs
+(§6 table) are in-scope vs recorded exceptions for this run.
