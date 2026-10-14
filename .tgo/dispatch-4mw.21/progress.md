@@ -185,3 +185,13 @@ No commits, no pushes, no production state touched.
   `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh && cd /Users/ryan/opencode/dispatch-pilot/workspace && pilot-opencode auth login`
 - Status: fixed locally; runbook §2 + this file; bd note; docs commit
   locally, no push.
+
+## 2026-10-14 legacy rename + post-sign-in drill (dispatch-4mw.21; EXECUTED — blocked at start)
+
+- Objective: (a) user-authorized legacy rename; (b) runbook §2.6 drill in pilot env from workspace cwd.
+- Touch set: `~/.opencode` → `~/.opencode.legacy` (outside repo, authorized); docs/v2-migration/PILOT-RUNBOOK.md (§2 drill entry); this file.
+- Decisions:
+  - Rename: `mv /Users/ryan/.opencode /Users/ryan/.opencode.legacy` — old path gone, new path present, 6 names intact (`.gitignore bin node_modules opencode.json package-lock.json package.json`); `~/.config/opencode` unaffected. Removes the discovered-legacy-config warning from future drill logs.
+  - Drill pre-check: `service status` = running (`http://127.0.0.1:49375`); 49375 held by pilot-owned PID 88920 (`serve --service`, elapsed 03:35) — likely the user's auth-login service. Foreground `serve --hostname 127.0.0.1 --port 49375` (transient PW, never recorded) failed verbatim: `Error: Failed to start server. Is port 49375 in use?` (recorded PID 93627 exited; log `dispatch-pilot/tmp/drill-serve-20261014.log` holds only this error, no secrets). Load poll, gate health, teardown NOT run — nothing fabricated. Nothing killed (88920 untouched); teardown no-op.
+- Blockers: drill rerun needs the user to stop the managed service first (or pick the runbook alternative — exercise the managed service itself). The §2 port arrangement (never concurrent; confirm `stopped` first) is CONFIRMED by this block.
+- Status: rename done; drill recorded verbatim in runbook §2; bd note appended; docs commit locally, no push.
