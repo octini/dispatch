@@ -64,6 +64,7 @@ draft are discovery pointers, not the complete experiment evidence packet.
 | E49 | RUN14A G2a exact-build rerun (2026-10-14): the Dispatch-shaped plugin LOADS (stable id dispatch verified); the env-scrub VALIDATED at the hook layer (both vars removed x3); the batteries 1-3 UNSCORED-from-seat honestly (exact gate denies shell UNKNOWN-SEAT before probes run); no OPEN, no fabricated PASS | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN14A-G2A-RERUN.md |
 | E50 | RUN15A runtime match (2026-10-14): the runtime match — 8/8 sampled categories MATCH the code's actual emissions (6 direct + 2 via the byte-identical RUN14A live lines); zero mismatches; the full-294 coverage = pre-pilot | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN15A-STRINGS-MATCH.md |
 | E51 | The STRINGS register (2026-10-14): 294 entries, 16 categories, 7 review points — the F13-VH-11 sign-off material | docs/v2-migration/STRINGS.md |
+| E52 | String sign-off (the user's 2026-10-13 word; the register = docs/v2-migration/STRINGS.md; the runtime match = RUN15A 8/8 sampled = MATCH; the F13-VH-11 = satisfied) | docs/v2-migration/STRINGS.md; docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN15A-STRINGS-MATCH.md |
 
 ## Source and runtime uncertainties
 
