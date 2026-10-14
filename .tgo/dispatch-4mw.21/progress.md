@@ -109,3 +109,39 @@ No commits, no pushes, no production state touched.
      (runbook §5).
 - Blockers: user sign-in pending; serve launch + drill deferred to
   post-sign-in. Status: installed + prepared; no commits; no secrets recorded.
+
+## 2026-10-14 pilot service-port fix (dispatch-4mw.21; auth-login collision)
+
+- Incident: user ran (pilot env) `pilot-opencode auth login`; managed
+  service tried the channel default and failed: `Managed service port
+  49374 on 127.0.0.1 is already in use by another process. Configure
+  another port with `opencode service set port <port>` and start the
+  service again.` (pilot log also records cause: `ServeError: Failed
+  to start server. Is port 49374 in use?`). Nothing killed.
+- Holder of 49374 (read-only `lsof -nP -iTCP:49374`): `opencode` PID
+  14755, user ryan, LISTEN on 127.0.0.1:49374, binary
+  `.../dispatch-v2-lab-4mw3/artifacts/.../bin/opencode` — a non-pilot
+  host, NOT the pilot (`service get` was `{}` so the default applied).
+  49375 verified free (`lsof -nP -iTCP:49375 -sTCP:LISTEN` empty).
+- Mechanism (`https://opencode.ai/v2/docs/cli/web/` Configure +
+  Standalone): `service set port <port>` pins the managed background
+  service's fixed port (changing a setting stops the service;
+  `service start` applies it); `serve` runs the SAME server in the
+  foreground. Same value allowed in config, never concurrently bound.
+- Arrangement (consistent with approved pilot service port 49375):
+  managed service owns 49375; the manual drill stays a foreground
+  `serve --hostname 127.0.0.1 --port 49375` that MUST run only while
+  `service status` = `stopped` (or use the managed service itself via
+  `service start` + `--server http://127.0.0.1:49375`). Runbook §2
+  items 2/6 updated accordingly.
+- Applied (pilot root only):
+  `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh &&
+  pilot-opencode service set port 49375` → persisted to pilot
+  `config/service.json = {"port": 49375}` (names/paths/ports only, no
+  secrets); `opencode.json` untouched. Verified: `service get` =
+  `{"port": 49375}`, `service get port` = `49375`, `service status`
+  = `stopped`, `--version` = `opencode v2.0.27`.
+- User retry (in the pilot env):
+  `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh && pilot-opencode auth login`
+- Status: fixed locally; docs committed per runbook entry; bd note
+  appended (or denial disclosed).
