@@ -145,3 +145,37 @@ No commits, no pushes, no production state touched.
   `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh && pilot-opencode auth login`
 - Status: fixed locally; docs committed per runbook entry; bd note
   appended (or denial disclosed).
+
+## 2026-10-14 pilot location-plugins fix (dispatch-4mw.21; auth-login ancestor leak)
+
+- Incident: user ran (pilot env) `pilot-opencode auth login` from
+  `/Users/ryan/opencode/tgo`; got `Location plugins did not finish
+  activating` then `Failed`. Service was on approved 49375 (PID 86909
+  pilot `serve --service`); 49374 still held by non-pilot lab host
+  (nothing killed).
+- Root cause (verified): `pilot-env.sh` redirects HOME/XDG_* but V2
+  merges cwd-ancestor `.opencode` configs. `debug config` workspace =
+  4 sources (pilot json + pilot dir + `/Users/ryan/.opencode/opencode.json`
+  + dir) vs clean `/private/tmp/pilot-clean-test` = 2 (pilot only).
+  Legacy ancestor (`plugin: ["trans-genderian-orchestra"]`,
+  `@opencode-ai/plugin 1.18.12`) is ancestor of everything under
+  `/Users/ryan/`; V2 loads it on V2 and fails verbatim:
+  `Plugin must export a default definition with an id and an effect or
+  setup function. (cause: SchemaError(Expected object at ["default"]))`.
+  `plugin.list` pre-fix: 92 total, 3 kept `active`, TGO `failed`.
+  No boundary var exists (global < project < `.opencode` dirs < inline;
+  git root does not stop the walk). File-level `-ID` cannot match the
+  ID-less failer; `-*` can.
+- Fix (pilot root only; `/Users/ryan/.opencode` untouched):
+  `pilot-env.sh` inline
+  `OPENCODE_CONFIG_CONTENT='{"plugins":["-*","opencode.*","dispatch","aft-opencode","opencode-magic-context"]}'`;
+  pilot `opencode.json` unchanged. Restart from workspace: stop →
+  49375 free → start (new PID) → poll (E29 race) = 91 total,
+  `dispatch`/`aft-opencode`/`opencode-magic-context` `active`,
+  `failed` none; `auth list` exit 0 from workspace/clean/tgo.
+  Logs still show the disabled TGO load warning per location boot;
+  clean elimination = user renames/removes legacy dir (flagged, not ours).
+- User retry (pilot env, workspace cwd):
+  `source /Users/ryan/opencode/dispatch-pilot/pilot-env.sh && cd /Users/ryan/opencode/dispatch-pilot/workspace && pilot-opencode auth login`
+- Status: fixed locally; runbook §2 + this file; bd note; docs commit
+  locally, no push.
