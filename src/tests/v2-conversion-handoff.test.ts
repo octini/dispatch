@@ -69,6 +69,8 @@ function installed(): InstallRecord {
   return {
     tag: "v1.2.0",
     sha: "abc123fullsha",
+    installedTag: "v1.2.0",
+    installedSha: "abc123fullsha",
     installedAt: "t0",
     selfUpdateEnabled: true,
     keptPrior: { tag: "v1.1.0", sha: "priorsha" },

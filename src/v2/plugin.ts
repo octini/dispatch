@@ -86,6 +86,7 @@ import {
   type TrackerIssue,
 } from "./tracker.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
+import { DISPATCH_PLUGIN_ID } from "./server-package.js";
 
 /** Minimal structural surface the V2 host plugin context must provide. */
 export interface DispatchHostContext {
@@ -495,3 +496,31 @@ export async function setupDispatchPlugin(
 /** Convenience re-export for the approval-issuing path (Dispatcher only). */
 export type { ApprovalRecord };
 export { issueApproval };
+
+/**
+ * Phase-5 runtime-reachability entry: the host-loadable plugin definition.
+ *
+ * Authority: PLAN section 8, Phase 5 (isolated supervised pilot) +
+ * PLAN section 4 (stable-ID V2 server plugin) + server-package.ts
+ * (DISPATCH_PLUGIN_ID, the stable-ID owner). The real `@opencode/plugin`
+ * one-line `Plugin.define` wrapper passes this definition through at
+ * build; `define` stays structurally typed here so the module remains
+ * dependency-free and the load path is exercisable in a fixture.
+ * Pi-era src/ is untouched; the port is additive.
+ */
+export interface DispatchPluginDefinition {
+  readonly id: string;
+  readonly setup: (ctx: DispatchHostContext) => Promise<void>;
+}
+
+export function defineDispatchPlugin(
+  define: (definition: DispatchPluginDefinition) => unknown,
+  registry: GrantRegistry,
+  workspaceRoot: string,
+  services?: DispatchServiceBindings,
+): unknown {
+  return define({
+    id: DISPATCH_PLUGIN_ID,
+    setup: (ctx) => setupDispatchPlugin(ctx, registry, workspaceRoot, services),
+  });
+}

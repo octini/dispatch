@@ -54,10 +54,19 @@ export interface UpdateLogEntry {
   at: string;
 }
 
-/** Install record: tag + FULL COMMIT SHA pinned at install (F6-PD-03). */
+/**
+ * Install record (F6-PD-03, installed-vs-pin separation): tag + sha are the
+ * PINNED target (the reconciliation target; the staged-update verification
+ * authority); installedTag + installedSha are the CURRENTLY-INSTALLED
+ * version (the never-downgrade + current-version comparison authority).
+ * Fresh installs record installed == pin; only the manual bump advances the
+ * pin past installed, and only activation reconciles installed to the pin.
+ */
 export interface InstallRecord {
   tag: string;
   sha: string;
+  installedTag: string;
+  installedSha: string;
   installedAt: string;
   selfUpdateEnabled: boolean;
   keptPrior: KeptPrior | null;
@@ -129,6 +138,8 @@ export function recordInstall(input: {
     record: {
       tag: input.tag,
       sha: input.observedSha,
+      installedTag: input.tag,
+      installedSha: input.observedSha,
       installedAt: input.at,
       selfUpdateEnabled: true,
       keptPrior: null,
@@ -152,9 +163,11 @@ export function checkDrift(recordedSha: string, liveSha: string): UpdateOutcome 
 }
 
 /**
- * F6Q2 versioning: the manual bump ADVANCES the pin (notify-only path); the
- * self-update RECONCILES to the pin and never advances beyond it. A bump
- * re-verifies: mismatch REFUSES (F6-PD-03).
+ * F6Q2 versioning: the manual bump ADVANCES the pin (tag + sha) past the
+ * installed version (notify-only path); installedTag + installedSha stay put
+ * until activation reconciles them. The self-update RECONCILES to the pin
+ * and never advances beyond it. A bump re-verifies: mismatch REFUSES
+ * (F6-PD-03).
  */
 export function bumpPin(
   record: InstallRecord,
@@ -171,7 +184,7 @@ export function bumpPin(
   return {
     record: {
       ...record,
-      keptPrior: { tag: record.tag, sha: record.sha },
+      keptPrior: { tag: record.installedTag, sha: record.installedSha },
       tag: input.newTag,
       sha: input.observedSha,
       updateLog: [...record.updateLog, { from: record.tag, to: input.newTag, trigger: "manual-bump", at: input.at }],
@@ -179,7 +192,7 @@ export function bumpPin(
   };
 }
 
-/** Self-update reconciliation target: the pin only, never beyond it. */
+/** Self-update reconciliation target: the pin (tag + sha) only, never beyond it. */
 export function reconcileTarget(record: InstallRecord): { tag: string; sha: string } {
   return { tag: record.tag, sha: record.sha };
 }
@@ -222,25 +235,29 @@ export function stageUpdate(input: StageInput): StageResult {
     const reason = "channel outage: current state kept, warned; never a partial install (F6 §7.7)";
     return { record, outcome: { verdict: "warned", reason, disclosure: reason } };
   }
-  if (compareVersions(input.stagedTag, record.tag) < 0) {
-    const reason = `downgrade refused: staged ${input.stagedTag} older than current ${record.tag} (F6-PD-05; sole carve-out is the explicit user revert)`;
+  if (compareVersions(input.stagedTag, record.installedTag) < 0) {
+    const reason = `downgrade refused: staged ${input.stagedTag} older than current ${record.installedTag} (F6-PD-05; sole carve-out is the explicit user revert)`;
     return { record, outcome: { verdict: "refused", reason, disclosure: reason } };
   }
-  if (compareVersions(input.stagedTag, record.tag) === 0) {
+  // No-op only when installed already equals the pin: staged == installed == pin.
+  // A pin advanced past installed with a staged candidate equal to installed
+  // must NOT return "already reconciled to the pin" — the pin is pending —
+  // so it falls through to the SHA-mismatch warn path below (F6-Q2).
+  if (compareVersions(input.stagedTag, record.installedTag) === 0 && record.tag === record.installedTag) {
     return {
       record,
       outcome: { verdict: "no-op", reason: "already reconciled to the pin; self-update never advances (F6-Q2)", disclosure: "" },
     };
   }
-  // OPEN (commit-gate review): the staged SHA verifies against record.sha (the
-  // installed-tag pin), so a real newer tag — which always carries a different
-  // SHA — warns/keeps-current here. Installed-tag vs pin-tag separation needs
-  // the build-binding decision; the spec's literal reading is supported as-is.
+  // Installed-vs-pin separation (F6-PD-03/04): the staged SHA verifies against
+  // record.sha — the PIN SHA, the update's target — while the version
+  // comparison above runs against installedTag — the CURRENT version. A staged
+  // candidate matching the pin stages; anything else warns/keeps-current.
   if (!input.stagedBytesMatchRecordedSha || !verifySha(input.stagedSha, record.sha)) {
     const reason = "staged version failed pre-swap SHA verification: current kept, warned; install never bricked (F6-PD-04/05)";
     const kept: InstallRecord = {
       ...record,
-      updateLog: [...record.updateLog, { from: record.tag, to: input.stagedTag, trigger: `${input.trigger} (verify-failed, kept-current)`, at: input.at }],
+      updateLog: [...record.updateLog, { from: record.installedTag, to: input.stagedTag, trigger: `${input.trigger} (verify-failed, kept-current)`, at: input.at }],
     };
     return {
       record: kept,
@@ -251,15 +268,15 @@ export function stageUpdate(input: StageInput): StageResult {
   // the staged bytes live in the staging slot only (F6-PD-04).
   const staged: InstallRecord = {
     ...record,
-    updateLog: [...record.updateLog, { from: record.tag, to: input.stagedTag, trigger: input.trigger, at: input.at }],
+    updateLog: [...record.updateLog, { from: record.installedTag, to: input.stagedTag, trigger: input.trigger, at: input.at }],
   };
   if (input.midSession) {
-    const reason = `staged ${input.stagedTag}: activation deferred to next restart; current session finishes on ${record.tag} (F6-PD-04)`;
+    const reason = `staged ${input.stagedTag}: activation deferred to next restart; current session finishes on ${record.installedTag} (F6-PD-04)`;
     return { record: staged, outcome: { verdict: "staged", reason, disclosure: reason } };
   }
   return {
     record: staged,
-    outcome: { verdict: "staged", reason: `staged ${input.stagedTag}: activates at next restart (F6-PD-04)`, disclosure: `staged ${input.stagedTag} from ${record.tag} via ${input.trigger} (F6-PD-04)` },
+    outcome: { verdict: "staged", reason: `staged ${input.stagedTag}: activates at next restart (F6-PD-04)`, disclosure: `staged ${input.stagedTag} from ${record.installedTag} via ${input.trigger} (F6-PD-04)` },
   };
 }
 
@@ -276,9 +293,10 @@ export function activateStaged(
     const reason = "activation refused mid-session: next restart only (F6-PD-04)";
     return { verdict: "refused", reason, disclosure: reason };
   }
-  // OPEN (commit-gate review, see stageUpdate note): pre-swap re-verifies the
-  // staged SHA against record.sha; the installed-tag vs pin-tag separation
-  // needs the build-binding decision.
+  // Pre-swap re-verifies the staged SHA against record.sha (the PIN SHA,
+  // F6-PD-04); then activation reconciles installed to the staged version and
+  // the pin follows, restoring installed == pin. The replaced installed
+  // version becomes the ONE kept prior (F6-PD-05).
   if (!verifySha(staged.sha, record.sha)) {
     const reason = "activation refused: staged SHA no longer matches the recorded SHA (F6-PD-04 pre-swap)";
     return { verdict: "refused", reason, disclosure: reason };
@@ -286,8 +304,11 @@ export function activateStaged(
   return {
     record: {
       ...record,
-      keptPrior: { tag: record.tag, sha: record.sha },
+      keptPrior: { tag: record.installedTag, sha: record.installedSha },
       tag: staged.tag,
+      sha: staged.sha,
+      installedTag: staged.tag,
+      installedSha: staged.sha,
       consecutiveFailures: 0,
       parked: false,
     },
@@ -315,12 +336,14 @@ export function userRevert(
   return {
     record: {
       ...record,
-      keptPrior: { tag: record.tag, sha: record.sha },
+      keptPrior: { tag: record.installedTag, sha: record.installedSha },
       tag: prior.tag,
       sha: prior.sha,
+      installedTag: prior.tag,
+      installedSha: prior.sha,
       consecutiveFailures: 0,
       parked: false,
-      updateLog: [...record.updateLog, { from: record.tag, to: prior.tag, trigger: "explicit-user-revert", at: input.at }],
+      updateLog: [...record.updateLog, { from: record.installedTag, to: prior.tag, trigger: "explicit-user-revert", at: input.at }],
     },
   };
 }
@@ -350,12 +373,14 @@ export function healthGate(record: InstallRecord, input: { healthy: boolean; at:
     const prior = record.keptPrior;
     const reverted: InstallRecord = {
       ...record,
-      keptPrior: { tag: record.tag, sha: record.sha },
+      keptPrior: { tag: record.installedTag, sha: record.installedSha },
       tag: prior.tag,
       sha: prior.sha,
+      installedTag: prior.tag,
+      installedSha: prior.sha,
       consecutiveFailures: failures,
       parked: false,
-      updateLog: [...record.updateLog, { from: record.tag, to: prior.tag, trigger: "automatic-revert (BQ8, disclosed)", at: input.at }],
+      updateLog: [...record.updateLog, { from: record.installedTag, to: prior.tag, trigger: "automatic-revert (BQ8, disclosed)", at: input.at }],
     };
     return {
       record: reverted,
@@ -445,21 +470,20 @@ export function runStartupCheck(input: StartupCheckInput): StartupCheck {
   const drift = checkDrift(record.sha, input.liveSha);
   if (input.liveTag !== null && compareVersions(input.liveTag, record.tag) > 0) {
     if (input.staged === null) {
-      const reason = `update available: ${input.liveTag} newer than installed ${record.tag}; no staged candidate presented — nothing staged, current kept (F6-PD-04)`;
+      const reason = `update available: ${input.liveTag} newer than pinned ${record.tag}; no staged candidate presented — nothing staged, current kept (F6-PD-04)`;
       return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };
     }
     // Purity split (BAND-F6-PURITY): the check verifies only — version
     // ordering, recorded-SHA match, staged-bytes integrity — and returns the
     // input record UNTOUCHED (no staging writes, no log appends). Staging
     // runs in stageUpdate on the activation path, which re-verifies pre-swap.
-    if (compareVersions(input.staged.tag, record.tag) < 0) {
-      const reason = `downgrade refused: staged ${input.staged.tag} older than current ${record.tag} (F6-PD-05; sole carve-out is the explicit user revert)`;
+    if (compareVersions(input.staged.tag, record.installedTag) < 0) {
+      const reason = `downgrade refused: staged ${input.staged.tag} older than current ${record.installedTag} (F6-PD-05; sole carve-out is the explicit user revert)`;
       return { record, outcome: { verdict: "refused", reason, disclosure: reason }, drift };
     }
-    // OPEN (commit-gate review, see stageUpdate note): the staged SHA verifies
-    // against record.sha (the installed-tag pin); a real newer tag with a
-    // different SHA warns/keeps-current. Installed-tag vs pin-tag separation
-    // needs the build-binding decision.
+    // Installed-vs-pin separation (see stageUpdate note): the staged SHA
+    // verifies against record.sha (the PIN SHA); the version comparison above
+    // runs against installedTag (the CURRENT version).
     if (!input.staged.bytesMatch || !verifySha(input.staged.sha, record.sha)) {
       const reason = `staged ${input.staged.tag} failed pre-swap verification: current kept, warned; check performs no writes — nothing staged, nothing logged (F6-PD-04)`;
       return { record, outcome: { verdict: "warned", reason, disclosure: reason }, drift };

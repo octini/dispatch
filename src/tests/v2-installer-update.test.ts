@@ -105,6 +105,8 @@ function installed(over: Partial<InstallRecord> = {}): InstallRecord {
   return {
     tag: "v1.2.0",
     sha: "abc123fullsha",
+    installedTag: "v1.2.0",
+    installedSha: "abc123fullsha",
     installedAt: "2026-09-28T00:00:00Z",
     selfUpdateEnabled: true,
     keptPrior: null,
@@ -487,6 +489,7 @@ describe("V2 self-update install path + SHA sole authority (F6-PD-01/03)", () =>
     assert.equal(verifySha("s", "t"), false);
     const ok = recordInstall({ tag: "v1.2.0", claimedSha: "abc", observedSha: "abc", at: "t" });
     assert.ok("record" in ok && ok.record.sha === "abc");
+    assert.ok("record" in ok && ok.record.installedSha === "abc" && ok.record.installedTag === "v1.2.0");
     const bad = recordInstall({ tag: "v1.2.0", claimedSha: "abc", observedSha: "xyz", at: "t" });
     assert.ok(!("record" in bad) && bad.verdict === "refused");
     assert.ok(bad.disclosure.length > 0);
@@ -503,20 +506,73 @@ describe("V2 self-update install path + SHA sole authority (F6-PD-01/03)", () =>
 });
 
 describe("V2 self-update staging-and-swap (F6-PD-04)", () => {
-  // NOTE (commit-gate review): the stagedSha: rec.sha fixtures below encode an
-  // unreachable real-world state — a real newer tag always carries a different
-  // SHA, which warns/keeps-current against record.sha. The synthetic leg passes
-  // only here.
-  it("pre-swap SHA verification stages; mid-session defers to next restart", () => {
+  // Installed-vs-pin separation: a fresh record has installed == pin, so a
+  // staged candidate equal to both is the reachable no-update case; the
+  // update path runs on a bump-advanced pin (installed != pin).
+  function bumped(): InstallRecord {
+    const out = bumpPin(installed(), { newTag: "v1.3.0", claimedSha: "newsha123", observedSha: "newsha123", at: "t", userApproved: true });
+    assert.ok("record" in out);
+    return out.record;
+  }
+
+  it("installed == pin stages nothing: the sha-equal candidate is the reachable no-update case", () => {
     const rec = installed();
     const r = stageUpdate({
-      record: rec, stagedTag: "v1.3.0", stagedSha: rec.sha,
+      record: rec, stagedTag: "v1.2.0", stagedSha: rec.sha,
+      stagedBytesMatchRecordedSha: true, midSession: false,
+      channelReachable: true, trigger: "startup-check", at: "t",
+    });
+    assert.equal(r.outcome.verdict, "no-op");
+    assert.match(r.outcome.reason, /already reconciled to the pin/);
+    assert.equal(r.record, rec);
+  });
+
+  it("pin advanced past installed with the staged candidate equal to installed: mismatch warn, never the false reconciled no-op", () => {
+    const rec = bumped();
+    assert.notEqual(rec.tag, rec.installedTag);
+    const r = stageUpdate({
+      record: rec, stagedTag: rec.installedTag, stagedSha: rec.installedSha,
+      stagedBytesMatchRecordedSha: true, midSession: false,
+      channelReachable: true, trigger: "startup-check", at: "t",
+    });
+    assert.equal(r.outcome.verdict, "warned");
+    assert.match(r.outcome.reason, /pre-swap SHA verification/);
+    assert.doesNotMatch(r.outcome.reason, /already reconciled to the pin/);
+    assert.equal(r.record.installedTag, "v1.2.0");
+  });
+
+  it("installed != pin with the staged SHA matching the pin: the update stages; mid-session defers to next restart", () => {
+    const rec = bumped();
+    assert.equal(rec.installedTag, "v1.2.0");
+    const mid = stageUpdate({
+      record: rec, stagedTag: "v1.3.0", stagedSha: "newsha123",
       stagedBytesMatchRecordedSha: true, midSession: true,
       channelReachable: true, trigger: "startup-check", at: "t",
     });
-    assert.equal(r.outcome.verdict, "staged");
-    assert.match(r.outcome.disclosure, /next restart/);
-    assert.equal(rec.tag, "v1.2.0");
+    assert.equal(mid.outcome.verdict, "staged");
+    assert.match(mid.outcome.disclosure, /next restart/);
+    assert.match(mid.outcome.disclosure, /v1\.2\.0/);
+    assert.equal(mid.record.installedTag, "v1.2.0");
+    const next = stageUpdate({
+      record: rec, stagedTag: "v1.3.0", stagedSha: "newsha123",
+      stagedBytesMatchRecordedSha: true, midSession: false,
+      channelReachable: true, trigger: "startup-check", at: "t",
+    });
+    assert.equal(next.outcome.verdict, "staged");
+    assert.match(next.outcome.reason, /activates at next restart/);
+  });
+
+  it("installed != pin with the staged SHA mismatching the pin: refused, current kept with warn + logged old→new attempt", () => {
+    const rec = bumped();
+    const r = stageUpdate({
+      record: rec, stagedTag: "v1.3.0", stagedSha: "wrong-sha",
+      stagedBytesMatchRecordedSha: true, midSession: false,
+      channelReachable: true, trigger: "startup-check", at: "t",
+    });
+    assert.equal(r.outcome.verdict, "warned");
+    assert.equal(r.record.installedTag, "v1.2.0");
+    assert.equal(r.record.updateLog.length, 2);
+    assert.ok(r.outcome.disclosure.length > 0);
   });
 
   it("corrupt staged bytes keep the current version with warn + logged old→new attempt", () => {
@@ -557,6 +613,9 @@ describe("V2 self-update staging-and-swap (F6-PD-04)", () => {
     const next = activateStaged(rec, { tag: "v1.3.0", sha: rec.sha }, { midSession: false, at: "t" });
     assert.ok("record" in next && next.record.tag === "v1.3.0");
     assert.deepEqual(next.record.keptPrior, { tag: "v1.2.0", sha: rec.sha });
+    assert.equal(next.record.installedTag, "v1.3.0");
+    assert.equal(next.record.installedSha, rec.sha);
+    assert.equal(next.record.sha, rec.sha);
   });
 });
 
@@ -601,7 +660,11 @@ describe("V2 self-update never-downgrade + sole carve-out + BQ8 (F6-PD-05)", () 
     assert.ok(!("record" in noWord) && noWord.verdict === "refused");
     const ok = bumpPin(rec, { newTag: "v1.3.0", claimedSha: "a", observedSha: "a", at: "t", userApproved: true });
     assert.ok("record" in ok && ok.record.tag === "v1.3.0");
+    assert.ok("record" in ok && ok.record.installedTag === "v1.2.0" && ok.record.installedSha === rec.sha);
+    assert.ok("record" in ok);
+    assert.deepEqual(ok.record.keptPrior, { tag: "v1.2.0", sha: rec.sha });
     assert.deepEqual(reconcileTarget(rec), { tag: "v1.2.0", sha: rec.sha });
+    assert.deepEqual(reconcileTarget(ok.record), { tag: "v1.3.0", sha: "a" });
   });
 });
 
@@ -687,8 +750,6 @@ describe("V2 self-update startup check at load (F6-PD-04/05)", () => {
   });
 
   it("newer versions verify without staging writes: the check stays pure", () => {
-    // NOTE (commit-gate review): liveSha: rec.sha with a newer liveTag is the
-    // same unreachable synthetic state as the staging-and-swap block above.
     const warned = check({ liveTag: "v1.3.0", liveSha: "abc123fullsha" });
     assert.equal(warned.outcome.verdict, "warned");
     assert.match(warned.outcome.disclosure, /nothing staged/);
@@ -703,5 +764,22 @@ describe("V2 self-update startup check at load (F6-PD-04/05)", () => {
       assert.equal(out.record, rec);
       assert.deepEqual(rec.updateLog, []);
     }
+  });
+
+  it("pin advanced past installed: staged matching the pin verifies, mismatching warns, older refuses — all pure", () => {
+    const bumpedOut = bumpPin(installed(), { newTag: "v1.3.0", claimedSha: "newsha123", observedSha: "newsha123", at: "t", userApproved: true });
+    assert.ok("record" in bumpedOut);
+    const rec = bumpedOut.record;
+    const base = { record: rec, liveTag: "v1.4.0", liveSha: "livesha", staged: null as { tag: string; sha: string; bytesMatch: boolean } | null, channelReachable: true, midSession: true, trigger: "load-check", at: "t" };
+    const good = runStartupCheck({ ...base, staged: { tag: "v1.3.0", sha: "newsha123", bytesMatch: true } });
+    assert.equal(good.outcome.verdict, "warned");
+    assert.match(good.outcome.disclosure, /verified against the pin/);
+    const bad = runStartupCheck({ ...base, staged: { tag: "v1.3.0", sha: "wrong-sha", bytesMatch: true } });
+    assert.equal(bad.outcome.verdict, "warned");
+    assert.match(bad.outcome.disclosure, /failed pre-swap verification/);
+    const old = runStartupCheck({ ...base, staged: { tag: "v1.1.0", sha: "newsha123", bytesMatch: true } });
+    assert.equal(old.outcome.verdict, "refused");
+    for (const out of [good, bad, old]) assert.equal(out.record, rec);
+    assert.equal(rec.updateLog.length, 1);
   });
 });
