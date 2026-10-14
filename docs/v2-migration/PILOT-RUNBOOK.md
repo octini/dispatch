@@ -116,3 +116,12 @@ real features plus a test suite, and exercise the §4 watched metrics
 
 OPEN: user selection + pilot window length/task count + which deferred legs
 (§6 table) are in-scope vs recorded exceptions for this run.
+
+SELECTED 2026-10-14 (user): candidate #1 Pilot ledger CLI.
+Scaffolded 2026-10-14 (ticket dispatch-4mw.21):
+`/Users/ryan/opencode/dispatch-pilot/workspace/pilot-ledger/` — minimal TS
+(bun 1.3.14 + TS 5.9.3), src/index.ts, 1 placeholder test (green), README
+with brief + acceptance + 13-task backlog; own git repo, initial commit
+`b42136f` (local). No beads init in the project (first-run bootstrap is
+pilot evidence). Pilot window length/task count + deferred-leg scoping
+stay OPEN.

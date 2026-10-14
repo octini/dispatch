@@ -49,6 +49,12 @@ No commits, no pushes, no production state touched.
 - Decisions: exit floor scoped to §4 items 1-7 per F13-VH-05, item-8/BQ4 NEVER gate per VH-06/07; RUN9A §§5,7,8.7 / RUN11A §6 + EARLY-RESULTS:17 / RUN15A §§3,8 pointers; PLAN:367-368 exact quote, dropped "blindly"; whitespace fix :31 for clean check.
 - Blockers: none. Status: committed da5ed26; bd note appended; Horowitz READY.
 
+## 2026-10-14 pilot project scaffold (candidate #1, user-selected)
+- Objective: scaffold Pilot ledger CLI + task backlog per spec; record-only docs.
+- Touch set: pilot workspace `pilot-ledger/` (own repo, commit b42136f); docs/v2-migration/PILOT-RUNBOOK.md §7 (+9 selection record); this file.
+- Decisions: minimal scaffold only (TS src entry, 1 placeholder test green, README brief + acceptance + 13-task backlog across feature/test/docs/research/refactor); no beads init in project (first-run bootstrap = pilot evidence); bun 1.3.14 + TS 5.9.3 installed.
+- Blockers: none. Status: scaffold committed in its own repo (local); dispatch-repo docs commit pending; window length + deferred-leg scoping stay OPEN.
+
 ## 2026-10-14 pilot install (dispatch-4mw.21; user-authorized 2026-10-13, Copilot-login exception)
 
 - Objective: execute PILOT-RUNBOOK §2 install steps into the isolated root.
