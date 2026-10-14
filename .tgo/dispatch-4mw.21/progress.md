@@ -195,3 +195,14 @@ No commits, no pushes, no production state touched.
   - Drill pre-check: `service status` = running (`http://127.0.0.1:49375`); 49375 held by pilot-owned PID 88920 (`serve --service`, elapsed 03:35) — likely the user's auth-login service. Foreground `serve --hostname 127.0.0.1 --port 49375` (transient PW, never recorded) failed verbatim: `Error: Failed to start server. Is port 49375 in use?` (recorded PID 93627 exited; log `dispatch-pilot/tmp/drill-serve-20261014.log` holds only this error, no secrets). Load poll, gate health, teardown NOT run — nothing fabricated. Nothing killed (88920 untouched); teardown no-op.
 - Blockers: drill rerun needs the user to stop the managed service first (or pick the runbook alternative — exercise the managed service itself). The §2 port arrangement (never concurrent; confirm `stopped` first) is CONFIRMED by this block.
 - Status: rename done; drill recorded verbatim in runbook §2; bd note appended; docs commit locally, no push.
+
+## 2026-10-14 post-sign-in drill rerun (dispatch-4mw.21; EXECUTED against running managed service)
+- Objective: §2.6 drill vs running service (no new launch) + window/deferred-leg settlement + §2.6 as EXECUTED.
+- Touch set: docs/v2-migration/PILOT-RUNBOOK.md (§2 drill entry + §6/§7 settlement); this file.
+- Decisions:
+  - Holder read-only: `88920 /Users/ryan/opencode/dispatch-pilot/artifacts/cli-darwin-arm64-2.0.27/bin/opencode serve --service`, LISTEN on 49375; not raw-killed.
+  - Load poll: first `api plugin.list` `data:[]`, re-polls 91 total (88 builtin + dispatch/aft-opencode/opencode-magic-context), all active, zero failed.
+  - Gate health: `GET /` → 200; `GET /api/session` unauthenticated → 401 (auth enforced); trusted `api session.list` exit 0 (`data:[]`). Basic-auth 200 NOT run — password lives in the user's flow, not recoverable without credential stores; no secrets recorded.
+  - Teardown via `pilot-opencode service stop` → `stopped`; 49375 closed (lsof empty, ps 88920 gone, curl 000/exit 7). Revocation/teardown path VALIDATED.
+  - Settlement per user 2026-10-14 approval: window two weeks / ~10-15 tasks; in-scope (G6 Go catalog; G8 search chain + quotas; full-294 strings as exercised; live multimodal ≥1 image; statusline/TUI visibility; G5/G7 residuals); exceptions (Copilot-backed G6 legs; G10-G14 live gates; paid lanes).
+- Blockers: none. Status: recorded; docs commit locally, no push.
