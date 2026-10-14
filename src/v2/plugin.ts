@@ -21,7 +21,71 @@ import {
   type AuthorityQuery,
 } from "./authority-gate.js";
 import { issueApproval, type ApprovalRecord, type GrantRegistry } from "./task-registry.js";
-import { DISPATCH_SEATS } from "./seats.js";
+import {
+  validateEnvelope,
+  type DelegationEnvelope,
+  type DelegationRegistry,
+  type ResumeCheck,
+  type ResumeContext,
+  type SessionIdentity,
+} from "./delegation.js";
+import {
+  authorizeMutation,
+  type BeadOperationLedger,
+  type MutationRequest,
+} from "./beads.js";
+import {
+  decideTrigger,
+  type CouncilRegistry,
+  type CouncilRunRecord,
+  type TriggerInput,
+} from "./review.js";
+import {
+  checkAdmissionContract,
+  gateArchivePromotion,
+  resolvePosture,
+  searchRecall,
+  assertZeroSidecars,
+  type MemoryEntry,
+  type StagedEntry,
+} from "./memory-context.js";
+import {
+  boundSnippet,
+  nextTier,
+  recordFailure,
+  resolveExhaustion,
+  resolvePaidRoute,
+  seatRetrievalAccess,
+  stampEvidence,
+  SEARCH_CHAIN,
+  type PlanCriticality,
+  type RetrievalOp,
+} from "./retrieval.js";
+import {
+  checkPromptCoreBudget,
+  rosterFor,
+  seatSkillMetadata,
+} from "./skills.js";
+import {
+  assertSandwich,
+  countWords,
+  lintProse,
+  sandwichPrompt,
+  STYLE_CORE,
+  STYLE_CORE_WORDS,
+  type LintSpan,
+} from "./style.js";
+import {
+  buildSeekerConsult,
+  stampDescription,
+  type VisionProvenance,
+} from "./vision.js";
+import {
+  buildBoard,
+  buildStatusline,
+  type TrackerIssue,
+} from "./tracker.js";
+import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 
 /** Minimal structural surface the V2 host plugin context must provide. */
 export interface DispatchHostContext {
@@ -114,6 +178,254 @@ function decidePermission(
 }
 
 /**
+ * Service registries bound at build (PLAN section 8, Phase-3 exit clause:
+ * every exposed service has a production caller and durable effects).
+ * Fields stay optional so binding lands in slices; absent registries keep
+ * prior hook behavior unchanged.
+ */
+export interface DispatchServiceBindings {
+  readonly delegation?: DelegationRegistry;
+  readonly beads?: BeadOperationLedger;
+  readonly council?: CouncilRegistry;
+}
+
+/**
+ * Route one tool call through the bound service kernels. Each present
+ * payload invokes its module's function; each state mutation records its
+ * snapshot to the decision log (caller-owned durability, mirroring the
+ * grant serialize/restore pattern). Stateless kernels (memory, retrieval,
+ * skills, style, vision, tracker) need no registry: their durable effect
+ * is the decision-log line itself. Routing never throws: the scope throw
+ * above owns fail-closed, this path is fail-logged per RUN5A4.
+ */
+function routeServiceToolCall(
+  event: ToolExecuteEvent,
+  services: DispatchServiceBindings | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): void {
+  const attempt = (refusedKind: string, fn: () => void): void => {
+    try {
+      fn();
+    } catch (err) {
+      log(refusedKind, { reason: err instanceof Error ? err.message : String(err) });
+    }
+  };
+  try {
+    const input = event.input;
+    const hostSessionId = input["hostSessionId"];
+    const sessionId = typeof hostSessionId === "string" ? hostSessionId : undefined;
+
+    const delegation = services?.delegation;
+    if (delegation !== undefined) {
+      const envelope = input["delegationEnvelope"] as DelegationEnvelope | undefined;
+      if (envelope !== undefined) {
+        if (sessionId === undefined) {
+          log("delegation.envelope.rejected", {
+            reason: "DELEG-NO-IDENTITY: envelope without hostSessionId is never a silent no-op",
+          });
+        } else {
+          const errors = validateEnvelope(envelope);
+          if (errors.length > 0) {
+            log("delegation.envelope.rejected", { hostSessionId: sessionId, errors });
+          } else {
+            const identity = input["sessionIdentity"] as SessionIdentity | undefined;
+            const resumeContext = input["resumeContext"] as ResumeContext | undefined;
+            if (identity === undefined || resumeContext === undefined) {
+              log("delegation.envelope.rejected", {
+                hostSessionId: sessionId,
+                reason: "DELEG-NO-IDENTITY: envelope without sessionIdentity/resumeContext is never a silent no-op",
+                missing: [
+                  ...(identity === undefined ? ["sessionIdentity"] : []),
+                  ...(resumeContext === undefined ? ["resumeContext"] : []),
+                ],
+              });
+            } else {
+              attempt("delegation.register.refused", () => {
+                const result = delegation.register(sessionId, envelope, identity, resumeContext);
+                log("delegation.registered", { hostSessionId: sessionId, ...result });
+                if (result.registered) log("delegation.snapshot", { snapshot: delegation.snapshot() });
+              });
+            }
+          }
+        }
+      }
+      const resumeCheck = input["resumeCheck"] as ResumeCheck | undefined;
+      if (resumeCheck !== undefined && sessionId !== undefined) {
+        attempt("delegation.resume.refused", () => {
+          const verdict = delegation.canResume(sessionId, resumeCheck);
+          log("delegation.resume", { hostSessionId: sessionId, ...verdict });
+        });
+      }
+    }
+
+    const beads = services?.beads;
+    if (beads !== undefined) {
+      const mutation = input["beadMutation"] as MutationRequest | undefined;
+      if (mutation !== undefined) {
+        const verdict = authorizeMutation(mutation);
+        log("beads.mutation", { ...verdict });
+        const operationId = input["beadOperationId"];
+        if (verdict.allowed && typeof operationId === "string" && operationId.length > 0) {
+          attempt("beads.operation.refused", () => {
+            const recorded = beads.begin(operationId);
+            log("beads.operation", { operationId, ...recorded });
+            log("beads.snapshot", { snapshot: beads.snapshot() });
+          });
+        }
+      }
+    }
+
+    {
+      const council = services?.council;
+      if (council !== undefined) {
+        const trigger = input["councilTrigger"] as TriggerInput | undefined;
+        if (trigger !== undefined) {
+          const decision = decideTrigger(trigger);
+          log("council.trigger", { ...decision });
+        }
+        const run = input["councilRun"] as CouncilRunRecord | undefined;
+        if (run !== undefined) {
+          attempt("council.recorded.refused", () => {
+            const recorded = council.recordRun(run);
+            log("council.recorded", { caseId: run.caseId, ...recorded });
+            if (recorded.recorded) log("council.snapshot", { snapshot: council.snapshot() });
+          });
+        }
+      }
+    }
+
+    const staged = input["vaultStage"] as StagedEntry | undefined;
+    if (staged !== undefined) {
+      attempt("memory.admission.refused", () => {
+        const contract = checkAdmissionContract(staged);
+        log("memory.admission", { ...contract });
+      });
+    }
+    const recall = input["vaultRecall"] as
+      | { entries: MemoryEntry[]; query: string }
+      | undefined;
+    if (recall !== undefined && Array.isArray(recall.entries) && typeof recall.query === "string") {
+      const hits = searchRecall(recall.entries, recall.query);
+      log("memory.recall", { query: recall.query, count: hits.length, ids: hits.map((h) => h.id) });
+    }
+    const posture = input["contextPosture"] as
+      | { magicAvailable: boolean; verification?: { status: "verified" | "pending" | "failed" } }
+      | undefined;
+    if (posture !== undefined && typeof posture.magicAvailable === "boolean") {
+      attempt("context.posture.refused", () => {
+        const resolved = resolvePosture(posture.magicAvailable, posture.verification ?? { status: "failed" });
+        log("context.posture", { ...resolved });
+      });
+    }
+    const promotion = input["archivePromotion"] as { path: "f11-admission" | "user-direct" | "automatic" } | undefined;
+    if (promotion !== undefined && typeof promotion.path === "string") {
+      attempt("context.promotion.refused", () => {
+        log("context.promotion", { ...gateArchivePromotion(promotion.path) });
+      });
+    }
+    const sidecars = input["headlessSidecars"];
+    if (sidecars !== undefined && Array.isArray(sidecars)) {
+      attempt("context.sidecars.refused", () => {
+        assertZeroSidecars(sidecars as string[]);
+        log("context.sidecars", { count: (sidecars as string[]).length });
+      });
+    }
+
+    const access = input["retrievalAccess"] as { seat: SeatId; op: RetrievalOp } | undefined;
+    if (access !== undefined && typeof access.seat === "string" && typeof access.op === "string") {
+      log("retrieval.access", { seat: access.seat, op: access.op, access: seatRetrievalAccess(access.seat, access.op) });
+    }
+    const evidence = input["evidenceStamp"] as { url: string; retrievedAt: string; content: string } | undefined;
+    if (evidence !== undefined) {
+      attempt("retrieval.stamp.refused", () => {
+        const stamped = stampEvidence(evidence);
+        log("retrieval.stamp", { url: stamped.url, sha256: stamped.sha256, length: stamped.length });
+      });
+    }
+    const snippet = input["listSnippet"];
+    if (typeof snippet === "string") {
+      const bounded = boundSnippet(snippet);
+      log("retrieval.snippet", { bound: bounded.bound, truncated: bounded.truncated });
+    }
+    const failure = input["retrievalFailure"] as { tier: string; status: string } | undefined;
+    if (failure !== undefined && typeof failure.tier === "string" && typeof failure.status === "string") {
+      attempt("retrieval.fallback.refused", () => {
+        const recorded = recordFailure(failure.tier, failure.status);
+        log("retrieval.fallback", { ...recorded, next: nextTier([...SEARCH_CHAIN], failure.tier) });
+      });
+    }
+    const exhaustion = input["exhaustion"];
+    if (typeof exhaustion === "string") {
+      log("retrieval.exhaustion", { ...resolveExhaustion(exhaustion as PlanCriticality) });
+    }
+    const paid = input["paidRoute"] as { explicitAuthorization: boolean } | undefined;
+    if (paid !== undefined && typeof paid.explicitAuthorization === "boolean") {
+      log("retrieval.paid", { route: resolvePaidRoute(paid) });
+    }
+
+    const rosterSeat = input["skillRoster"];
+    if (typeof rosterSeat === "string") {
+      attempt("skills.roster.refused", () => {
+        const seat = rosterSeat as SeatId;
+        log("skills.roster", { seat, skills: [...rosterFor(seat), "verify-before-claim"], metadata: seatSkillMetadata(seat).length });
+      });
+    }
+    const budget = input["promptBudget"] as { tokens: number } | undefined;
+    if (budget !== undefined && typeof budget.tokens === "number") {
+      log("skills.budget", { tokens: budget.tokens, ...checkPromptCoreBudget(budget.tokens) });
+    }
+    const sandwichBody = input["styleSandwich"];
+    if (typeof sandwichBody === "string") {
+      attempt("style.sandwich.refused", () => {
+        const prompt = sandwichPrompt(sandwichBody);
+        assertSandwich(prompt);
+        log("style.sandwich", { coreWords: countWords(STYLE_CORE), pinnedWords: STYLE_CORE_WORDS });
+      });
+    }
+    const lintInput = input["styleLint"] as { spans: LintSpan[]; listItems?: number } | undefined;
+    if (lintInput !== undefined && Array.isArray(lintInput.spans)) {
+      const findings = lintProse(lintInput.spans, lintInput.listItems);
+      log("style.lint", { count: findings.length, rules: findings.map((f) => f.rule) });
+    }
+
+    const consult = input["visionConsult"] as { images: string[]; brief: string } | undefined;
+    if (consult !== undefined) {
+      attempt("vision.consult.refused", () => {
+        const built = buildSeekerConsult(consult.images, consult.brief);
+        log("vision.consult", { images: built.images.length });
+      });
+    }
+    const visionStamp = input["visionStamp"] as
+      | { description: string; imageRefs: string[]; provenance: VisionProvenance }
+      | undefined;
+    if (visionStamp !== undefined) {
+      attempt("vision.stamp.refused", () => {
+        const stamped = stampDescription(visionStamp.description, visionStamp.imageRefs, visionStamp.provenance);
+        log("vision.stamp", { imageRefs: stamped.imageRefs.length, seat: stamped.provenance.seat });
+      });
+    }
+    const board = input["trackerBoard"] as
+      | { issues: TrackerIssue[]; currentId: string | null; progressFile: string | null; lastRefreshed: string }
+      | undefined;
+    if (board !== undefined && Array.isArray(board.issues) && typeof board.lastRefreshed === "string") {
+      attempt("tracker.board.refused", () => {
+        const built = buildBoard(board.issues, board.currentId ?? null, board.progressFile ?? null, board.lastRefreshed);
+        const statusline = buildStatusline(board.issues, board.lastRefreshed);
+        log("tracker.board", {
+          open: built.open.length,
+          ready: built.ready.length,
+          blocked: built.blocked.length,
+          openCount: statusline.openCount,
+          nextReady: statusline.nextReady?.id ?? null,
+        });
+      });
+    }
+  } catch (err) {
+    log("route.refused", { reason: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/**
  * Wire the Dispatch V2 plugin onto a host context. Shell/permission hook
  * failures are recorded to the decision log, never propagated (RUN5A4:
  * a throwing plugin is dropped with a WARN, so fail-logged, not fail-loud).
@@ -126,6 +438,7 @@ export async function setupDispatchPlugin(
   ctx: DispatchHostContext,
   registry: GrantRegistry,
   workspaceRoot: string,
+  services?: DispatchServiceBindings,
 ): Promise<void> {
   const log = (kind: string, data: Record<string, unknown>): void => {
     try {
@@ -170,6 +483,7 @@ export async function setupDispatchPlugin(
         throw new Error(`G3-SCOPE-BLOCK: tool "${event.tool}" blocked (out-of-scope input)`);
       }
     }
+    routeServiceToolCall(event, services, log);
     try {
       log("tool.execute.before.seen", { tool: event.tool });
     } catch {

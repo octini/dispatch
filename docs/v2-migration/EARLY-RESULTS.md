@@ -15,7 +15,7 @@ Recorded 2026-10-13. Scope: EARLY-SCOPE.md. Host 2.0.27, AFT 0.59.0, Magic Conte
 | G7 tools | PARTIAL + row-verdict FAIL recorded: native/AFT/mixed-partial + ask-forms done; permission.evaluate gaps + permissionless nested executes; MCP tool catalog-absent | RUN8A, RUN8C |
 | G8 retrieval | PARTIAL: zero-paid posture + fetch-cap legs done; external fetch blocked under containment; quota/3-stack/markdown.new/Context7 legs NOT run | RUN10A |
 | G9 context | PARTIAL (posture pair done): A native-owned verified fail-closed; B ctx markers + no auto-fire ~240KB + manual-owner uncertain; remaining legs deferred to Phase-2 context-decision work | RUN11A |
-| G10-G14 | NOT RUN | |
+| G10-G14 | NOT RUN as live gates; Phase-4 synthetic rehearsal only: G13 battery 48 tests (v2-installer-update), G14 rehearsal 14 tests (v2-conversion-handoff) | |
 
 ## What the results change in the plan
 
