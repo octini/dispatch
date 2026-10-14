@@ -57,6 +57,8 @@ draft are discovery pointers, not the complete experiment evidence packet.
 | E42 | G8 retrieval legs (RUN10A): no-key search fails both configs; extension fetches transport-blocked under containment; loopback fetch preview + spillover cap | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN10A-G8-RETRIEVAL.md |
 | E43 | G9 context postures (RUN11A): posture A native-owned fail-closed; posture B ctx markers + no auto-fire ~240KB + manual-owner uncertain | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN11A-G9-CONTEXT.md |
 | E44 | G4U rule-propagation leg (RUN7E, U19 case): parent shell-deny PATCH persisted (204); child created post-PATCH carries the deny rule (record-level propagation PASS, timestamp-ordered); enforcement UNVERIFIED - child shell tool unavailable in fixture (general agent), no deny-baseline exercised | docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN7E-G4U-RULES.md |
+| E45 | V1's free Exa search = the hosted-MCP path: the built-in websearch tool is available only with the OpenCode/Go provider OR OPENCODE_ENABLE_EXA=1 / OPENCODE_ENABLE_PARALLEL=1; docs state "No API key is required - connects directly to backend's hosted MCP service without authentication" | https://opencode.ai/docs/tools/ (the Nas research, 2026-10-13) |
+| E46 | V2 preserves V1 MCP configuration (the migration compat: "Supported V1 functionality outside 3 breaking changes"; mixed mcp members recognized; the V2 shape = mcp.servers.<name> with type:remote + url); the Exa hosted MCP (https://mcp.exa.ai/mcp) advertises "No API key required", "Free and open-source" | https://opencode.ai/v2/docs/migrate-v1/ + https://exa.ai/mcp (the Nas research, 2026-10-13) |
 
 ## Source and runtime uncertainties
 

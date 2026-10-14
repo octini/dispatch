@@ -431,22 +431,17 @@ requires the reproduced failing case to pass and F13 evidence to be refreshed.
 ## 10. Remaining user decisions
 
 1. **Primary-agent policy (SETTLED — user approval 2026-10-13):** Dispatcher default; native Plan as a separate read-only mode; native Build gated (outside normal selection unless explicitly enabled in a separately bounded mode). Fixed integrity holds across agent switching; host enforcement still needs G2/G3 evidence.
-2. **Writer-shell posture:** decide containment after G2a evidence. The Pi-era
-   supervised shell does not establish V2 control-plane isolation. Recommendation:
-    test bounded macOS containment and credential/state separation; if inadequate,
-    keep live grants parked and present restricted execution, additional containment
-    or reduced capability. Fixed self-authorization and forged-approval protections
+2. **Writer-shell posture (SETTLED — user approval 2026-10-13; see DECISIONS.md Phase-2 decision slate):** APPROVED containment in three layers: the shell.create.before env-scrub hook validated by RUN5A4 + per-session passwords + Seatbelt profiles for seat shells, viable in the macOS-only scope. Fixed self-authorization and forged-approval protections
     cannot be waived by a requirement exception or user instruction.
-3. **Context owner:** select only after G9 comparison, preserving Q5 controls
+3. **Context owner (PENDING — user's answer pending; see DECISIONS.md Phase-2 decision slate):** TGO case study presented (TGO = Magic-managed); V2 Magic supports both modes; G9 posture-B auto-fire uncertainty = fixture limitation. Recommendation: posture B (Magic-managed) with a Phase-2 verification item (confirm V2-Magic auto-compaction fires at threshold), posture A (native-owned) as fallback; preserve Q5 controls
    unless the user approves an alternative.
-4. **Retrieval stack:** native-first, native with optional donsetch, or donsetch-primary after G8 evidence; paid
+4. **Retrieval stack (PENDING — user's answer pending; see DECISIONS.md Phase-2 decision slate):** V1's free Exa = the hosted-MCP path (gated by OPENCODE_ENABLE_EXA=1); V2 preserves V1 MCP configuration; Exa hosted MCP advertises no-API-key. Recommendation: Exa remote MCP (mcp.servers.exa, type:remote) as zero-paid primary, donsetch kept for crawl/PDF and compared in the Phase-2 pilot; G8 native-tools finding stands for native provider tools only; paid
    fallback remains off without explicit authorization.
-5. **Magic secondary memory:** disable conflicting jobs/writes, integrate through
-   F11 admission, or retain derived non-authoritative data? Recommendation: preserve
-   history, prevent implicit promotion and decide after G9/G10. Automatic promotion
+5. **Magic secondary memory (PENDING — rides the context-owner answer; see DECISIONS.md Phase-2 decision slate):** Magic as knowledge/archive only, compaction off, all memory writes through F11 staged admission — if the user confirms posture B, reconcile: Magic-managed compaction + F11-owned admission. Automatic promotion
    requires separate approval.
-6. **Grant persistence:** settle native saved-approval handling and F2-PE-05's store,
-    covering scope, duration, revocation and rollback. Preserve C5: no Allow-forever grant.
+6. **Grant persistence (SETTLED — user approval 2026-10-13; see DECISIONS.md Phase-2 decision slate):** Dispatch owns its approval registry; native saved approvals are never relied upon (G3 evidence: always-grants persist nowhere queryable, RUN6C). Preserve C5: no Allow-forever grant.
+7. **Protected-path amendment (SETTLED — user approval 2026-10-13; see DECISIONS.md Phase-2 decision slate):** the F2-PE-03 default list gains .opencode/plugins/ and the AGENTS.md chain, with the F2-PE-06 explicit-user-change carve-out preserved (G3 evidence: drop-in auto-load and AGENTS.md injection are open surfaces, RUN6D).
+8. **Real-credential lanes (APPROVED — deferred to the Phase-2 pilot; see DECISIONS.md Phase-2 decision slate):** the G6/G8/G9 catalog/vision/quota legs need a real key; the pilot on real work is the natural place.
 
 F5-DS-06 already requires recovery/non-progress outcomes; determine host mechanisms
 without re-asking the requirement. F18's panel/sidebar is the approved feasibility-gated
