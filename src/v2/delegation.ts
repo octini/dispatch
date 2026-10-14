@@ -81,6 +81,9 @@ export interface DelegatedSession {
   readonly lineageId: string;
   readonly delegationId: string;
   readonly identity: SessionIdentity;
+  /** Spec revision bound at registration (from the envelope). */
+  readonly specRevision: string;
+  readonly resumeContext: ResumeContext;
   /** Resumable bar (F5-DS-01): recorded progress plus a non-terminal run. */
   readonly progressRecorded: boolean;
   readonly state: DelegatedSessionState;
@@ -98,8 +101,20 @@ export interface RolloverCheckpoint {
   readonly remainingBudgets: Readonly<Record<string, number>>;
 }
 
-export interface ResumeCheck {
+/** Resume binding captured at registration (F5-DS-01/12): the spec
+ * revision from the envelope plus the prompt fingerprint, workspace, and
+ * permission epoch observed at dispatch. All four must still match at
+ * resume; any drift means fresh revalidated dispatch, never relaxed resume. */
+export interface ResumeContext {
+  readonly promptFingerprint: string;
+  readonly workspace: string;
+  readonly permissionEpoch: string;
+}
+
+export interface ResumeCheck extends ResumeContext {
   readonly identity: SessionIdentity;
+  /** Current spec revision the resuming run would continue under. */
+  readonly specRevision: string;
   /** Current permission validation with no narrowing since capture. */
   readonly authorityValid: boolean;
   /** Under the preset token budget. */
@@ -140,9 +155,17 @@ export class DelegationRegistry {
     hostSessionId: string,
     envelope: DelegationEnvelope,
     identity: SessionIdentity,
+    resumeContext: ResumeContext,
   ): { registered: boolean; reason: string } {
     if (this.sessions.has(hostSessionId)) return { registered: false, reason: "DELEG-DUPLICATE" };
     if (validateEnvelope(envelope).length > 0) return { registered: false, reason: "DELEG-BAD-ENVELOPE" };
+    if (
+      resumeContext.promptFingerprint.length === 0 ||
+      resumeContext.workspace.length === 0 ||
+      resumeContext.permissionEpoch.length === 0
+    ) {
+      return { registered: false, reason: "DELEG-BAD-ENVELOPE" };
+    }
     this.sessions.set(hostSessionId, {
       hostSessionId,
       seat: envelope.seat,
@@ -150,6 +173,8 @@ export class DelegationRegistry {
       lineageId: envelope.lineageId,
       delegationId: envelope.delegationId,
       identity: { ...identity },
+      specRevision: envelope.specRevision,
+      resumeContext: { ...resumeContext },
       progressRecorded: false,
       state: "active",
     });
@@ -163,10 +188,12 @@ export class DelegationRegistry {
     }
   }
 
-  /** Resume gate (F5-DS-01/02/08): recorded progress, non-terminal state,
-   * equal identity, current authority, budget room — all must hold. Any
-   * failure parks; a failed check means fresh revalidated dispatch, never a
-   * relaxed resume. */
+  /** Resume gate (F5-DS-01/02/08/12): recorded progress, non-terminal
+   * state, equal identity, unchanged spec revision, prompt fingerprint,
+   * workspace, and permission epoch, plus current authority and budget
+   * room — all must hold. Any failure parks; a failed check means fresh
+   * revalidated dispatch, never a relaxed resume. Order is load-bearing:
+   * floor checks first, identity before binding, binding before authority. */
   canResume(hostSessionId: string, check: ResumeCheck): ResumeVerdict {
     const record = this.sessions.get(hostSessionId);
     if (record === undefined) return { resumable: false, reason: "DELEG-NO-RECORD" };
@@ -174,6 +201,18 @@ export class DelegationRegistry {
     if (!record.progressRecorded) return { resumable: false, reason: "DELEG-NO-PROGRESS" };
     if (!identityEqual(record.identity, check.identity)) {
       return { resumable: false, reason: "DELEG-IDENTITY-MISMATCH" };
+    }
+    if (record.specRevision !== check.specRevision) {
+      return { resumable: false, reason: "DELEG-SPEC-MISMATCH" };
+    }
+    if (record.resumeContext.promptFingerprint !== check.promptFingerprint) {
+      return { resumable: false, reason: "DELEG-PROMPT-MISMATCH" };
+    }
+    if (record.resumeContext.workspace !== check.workspace) {
+      return { resumable: false, reason: "DELEG-WORKSPACE-MISMATCH" };
+    }
+    if (record.resumeContext.permissionEpoch !== check.permissionEpoch) {
+      return { resumable: false, reason: "DELEG-PERMISSION-MISMATCH" };
     }
     if (!check.authorityValid) return { resumable: false, reason: "DELEG-AUTHORITY-REVOKED" };
     if (!check.underBudget) return { resumable: false, reason: "DELEG-BUDGET-EXCEEDED" };
@@ -233,6 +272,8 @@ export class DelegationRegistry {
       lineageId: outgoing.lineageId,
       delegationId: outgoing.delegationId,
       identity: { ...replacementIdentity },
+      specRevision: outgoing.specRevision,
+      resumeContext: { ...outgoing.resumeContext },
       progressRecorded: false,
       state: "active",
     });
@@ -251,13 +292,30 @@ export class DelegationRegistry {
     if (snapshot.version !== 1) throw new Error("unsupported delegation snapshot");
     this.sessions.clear();
     for (const record of snapshot.sessions) {
+      if (
+        typeof record.specRevision !== "string" ||
+        record.resumeContext === undefined ||
+        typeof record.resumeContext.promptFingerprint !== "string" ||
+        typeof record.resumeContext.workspace !== "string" ||
+        typeof record.resumeContext.permissionEpoch !== "string"
+      ) {
+        this.sessions.clear();
+        this.crashAttempts.clear();
+        throw new Error("malformed delegation snapshot");
+      }
       this.sessions.set(record.hostSessionId, {
         ...record,
         identity: { ...record.identity },
+        resumeContext: { ...record.resumeContext },
       });
     }
     this.crashAttempts.clear();
     for (const [task, attempts] of Object.entries(snapshot.crashAttempts)) {
+      if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0) {
+        this.sessions.clear();
+        this.crashAttempts.clear();
+        throw new Error("malformed delegation snapshot");
+      }
       this.crashAttempts.set(task, attempts);
     }
   }

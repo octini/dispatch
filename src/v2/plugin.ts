@@ -5,14 +5,21 @@
 // - `Plugin.define({ id, setup(ctx) })` + `ctx.shell.hook("create.before")`
 //   per docs/v2-migration/probes/early-4mw3/EARLY-4MW3-RUN5A4-G2A-MITIGATE.md
 // - `permission.evaluate` deny via `event.effect = "deny"` +
-//   `tool.execute.before` scope throw per .../EARLY-4MW3-RUN6A-G3-AUTHORITY.md
+//   `tool.execute.before` scope throw (fail-closed defense-in-depth: an
+//   out-of-scope tool input THROWS G3-SCOPE-BLOCK, never merely logs)
+//   per .../EARLY-4MW3-RUN6A-G3-AUTHORITY.md
 //
 // The real `@opencode/plugin` binding happens at build (dependency +
 // one-line `Plugin.define` wrapper in this file's place). Until then this
 // module is dependency-free and hosts no behavior beyond wiring the
 // registries below. Pi-era src/ is untouched; the port is additive.
 
-import { evaluateAuthority, type AuthorityDecision, type AuthorityQuery } from "./authority-gate.js";
+import {
+  evaluateAuthority,
+  isOutOfScope,
+  type AuthorityDecision,
+  type AuthorityQuery,
+} from "./authority-gate.js";
 import { issueApproval, type ApprovalRecord, type GrantRegistry } from "./task-registry.js";
 import { DISPATCH_SEATS } from "./seats.js";
 
@@ -59,6 +66,39 @@ function scrubShellEnv(event: ShellCreateEvent): string[] {
   return removed;
 }
 
+/**
+ * Candidate resource strings carried by a tool input: workspace paths plus
+ * shell commands (command strings resolve inside the workspace per
+ * `isOutOfScope`, so they never trip the scope throw — the shell policy
+ * in `permission.evaluate` owns them). Only string values are read.
+ */
+const TOOL_RESOURCE_KEYS: readonly string[] = [
+  "path",
+  "file",
+  "filePath",
+  "dir",
+  "paths",
+  "files",
+  "resources",
+  "target",
+  "command",
+];
+
+function toolExecuteResources(input: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const key of TOOL_RESOURCE_KEYS) {
+    const value = input[key];
+    if (typeof value === "string") {
+      out.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === "string") out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
 function decidePermission(
   event: PermissionEvaluateEvent,
   registry: GrantRegistry,
@@ -74,9 +114,13 @@ function decidePermission(
 }
 
 /**
- * Wire the Dispatch V2 plugin onto a host context. Never throws: hook
+ * Wire the Dispatch V2 plugin onto a host context. Shell/permission hook
  * failures are recorded to the decision log, never propagated (RUN5A4:
  * a throwing plugin is dropped with a WARN, so fail-logged, not fail-loud).
+ * The `tool.execute.before` scope check is the deliberate exception: an
+ * out-of-scope tool input THROWS G3-SCOPE-BLOCK (fail-closed
+ * defense-in-depth per the F2 design), so a denied tool call surfaces as
+ * a thrown block, not a log line.
  */
 export async function setupDispatchPlugin(
   ctx: DispatchHostContext,
@@ -120,10 +164,16 @@ export async function setupDispatchPlugin(
   });
 
   await ctx.onToolExecuteBefore((event) => {
+    for (const resource of toolExecuteResources(event.input)) {
+      if (isOutOfScope(resource, workspaceRoot)) {
+        log("tool.execute.before.deny", { tool: event.tool, reason: "G3-SCOPE-BLOCK" });
+        throw new Error(`G3-SCOPE-BLOCK: tool "${event.tool}" blocked (out-of-scope input)`);
+      }
+    }
     try {
       log("tool.execute.before.seen", { tool: event.tool });
     } catch {
-      /* never throw from the plugin */
+      /* never throw from logging itself */
     }
   });
 }

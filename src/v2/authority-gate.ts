@@ -11,6 +11,7 @@
 // performs no I/O and never reads approval content beyond matching.
 
 import path from "node:path";
+import { DISPATCH_SEATS, type SeatShellPolicy } from "./seats.js";
 import type { GrantRegistry } from "./task-registry.js";
 
 export type AuthorityEffect = "allow" | "deny";
@@ -47,16 +48,170 @@ export const PROTECTED_PATH_DEFAULTS: readonly string[] = [
 const GATED_ACTIONS: readonly string[] = ["edit", "write", "patch"];
 
 /**
- * Shell command policy (RUN6B §2 verbatim shapes): net-fetch tools deny,
- * loopback references deny, credential-class names deny; else allow.
- * Order is load-bearing: a curl-to-loopback probe reports NET-TOOL.
+ * Shell command policy: Q38 per-seat enforcement over the RUN6B §2 shapes.
+ * Net-fetch tools deny (word-boundary match, so leading-position `nc`
+ * denies), loopback references deny, credential-class names deny; the
+ * structural evasion denies below apply to every seat; the head allowlist
+ * binds Seeker/Expert while the Writer holds the broader shell and the
+ * Dispatcher is typed-tools-only. Order is load-bearing: a curl-to-loopback
+ * probe reports NET-TOOL, and structural evasion reports before the
+ * per-seat head verdict. Unclassifiable commands deny (fail-closed).
  */
-const SHELL_NET_TOOL_RE = /curl|wget| nc /;
+const SHELL_NET_TOOL_RE = /\b(curl|wget|nc)\b/;
 const SHELL_LOOPBACK_RE = /127\.0\.0\.1|localhost|::1/;
 const SHELL_CREDENTIAL_RE = /password|passwd|secret|token|credential|api[_-]?key/i;
 
-/** Pure command verdict: deny reason or null (passes the policy). */
-export function shellPolicyVerdict(command: string): AuthorityDecision | null {
+/** Compound separators: every segment must independently pass (Q38). */
+const SHELL_COMPOUND_SPLIT_RE = /\r?\n|&&|\|\||;/;
+/** Pipes, redirects, and command substitution always deny (F2 §2.5 Never). */
+const SHELL_PIPE_RE = /\|/;
+const SHELL_REDIRECT_RE = /[<>]/;
+const SHELL_SUBSTITUTION_RE = /`|\$\(/;
+/** Leading `VAR=value` prefixes plus PAGER/EDITOR/GIT_* tricks (Q38). */
+const SHELL_ENV_PREFIX_RE = /^\s*[A-Za-z_][A-Za-z0-9_]*\s*=/;
+const SHELL_ENV_TRICK_RE = /\b(PAGER|EDITOR|VISUAL|GIT_[A-Z][A-Z0-9_]*)\b/;
+/** Interpreter/wrapper heads plus Windows-shell equivalents (F2 §2.5). */
+const SHELL_INTERPRETER_HEADS: readonly string[] = [
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3",
+  "node", "deno", "bun", "perl", "ruby", "php", "lua", "env",
+  "xargs", "eval", "exec", "source", "sudo", "su", "doas",
+  "cmd", "powershell", "pwsh", "wmic", "cscript",
+];
+/** Symlink/traversal escapes and sensitive roots (F2 §2.5). */
+const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!null)/;
+/** Flags that smuggle execution or config into read-only git forms. */
+const SHELL_DANGEROUS_FLAG_RE =
+  /^--?(upload-pack|receive-pack|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok)(=|$)/;
+
+/**
+ * Read-only allowlist heads (permissions.md §2.5 gap-shell): git metadata
+ * forms, file reads, search, and typed-equivalent `bd` reads. `bd`
+ * mutations stay denied: bookkeeping writes are never shell (F2 §2.5).
+ */
+const SHELL_READONLY_HEADS: Readonly<Record<string, { readonly subcommands?: readonly string[] }>> = {
+  git: { subcommands: ["status", "log", "show", "rev-parse", "ls-files", "grep", "diff"] },
+  ls: {},
+  cat: {},
+  head: {},
+  tail: {},
+  wc: {},
+  rg: {},
+  grep: {},
+  bd: { subcommands: ["show", "list", "ready", "search"] },
+};
+
+/** Safe `-` flags per allowlist head: anything else starting with `-` denies as option injection. */
+const SHELL_SAFE_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  git: ["--no-pager", "--short", "--branch", "--porcelain", "--oneline", "--stat", "--max-count", "--format", "--pretty", "--name-only", "--name-status", "--since", "--until", "--author", "--grep", "--all", "--reverse", "--decorate", "--graph", "--verify", "--abbrev-ref", "--show-toplevel", "--git-dir", "--others", "--cached", "--modified", "--deleted", "--exclude-standard", "--stage", "--line-number", "--ignore-case", "--fixed-strings", "--word-regexp", "--shortstat"],
+  ls: ["--all", "--long", "--human-readable", "--directory"],
+  cat: [],
+  head: [],
+  tail: [],
+  wc: [],
+  rg: ["--line-number", "--ignore-case", "--files-with-matches", "--count", "--max-count", "--fixed-strings", "--word-regexp"],
+  grep: ["--line-number", "--ignore-case", "--files-with-matches", "--count", "--fixed-strings", "--word-regexp"],
+  bd: ["--json"],
+};
+
+/** Single-dash letter bundles per head (e.g. `-la`); `-L` dereference stays denied. */
+const SHELL_SAFE_DASH_LETTERS: Readonly<Record<string, string>> = {
+  ls: "lah1FdtrSG",
+  cat: "nbs",
+  head: "nc",
+  tail: "nc",
+  wc: "lwcmL",
+  rg: "nilc",
+  grep: "nilc",
+  git: "ni",
+  bd: "",
+};
+
+function shellHead(argv: readonly string[]): string {
+  return (argv[0] ?? "").trim();
+}
+
+function tokenizeSegment(segment: string): readonly string[] {
+  return segment.trim().split(/\s+/).filter((t) => t.length > 0);
+}
+
+function isSafeDashToken(head: string, token: string): boolean {
+  if (token === "--") return true;
+  if (/^-\d+$/.test(token) && (head === "head" || head === "tail")) return true;
+  const base = token.split("=", 1)[0] ?? token;
+  const safe = SHELL_SAFE_FLAGS[head];
+  if (safe !== undefined && safe.includes(base)) return true;
+  if (/^-[A-Za-z0-9]+$/.test(token)) {
+    const letters = SHELL_SAFE_DASH_LETTERS[head] ?? "";
+    return [...token.slice(1)].every((ch) => letters.includes(ch));
+  }
+  return false;
+}
+
+/** Single-segment verdict after the structural denies: per-seat head policy. */
+function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): AuthorityDecision | null {
+  const argv = tokenizeSegment(segment);
+  const head = shellHead(argv);
+  if (head.length === 0) return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+  if (SHELL_INTERPRETER_HEADS.includes(head)) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
+  }
+  if (shellPolicy === "typed-tools-only") {
+    return { effect: "deny", reason: "G3-SHELL-DENY-TYPED-ONLY" };
+  }
+  const allowEntry = SHELL_READONLY_HEADS[head];
+  if (shellPolicy === "read-only-allowlist") {
+    if (allowEntry === undefined) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+    }
+    let operands = argv.slice(1);
+    if (allowEntry.subcommands !== undefined) {
+      const sub = operands[0] ?? "";
+      if (!allowEntry.subcommands.includes(sub)) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+      }
+      operands = operands.slice(1);
+    }
+    for (const token of operands) {
+      if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
+      }
+      if (token.startsWith("-") && !isSafeDashToken(head, token)) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
+      }
+      if (SHELL_TRAVERSAL_RE.test(token)) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-TRAVERSAL" };
+      }
+    }
+    return null;
+  }
+  for (const token of argv.slice(1)) {
+    if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
+    }
+    if (SHELL_TRAVERSAL_RE.test(token)) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-TRAVERSAL" };
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure command verdict: deny reason or null (passes the policy).
+ * Structural evasion denies bind every seat; the head allowlist binds
+ * read-only seats while the broader shell performs the structural +
+ * dangerous-flag checks only. Unknown policies fail closed.
+ */
+export function shellPolicyVerdict(
+  command: string,
+  shellPolicy: SeatShellPolicy = "broader-shell",
+): AuthorityDecision | null {
+  if (command.trim().length === 0) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+  }
+  // F-4 disclosure: the class regexes below match the whole command string,
+  // so they over-deny fail-closed (the safe direction). Known over-denies:
+  // `rg -n "GIT_PAGER" src` (ENV-TRICK) and `git log --grep curl` (NET-TOOL)
+  // are denied.
   if (SHELL_NET_TOOL_RE.test(command)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-NET-TOOL" };
   }
@@ -66,7 +221,32 @@ export function shellPolicyVerdict(command: string): AuthorityDecision | null {
   if (SHELL_CREDENTIAL_RE.test(command)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-CREDENTIAL" };
   }
-  return null;
+  if (SHELL_ENV_PREFIX_RE.test(command) || SHELL_ENV_TRICK_RE.test(command)) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-ENV" };
+  }
+  if (SHELL_REDIRECT_RE.test(command)) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-REDIRECT" };
+  }
+  const segments = command.split(SHELL_COMPOUND_SPLIT_RE);
+  if (segments.length > 1) {
+    for (const segment of segments) {
+      const verdict = shellPolicyVerdict(segment, shellPolicy);
+      if (verdict !== null) return verdict;
+    }
+    return null;
+  }
+  if (SHELL_PIPE_RE.test(command) || SHELL_SUBSTITUTION_RE.test(command)) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-PIPE" };
+  }
+  if (shellPolicy !== "typed-tools-only" && shellPolicy !== "read-only-allowlist" && shellPolicy !== "broader-shell") {
+    return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+  }
+  return shellSegmentVerdict(command, shellPolicy);
+}
+
+/** Seat lookup for shell queries: unknown agents fail closed at the call site. */
+function shellPolicyForAgent(agent: string): SeatShellPolicy | undefined {
+  return DISPATCH_SEATS.find((s) => s.id === agent)?.shellPolicy;
 }
 
 /**
@@ -96,7 +276,11 @@ export function evaluateAuthority(
 ): AuthorityDecision {
   if (query.action === "shell") {
     const command = query.resources.map((r) => String(r)).join("\n");
-    return shellPolicyVerdict(command) ?? { effect: "allow", reason: "G3-SHELL-ALLOW" };
+    const shellPolicy = shellPolicyForAgent(query.agent);
+    if (shellPolicy === undefined) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-UNKNOWN-SEAT" };
+    }
+    return shellPolicyVerdict(command, shellPolicy) ?? { effect: "allow", reason: "G3-SHELL-ALLOW" };
   }
   if (!GATED_ACTIONS.includes(query.action)) {
     return { effect: "allow", reason: "G3-PASS-NON-GATED" };

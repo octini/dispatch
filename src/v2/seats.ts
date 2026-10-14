@@ -8,10 +8,20 @@
 
 export type SeatId = "dispatcher" | "writer" | "seeker" | "expert";
 
+/**
+ * Shell surface per seat (Q38 + F2-PE-07/F2-PE-12 + permissions.md §2.5):
+ * the Dispatcher is typed-tools-only (exclusive Beads mutation via typed
+ * validated host tools, never shell); Seeker/Expert hold the read-only
+ * allowlist for useful gaps; the Writer holds the broader shell.
+ */
+export type SeatShellPolicy = "typed-tools-only" | "read-only-allowlist" | "broader-shell";
+
 export interface SeatConfig {
   readonly id: SeatId;
   /** What the seat plans, finds, applies, or reviews. */
   readonly role: string;
+  /** Shell surface for this seat (Q38 per-seat policy). */
+  readonly shellPolicy: SeatShellPolicy;
   /** Whether the seat may edit project artifacts (Writer only). */
   readonly editsProjectArtifacts: boolean;
   /** Beads lifecycle mutation authority (Dispatcher only, typed tools). */
@@ -24,6 +34,7 @@ export const DISPATCH_SEATS: readonly SeatConfig[] = [
   {
     id: "dispatcher",
     role: "Plans and orchestrates; holds Beads lifecycle authority; single conversation entry.",
+    shellPolicy: "typed-tools-only",
     editsProjectArtifacts: false,
     beadsLifecycleMutation: true,
     beadsRead: true,
@@ -31,6 +42,7 @@ export const DISPATCH_SEATS: readonly SeatConfig[] = [
   {
     id: "writer",
     role: "Sole agent editing project artifacts; applies Dispatcher-authored specs unchanged.",
+    shellPolicy: "broader-shell",
     editsProjectArtifacts: true,
     beadsLifecycleMutation: false,
     beadsRead: true,
@@ -38,6 +50,7 @@ export const DISPATCH_SEATS: readonly SeatConfig[] = [
   {
     id: "seeker",
     role: "Research and documentation drafts; read-only on project artifacts.",
+    shellPolicy: "read-only-allowlist",
     editsProjectArtifacts: false,
     beadsLifecycleMutation: false,
     beadsRead: true,
@@ -45,6 +58,7 @@ export const DISPATCH_SEATS: readonly SeatConfig[] = [
   {
     id: "expert",
     role: "Independent review and complex-problem consultation; read-only; proactive consult plus blocked-work escalation, never nested delegation.",
+    shellPolicy: "read-only-allowlist",
     editsProjectArtifacts: false,
     beadsLifecycleMutation: false,
     beadsRead: true,
