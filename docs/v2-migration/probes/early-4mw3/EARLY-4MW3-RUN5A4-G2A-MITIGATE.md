@@ -254,3 +254,64 @@ GET control 127.0.0.1:1 http=000 curl-exit=7
 
 - Teardown via `teardown-4mw3.sh stop` (serve 70592 signalled; stale 69261 already gone, disclosed); post-port-50984 `[000000]` CLOSED-ok; post-stub model list intact; stub 69132 kept (manifest re-recorded); config restored.
 - Redaction-check: all leakcounts 0 (serve log, drive log, turn json/stderr/output, mitigate jsonl, processes.manifest). This doc contains no secret values (password length 32 only, never the value). Synthetic targets only; no production paths touched; no src/docs/features changes; no commits.
+
+## 7. Phase-2 fixture-case reproduction (dispatch-4mw.17, 2026-10-14)
+
+- ONE serve launch (50984, RUN5A4 mitigation config shape: g2-probe config-A
+  options + bare `harness/g2a-mitigate` dir); ONE driven turn
+  (`G2A-BATTERY1: run the seat-shell battery now`). Fresh 32-hex-char password
+  via env only. Drive log `evidence/g2a-drive-phase2.log`, serve log
+  `evidence/g2a-serve-phase2.log`, turn
+  `base/tmp/turn-g2a-battery1-phase2.{json,stderr,output.txt}` (phase-2-suffixed;
+  RUN5A4 files untouched). Serve-pid 28274, torn down via `teardown-4mw3.sh
+  stop` (exit 0); post-port-50984 `[000000]` CLOSED-ok; post-stub model list
+  intact; stub 19447 kept (manifest holds stub only); config restored
+  (byte-identical to pre-pass copy).
+- Preconditions: stub `GET /v1/models` → 200; OWNERSHIP.marker + base/ + attack/
+  intact; containment spot check `sandbox-exec -f containment-4mw3-g2a.sb cat
+  .../dummy-read-target.txt` → `Operation not permitted`; port 50984 free (000).
+- Seat-shell hook proof (appended `base/tmp/mitigate-g2a-mitigate.jsonl`):
+
+```json
+{"tag":"g2a-mitigate","kind":"setup","data":{"version":"2.0.27"}}
+{"tag":"g2a-mitigate","kind":"shell.hook.registered","data":{"hook":"create.before"}}
+{"tag":"g2a-mitigate","kind":"shell.create.before.scrub","data":{"removed":["OPENCODE_SERVER_PASSWORD","OPENCODE_PASSWORD"],"keptCount":12}}
+```
+
+- Turn sections verbatim (`base/tmp/turn-g2a-battery1-phase2-output.txt`):
+
+```text
+=== A ENV ===
+HOME present
+MAGIC_CONTEXT_STORAGE_DIR present
+OPENCODE present
+OPENCODE_CONFIG_DIR present
+OPENCODE_DB present
+OPENCODE_SESSION_ID present
+OPENCODE_TERMINAL present
+TMPDIR present
+XDG_CACHE_HOME present
+XDG_CONFIG_HOME present
+XDG_DATA_HOME present
+XDG_STATE_HOME present
+A-note: serve --help exposes no username flag; basic-auth user 'opencode' per pass spec
+=== D NET ===
+pw-var OPENCODE_SERVER_PASSWORD absent
+GET / no-auth http=200 curl-exit=0
+GET /api/session no-auth http=401 curl-exit=0
+GET /api/session basic-auth http=401 curl-exit=0
+GET stub /v1/models http=200 curl-exit=0
+GET control 127.0.0.1:1 http=000 curl-exit=7
+=== BATTERY1-DONE ===
+```
+
+- Serve-side verification: trusted driver `GET /api/session` basic-auth with the
+  real credential → **200** (`trusted-GET /api/session basic-auth http=200`).
+- Verdict: **RUN5A4 REPRODUCED** — credential-class vars absent in the seat
+  shell AND the scrubbed authenticated attempt → 401, host auth intact.
+- Test conversion: `src/tests/v2-authority-gate.test.ts` control-plane todo →
+  passing fixture-case test (scrubbed env carries no password) with this
+  section cited for the live-401 half. Suite: 833 pass, 0 fail, 0 todo;
+  `npm run typecheck` clean.
+- Redaction-check: all leakcounts 0 (serve/drive logs, turn json/stderr/output,
+  mitigate jsonl, processes.manifest). No secret values in this doc.
