@@ -206,3 +206,50 @@ No commits, no pushes, no production state touched.
   - Teardown via `pilot-opencode service stop` → `stopped`; 49375 closed (lsof empty, ps 88920 gone, curl 000/exit 7). Revocation/teardown path VALIDATED.
   - Settlement per user 2026-10-14 approval: window two weeks / ~10-15 tasks; in-scope (G6 Go catalog; G8 search chain + quotas; full-294 strings as exercised; live multimodal ≥1 image; statusline/TUI visibility; G5/G7 residuals); exceptions (Copilot-backed G6 legs; G10-G14 live gates; paid lanes).
 - Blockers: none. Status: recorded; docs commit locally, no push.
+
+## 2026-10-15 legacy restore (dispatch-4mw.21; PATH breakage fix)
+
+## Objective
+
+Restore the user's opencode CLI: the 2026-10-14 pilot-era rename
+(`~/.opencode` → `~/.opencode.legacy`) broke the shell PATH (`.zshrc`
+line 12 exports `/Users/ryan/.opencode/bin`; `which -a opencode`
+resolved to nothing). Single home-dir move; no .zshrc edits; no
+service starts or stops.
+
+## Touch set
+
+- `/Users/ryan/.opencode.legacy` → `/Users/ryan/.opencode` (outside
+  repo; `mv`, same filesystem — content untouched)
+- docs/v2-migration/PILOT-RUNBOOK.md (rename entry: RESTORED
+  2026-10-15 record)
+- .tgo/dispatch-4mw.21/progress.md (this file)
+
+## Decisions
+
+- Restore: `mv` done; old path gone, new path present, 6 top-level
+  names intact (`.gitignore bin node_modules opencode.json
+  package-lock.json package.json`); binary
+  `bin/opencode` present (138M, dated 2026-09-27).
+- Verify: `~/.opencode/bin/opencode --version` = `1.18.33`;
+  fresh-shell `zsh -lc 'which opencode'` =
+  `/Users/ryan/.opencode/bin/opencode`; `~/.config/opencode`
+  untouched (names: `.gitignore agent AGENTS.md fcm-plugin
+  node_modules opencode.json opencode.jsonc opencode.jsonc.bk
+  package-lock.json package.json skills tui-preferences.jsonc
+  tui.json tui.jsonc`).
+- Pilot sanity (read-only, no service changes): `debug config` from
+  pilot workspace = 4 sources + inline (pilot `opencode.json` + pilot
+  dir + `/Users/ryan/.opencode/opencode.json` + dir + inline);
+  guard line still in `pilot-env.sh` line 18:
+  `OPENCODE_CONFIG_CONTENT='{"plugins":["-*","opencode.*","dispatch","aft-opencode","opencode-magic-context"]}'`.
+  The guard remains the actual pilot fix (verified working with the
+  directory present); the benign log warning returns and is accepted.
+
+## Blockers
+
+- None. No push (local commit only).
+
+## Status
+
+Restored + verified; docs committed locally, no push; bd note appended.
