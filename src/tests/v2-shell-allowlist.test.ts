@@ -176,7 +176,9 @@ describe("Q38 SEAT SPLIT: expert, dispatcher, writer, unknown agents", () => {
   });
 
   it("Writer broader shell allows beyond the read-only allowlist", () => {
-    assertAllows("writer", "npm test");
+    // dispatch-jse: npm test is interpreter-denied; the beyond-allowlist leg is the bounded runner.
+    assertAllows("writer", "bun test");
+    assertAllows("writer", "bunx tsc --noEmit");
   });
 
   it("Writer stays structurally bound (net tools, redirects)", () => {

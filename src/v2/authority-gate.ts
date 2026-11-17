@@ -136,6 +136,69 @@ const SHELL_SAFE_DASH_LETTERS: Readonly<Record<string, string>> = {
   bd: "",
 };
 
+/**
+ * Narrow writer test-runner allowance (pilot finding T2, dispatch-jse):
+ * `bun test` with zero or more relative test paths, and
+ * `bunx tsc --noEmit` exactly. Writer-only (`broader-shell`); all other
+ * seats keep full interpreter denies. Structural denies (traversal, option
+ * injection, env prefix, PAGER/EDITOR/GIT) bind before/after this check.
+ * Runner operands holding `~` or `$` deny (expansion escapes the
+ * relative-path rule). Returns null on allow, a deny decision on a
+ * recognized-but-invalid runner form, or undefined when the head is not
+ * a runner head.
+ */
+function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | null | undefined {
+  const head = (argv[0] ?? "").trim();
+  if (head !== "bun" && head !== "bunx") return undefined;
+  if (head === "bun") {
+    if (argv[1] !== "test") {
+      return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
+    }
+    for (const token of argv.slice(2)) {
+      if (token.startsWith("-") || SHELL_DANGEROUS_FLAG_RE.test(token)) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
+      }
+      if (
+        token.startsWith("/") ||
+        token.includes("~") ||
+        token.includes("$") ||
+        SHELL_TRAVERSAL_RE.test(token)
+      ) {
+        return { effect: "deny", reason: "G3-SHELL-DENY-TRAVERSAL" };
+      }
+    }
+    return null;
+  }
+  if (argv.length === 3 && argv[1] === "tsc" && argv[2] === "--noEmit") {
+    return null;
+  }
+  for (const token of argv.slice(1)) {
+    if (token.includes("~") || token.includes("$") || SHELL_TRAVERSAL_RE.test(token)) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-TRAVERSAL" };
+    }
+    if (token.startsWith("-") && token !== "--noEmit") {
+      return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
+    }
+  }
+  return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
+}
+
+/** Package-runner heads with no read-only leg: never shell (writer included). */
+const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
+  "bunx",
+  "npm",
+  "npx",
+  "yarn",
+  "pnpm",
+  "corepack",
+  "tsx",
+  "ts-node",
+  "make",
+  "just",
+  "nix",
+  "coffee",
+];
+
 function shellHead(argv: readonly string[]): string {
   return (argv[0] ?? "").trim();
 }
@@ -162,6 +225,13 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   const argv = tokenizeSegment(segment);
   const head = shellHead(argv);
   if (head.length === 0) return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+  if (shellPolicy === "broader-shell") {
+    const runnerVerdict = writerTestRunnerVerdict(argv);
+    if (runnerVerdict !== undefined) return runnerVerdict;
+    if (WRITER_EXTRA_DENIED_HEADS.includes(head)) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
+    }
+  }
   if (SHELL_INTERPRETER_HEADS.includes(head)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
   }

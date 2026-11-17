@@ -321,6 +321,132 @@ describe("G2–G7 PROTECTED SURFACES: the amendment's enforcement", () => {
     }
   });
 
+describe("dispatch-jse WRITER TEST-RUNNER ALLOWANCE: bounded bun/bunx forms", () => {
+  function shellAs(agent: string, command: string): { effect: string; reason: string } {
+    return evaluateAuthority(
+      query({ agent, action: "shell", resources: [command] }),
+      new MemoryGrantRegistry(),
+      ROOT,
+    );
+  }
+
+  function assertShellAllows(agent: string, command: string): void {
+    const d = shellAs(agent, command);
+    assert.equal(d.effect, "allow", `${agent} should allow: ${command} (got ${d.reason})`);
+    assert.equal(d.reason, "G3-SHELL-ALLOW");
+  }
+
+  function assertShellDenies(agent: string, command: string, reason: string): void {
+    const d = shellAs(agent, command);
+    assert.equal(d.effect, "deny", `${agent} should deny: ${command}`);
+    assert.equal(d.reason, reason, `${agent} deny reason for: ${command}`);
+  }
+
+  // Pilot finding T2: the writer runs its own tests without a broad interpreter.
+  it("writer allows bun test (zero paths)", () => {
+    assertShellAllows("writer", "bun test");
+  });
+
+  it("writer allows bun test with relative test paths", () => {
+    assertShellAllows("writer", "bun test src/foo.test.ts");
+    assertShellAllows("writer", "bun test src/a.test.ts src/b.test.ts");
+  });
+
+  it("writer allows bunx tsc --noEmit exactly", () => {
+    assertShellAllows("writer", "bunx tsc --noEmit");
+  });
+
+  it("writer denies non-test bun forms as interpreter", () => {
+    assertShellDenies("writer", "bun -e 1", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "bun run test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "bun", "G3-SHELL-DENY-INTERPRETER");
+  });
+
+  it("writer denies non-exact bunx forms as interpreter", () => {
+    assertShellDenies("writer", "bunx tsc", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "bunx vitest", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "bunx", "G3-SHELL-DENY-INTERPRETER");
+  });
+
+  it("writer denies other interpreter and runner heads", () => {
+    assertShellDenies("writer", "node src/index.js", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "npm test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "npx tsc --noEmit", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "bash -c ls", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "sh", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "env", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "python src/x.py", "G3-SHELL-DENY-INTERPRETER");
+  });
+
+  it("writer denies equivalent script-runner heads (Horowitz dispatch-jse #1)", () => {
+    assertShellDenies("writer", "yarn test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "pnpm test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "corepack pnpm test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "tsx src/index.ts", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "ts-node src/index.ts", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "make test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "just test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "nix run", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("writer", "coffee src/index.coffee", "G3-SHELL-DENY-INTERPRETER");
+  });
+
+  it("writer denies tilde expansion in runner operands (Horowitz dispatch-jse #2)", () => {
+    assertShellDenies("writer", "bun test ~/x", "G3-SHELL-DENY-TRAVERSAL");
+  });
+
+  it("writer denies env-var expansion in runner operands (Horowitz dispatch-jse #2)", () => {
+    assertShellDenies("writer", "bun test $HOME/x", "G3-SHELL-DENY-TRAVERSAL");
+  });
+
+  it("writer compound bun test && ls allows: every segment passes (Horowitz dispatch-jse #4)", () => {
+    assertShellAllows("writer", "bun test && ls");
+  });
+
+  it("writer runner structural denies still bind (option, traversal, env)", () => {
+    assertShellDenies("writer", "bun test --watch", "G3-SHELL-DENY-OPTION");
+    assertShellDenies("writer", "bun test ../outside", "G3-SHELL-DENY-TRAVERSAL");
+    assertShellDenies("writer", "bun test /etc/hostname", "G3-SHELL-DENY-TRAVERSAL");
+    assertShellDenies("writer", "bun test /workspace/src/foo.test.ts", "G3-SHELL-DENY-TRAVERSAL");
+    assertShellDenies("writer", "FOO=bar bun test", "G3-SHELL-DENY-ENV");
+    assertShellDenies("writer", "PAGER=cat bun test", "G3-SHELL-DENY-ENV");
+    assertShellDenies("writer", "bunx tsc --noEmit --watch", "G3-SHELL-DENY-OPTION");
+  });
+
+  it("seeker and expert keep all interpreter denies (no runner allowance)", () => {
+    for (const agent of ["seeker", "expert"]) {
+      assertShellDenies(agent, "bun test", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "bun test src/foo.test.ts", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "bunx tsc --noEmit", "G3-SHELL-DENY-UNCLASSIFIABLE");
+      assertShellDenies(agent, "bun -e 1", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "bun run test", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "bunx tsc", "G3-SHELL-DENY-UNCLASSIFIABLE");
+      assertShellDenies(agent, "bunx vitest", "G3-SHELL-DENY-UNCLASSIFIABLE");
+      assertShellDenies(agent, "node src/index.js", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "npm test", "G3-SHELL-DENY-UNCLASSIFIABLE");
+      assertShellDenies(agent, "npx tsc --noEmit", "G3-SHELL-DENY-UNCLASSIFIABLE");
+      assertShellDenies(agent, "bash -c ls", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "sh", "G3-SHELL-DENY-INTERPRETER");
+      assertShellDenies(agent, "env", "G3-SHELL-DENY-INTERPRETER");
+    }
+  });
+
+  it("dispatcher keeps all interpreter denies (typed-tools-only)", () => {
+    assertShellDenies("dispatcher", "bun test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "bun test src/foo.test.ts", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "bunx tsc --noEmit", "G3-SHELL-DENY-TYPED-ONLY");
+    assertShellDenies("dispatcher", "bun -e 1", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "bun run test", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "bunx tsc", "G3-SHELL-DENY-TYPED-ONLY");
+    assertShellDenies("dispatcher", "bunx vitest", "G3-SHELL-DENY-TYPED-ONLY");
+    assertShellDenies("dispatcher", "node src/index.js", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "npm test", "G3-SHELL-DENY-TYPED-ONLY");
+    assertShellDenies("dispatcher", "npx tsc --noEmit", "G3-SHELL-DENY-TYPED-ONLY");
+    assertShellDenies("dispatcher", "bash -c ls", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "sh", "G3-SHELL-DENY-INTERPRETER");
+    assertShellDenies("dispatcher", "env", "G3-SHELL-DENY-INTERPRETER");
+  });
+});
+
   it("permission.evaluate wiring denies the protected floor end to end", async () => {
     const host = fakeHost();
     const registry = approvedRegistry("edit", [".opencode/plugins/x.js"]);
