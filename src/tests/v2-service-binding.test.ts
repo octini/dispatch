@@ -9,8 +9,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   setupDispatchPlugin,
+  type HostSessionEvent,
+  type HostSessionInfo,
   type ToolExecuteEvent,
 } from "../v2/plugin.js";
+import type { DispatchToolDefinition, ToolExecuteAfterEvent } from "../v2/tools.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
 import {
   DelegationRegistry,
@@ -261,6 +264,449 @@ describe("Phase-4 BINDING review: triggers and verdict registry", () => {
     assert.equal(recorded[recorded.length - 1]?.["reason"], "COUNCIL-RECORD-DENIED");
   });
 });
+
+describe("dispatch-xym WIRING: tools register when the host supports them", () => {
+  it("registerTools receives the six dispatch tools with effective ids", async () => {
+    const h = await fullHarness();
+    assert.equal(h.defs.length, 6);
+    assert.deepEqual(
+      h.defs.map((d) => d.name),
+      ["delegate", "status", "complete", "approve", "bead", "review"],
+    );
+    for (const def of h.defs) {
+      assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
+    }
+    assert.ok(h.kinds().includes("tools.registered"));
+    assert.ok(h.kinds().includes("tool.execute.after.registered"));
+    assert.ok(h.kinds().includes("host.events.registered"));
+    assert.deepEqual(h.eventTypes(), [
+      "session.created",
+      "session.status",
+      "session.idle",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+    ]);
+  });
+
+  it("hosts without the 2.3.0 surface keep prior behavior with missing logs", async () => {
+    const lines: string[] = [];
+    const tools: Array<(event: ToolExecuteEvent) => void> = [];
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          tools.push(listener);
+        },
+        appendDecisionLog(line: string): void {
+          lines.push(line);
+        },
+      },
+      new MemoryGrantRegistry(),
+      ROOT,
+      { delegation: new DelegationRegistry() },
+    );
+    const kinds = lines.map((l) => (JSON.parse(l) as { kind: string }).kind);
+    assert.ok(kinds.filter((k) => k === "host.capability.missing").length >= 3);
+    const tool = tools[0] as (event: ToolExecuteEvent) => void;
+    tool({ tool: "test-tool", input: {} });
+    assert.ok(lines.some((l) => l.includes("tool.execute.before.seen")));
+  });
+});
+
+describe("dispatch-xym WIRING: subagent seat identity fails closed", () => {
+  function subagent(agent: string, prompt: string, sessionID?: string): ToolExecuteEvent {
+    return sessionID === undefined
+      ? { tool: "subagent", input: { agent, prompt } }
+      : { tool: "subagent", input: { agent, prompt }, sessionID };
+  }
+
+  it("seat agent without a token throws DELEG-NO-IDENTITY", async () => {
+    const h = await fullHarness();
+    assert.throws(() => h.before(subagent("writer", "do the thing")), /DELEG-NO-IDENTITY/);
+    assert.ok(h.kinds().includes("tool.execute.before.deny"));
+  });
+
+  it("unknown delegation token throws DELEG-NO-IDENTITY", async () => {
+    const h = await fullHarness();
+    assert.throws(
+      () => h.before(subagent("writer", "DISPATCH-DELEGATION del-9")),
+      /DELEG-NO-IDENTITY/,
+    );
+  });
+
+  it("seat-mismatched token throws DELEG-NO-IDENTITY", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    assert.throws(
+      () => h.before(subagent("seeker", "DISPATCH-DELEGATION d1")),
+      /DELEG-NO-IDENTITY/,
+    );
+  });
+
+  it("token bound to another parent throws DELEG-PARENT-MISMATCH", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    assert.throws(
+      () => h.before(subagent("writer", "prefix DISPATCH-DELEGATION d1 suffix", "parent-2")),
+      /DELEG-PARENT-MISMATCH/,
+    );
+    assert.ok(h.kinds().includes("tool.execute.before.deny"));
+    assert.equal(h.delegation.getIntent("d1")?.parentSessionID, "parent-1");
+  });
+
+  it("terminal token throws DELEG-TERMINAL", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    h.delegation.completeIntent("d1");
+    assert.throws(
+      () => h.before(subagent("writer", "prefix DISPATCH-DELEGATION d1 suffix", "parent-1")),
+      /DELEG-TERMINAL/,
+    );
+    assert.ok(h.kinds().includes("tool.execute.before.deny"));
+  });
+
+  it("valid token allows and links the parent session", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), undefined);
+    h.before(subagent("writer", "prefix DISPATCH-DELEGATION d1 suffix", "parent-1"));
+    assert.equal(h.delegation.getIntent("d1")?.parentSessionID, "parent-1");
+    assert.ok(h.kinds().includes("delegation.before.linked"));
+  });
+
+  it("non-seat agents log and allow without a token", async () => {
+    const h = await fullHarness();
+    assert.doesNotThrow(() => h.before(subagent("custom-agent", "do the thing")));
+    assert.ok(h.kinds().includes("subagent.unseated"));
+    assert.ok(h.kinds().includes("tool.execute.before.seen"));
+  });
+});
+
+describe("dispatch-xym WIRING: caller authority on mutating dispatch tools", () => {
+  it("specialist and absent callers throw DISPATCH-CALLER-DENIED", async () => {
+    const h = await fullHarness();
+    for (const tool of [
+      "dispatch_delegate",
+      "dispatch_complete",
+      "dispatch_approve",
+      "dispatch_bead",
+      "dispatch_review",
+    ]) {
+      for (const agent of ["writer", "seeker", "expert", undefined]) {
+        assert.throws(
+          () => h.before({ tool, input: {}, agent: agent as string }),
+          /DISPATCH-CALLER-DENIED/,
+          `${tool} blocks ${String(agent)}`,
+        );
+      }
+    }
+    assert.ok(h.kinds().includes("tool.execute.before.deny"));
+  });
+
+  it("dispatcher callers pass and status stays callable for every seat", async () => {
+    const h = await fullHarness();
+    assert.doesNotThrow(() =>
+      h.before({ tool: "dispatch_approve", input: { action: "read" }, agent: "dispatcher" }),
+    );
+    for (const agent of ["dispatcher", "writer", "seeker", "expert"]) {
+      assert.doesNotThrow(() =>
+        h.before({ tool: "dispatch_status", input: { delegationId: "d1" }, agent }),
+      );
+    }
+  });
+});
+
+describe("dispatch-xym WIRING: after-hook links the child best-effort", () => {
+  it("result sessionID links the child and activates the intent", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    h.after({
+      tool: "subagent",
+      input: { agent: "writer", prompt: "DISPATCH-DELEGATION d1" },
+      result: { sessionID: "child-1" },
+    });
+    assert.equal(h.delegation.getIntent("d1")?.childSessionID, "child-1");
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.ok(h.kinds().includes("delegation.after.linked"));
+  });
+
+  it("nested metadata.sessionID links the child (2.0.27 recorded evidence)", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    h.after({
+      tool: "subagent",
+      input: { agent: "writer", prompt: "DISPATCH-DELEGATION d1" },
+      result: { metadata: { sessionID: "child-9" } },
+    });
+    assert.equal(h.delegation.getIntent("d1")?.childSessionID, "child-9");
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.ok(h.kinds().includes("delegation.after.linked"));
+  });
+
+  it("result without a sessionID logs unresolved and stays pending", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    h.after({
+      tool: "subagent",
+      input: { agent: "writer", prompt: "DISPATCH-DELEGATION d1" },
+      result: { content: "no id here" },
+    });
+    assert.equal(h.delegation.getIntent("d1")?.state, "pending");
+    assert.ok(h.kinds().includes("delegation.after.unresolved"));
+  });
+
+  it("unknown tokens and tokenless calls never throw", async () => {
+    const h = await fullHarness();
+    assert.doesNotThrow(() =>
+      h.after({
+        tool: "subagent",
+        input: { agent: "writer", prompt: "DISPATCH-DELEGATION del-9" },
+        result: { sessionID: "child-1" },
+      }),
+    );
+    assert.ok(h.kinds().includes("delegation.after.unknown"));
+    assert.doesNotThrow(() =>
+      h.after({ tool: "subagent", input: { agent: "writer", prompt: "plain" }, result: {} }),
+    );
+  });
+});
+
+describe("dispatch-xym WIRING: session.created correlates parent plus seat", () => {
+  it("links the oldest pending intent for that parent and seat", async () => {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    h.delegation.registerIntent({ ...envelope(), delegationId: "d2" }, "parent-1");
+    await h.emit({
+      type: "session.created",
+      data: { sessionID: "child-1", parentID: "parent-1", agent: "writer" },
+    });
+    assert.equal(h.delegation.getIntent("d1")?.childSessionID, "child-1");
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.equal(h.delegation.getIntent("d2")?.state, "pending");
+    assert.ok(h.kinds().includes("delegation.created.linked"));
+  });
+
+  it("unmatched parents and non-seat agents log without linking", async () => {
+    const h = await fullHarness();
+    await h.emit({
+      type: "session.created",
+      data: { sessionID: "child-1", parentID: "parent-9", agent: "writer" },
+    });
+    assert.ok(h.kinds().includes("delegation.created.unmatched"));
+    await h.emit({
+      type: "session.created",
+      data: { sessionID: "child-2", parentID: "parent-1", agent: "custom-agent" },
+    });
+    assert.ok(h.kinds().includes("delegation.created.ignored"));
+  });
+});
+
+describe("dispatch-xym WIRING: lifecycle transitions from host events", () => {
+  async function linked(): Promise<FullHarness> {
+    const h = await fullHarness();
+    h.delegation.registerIntent(envelope(), "parent-1");
+    await h.emit({
+      type: "session.created",
+      data: { sessionID: "child-1", parentID: "parent-1", agent: "writer" },
+    });
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    return h;
+  }
+
+  it("repeated idle records rounds only, never completes", async () => {
+    const h = await linked();
+    h.sessions.set("child-1", { sessionID: "child-1", parentID: "parent-1", agent: "writer" });
+    await h.emit({ type: "session.idle", data: { sessionID: "child-1" } });
+    await h.emit({ type: "session.idle", data: { sessionID: "child-1" } });
+    assert.equal(h.delegation.getIntent("d1")?.rounds, 2);
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.equal(h.data("delegation.child.round").length, 2);
+  });
+
+  it("succeeded outcome records a round with advisory evidence, never completion", async () => {
+    const h = await linked();
+    h.sessions.set("child-1", {
+      sessionID: "child-1",
+      parentID: "parent-1",
+      agent: "writer",
+      outcome: "succeeded",
+    });
+    await h.emit({ type: "session.execution.succeeded", data: { sessionID: "child-1" } });
+    await h.emit({ type: "session.idle", data: { sessionID: "child-1" } });
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.equal(h.delegation.getIntent("d1")?.rounds, 2);
+    assert.equal(h.delegation.getIntent("d1")?.lastOutcome, "succeeded");
+    assert.equal(h.data("delegation.child.round").length, 2);
+    assert.equal(h.kinds().includes("delegation.child.completed"), false);
+  });
+
+  it("explicit completion ends the intent after the final report", async () => {
+    const h = await linked();
+    h.sessions.set("child-1", {
+      sessionID: "child-1",
+      parentID: "parent-1",
+      agent: "writer",
+      outcome: "succeeded",
+    });
+    await h.emit({ type: "session.execution.succeeded", data: { sessionID: "child-1" } });
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+    assert.deepEqual(h.delegation.completeIntent("d1"), {
+      completed: true,
+      reason: "DELEG-COMPLETED",
+    });
+    assert.equal(h.delegation.getIntent("d1")?.state, "completed");
+  });
+
+  it("failure and interrupt crash the intent", async () => {
+    const failed = await linked();
+    failed.sessions.set("child-1", {
+      sessionID: "child-1",
+      parentID: "parent-1",
+      agent: "writer",
+      outcome: "failed",
+    });
+    await failed.emit({ type: "session.execution.failed", data: { sessionID: "child-1" } });
+    assert.equal(failed.delegation.getIntent("d1")?.state, "crashed");
+    const interrupted = await linked();
+    interrupted.sessions.set("child-1", {
+      sessionID: "child-1",
+      parentID: "parent-1",
+      agent: "writer",
+      outcome: "interrupted",
+    });
+    await interrupted.emit({ type: "session.execution.interrupted", data: { sessionID: "child-1" } });
+    assert.equal(interrupted.delegation.getIntent("d1")?.state, "crashed");
+    assert.ok(interrupted.kinds().includes("delegation.child.crashed"));
+  });
+
+  it("unknown children log only and never throw", async () => {
+    const h = await linked();
+    await h.emit({ type: "session.idle", data: { sessionID: "child-9" } });
+    await h.emit({ type: "session.status", data: { sessionID: "child-9" } });
+    assert.equal(h.data("delegation.child.unknown").length, 2);
+    assert.equal(h.delegation.getIntent("d1")?.state, "active");
+  });
+
+  it("missing getSession keeps the child map with a capability log", async () => {
+    const lines: string[] = [];
+    const befores: Array<(event: ToolExecuteEvent) => void> = [];
+    const hosts: Array<(event: HostSessionEvent) => void | Promise<void>> = [];
+    const delegation = new DelegationRegistry();
+    delegation.registerIntent(envelope(), "parent-1");
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          befores.push(listener);
+        },
+        onHostEvent(_types, listener): void {
+          hosts.push(listener);
+        },
+        appendDecisionLog(line: string): void {
+          lines.push(line);
+        },
+      },
+      new MemoryGrantRegistry(),
+      ROOT,
+      { delegation },
+    );
+    const emit = hosts[0] as (event: HostSessionEvent) => void | Promise<void>;
+    await emit({
+      type: "session.created",
+      data: { sessionID: "child-1", parentID: "parent-1", agent: "writer" },
+    });
+    await flushEvents();
+    await emit({ type: "session.idle", data: { sessionID: "child-1" } });
+    await flushEvents();
+    const kinds = lines.map((l) => (JSON.parse(l) as { kind: string }).kind);
+    assert.ok(kinds.includes("host.capability.missing"));
+    assert.equal(delegation.getIntent("d1")?.state, "active");
+    assert.equal(delegation.getIntentByChild("child-1")?.delegationId, "d1");
+  });
+});
+
+interface FullHarness {
+  before: (event: ToolExecuteEvent) => void;
+  after: (event: ToolExecuteAfterEvent) => void;
+  emit: (event: HostSessionEvent) => Promise<void>;
+  eventTypes: () => readonly string[];
+  defs: DispatchToolDefinition[];
+  delegation: DelegationRegistry;
+  sessions: Map<string, HostSessionInfo>;
+  kinds: () => string[];
+  data: (kind: string) => Record<string, unknown>[];
+}
+
+function flushEvents(): Promise<void> {
+  return new Promise((resolve) => setImmediate(() => setImmediate(() => resolve())));
+}
+
+async function fullHarness(): Promise<FullHarness> {
+  const lines: string[] = [];
+  const befores: Array<(event: ToolExecuteEvent) => void> = [];
+  const afters: Array<(event: ToolExecuteAfterEvent) => void> = [];
+  const hosts: Array<(event: HostSessionEvent) => void | Promise<void>> = [];
+  const hostTypes: string[][] = [];
+  const defs: DispatchToolDefinition[] = [];
+  const sessions = new Map<string, HostSessionInfo>();
+  const delegation = new DelegationRegistry();
+  await setupDispatchPlugin(
+    {
+      appVersion: "test",
+      onShellCreateBefore(): void {},
+      onPermissionEvaluate(): void {},
+      onToolExecuteBefore(listener): void {
+        befores.push(listener);
+      },
+      registerTools(register): void {
+        register({ add: (def) => void defs.push(def) });
+      },
+      onToolExecuteAfter(listener): void {
+        afters.push(listener);
+      },
+      onHostEvent(types, listener): void {
+        hostTypes.push([...types]);
+        hosts.push(listener);
+      },
+      getSession(query: { readonly sessionID: string }): HostSessionInfo | undefined {
+        return sessions.get(query.sessionID);
+      },
+      appendDecisionLog(line: string): void {
+        lines.push(line);
+      },
+    },
+    new MemoryGrantRegistry(),
+    ROOT,
+    {
+      delegation,
+      beads: new BeadOperationLedger(),
+      council: new CouncilRegistry(),
+      grants: new MemoryGrantRegistry(),
+    },
+  );
+  const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
+    lines.map((l) => JSON.parse(l) as { kind: string; data: Record<string, unknown> });
+  const emitHost = hosts[0] as (event: HostSessionEvent) => void | Promise<void>;
+  return {
+    before: befores[0] as (event: ToolExecuteEvent) => void,
+    after: afters[0] as (event: ToolExecuteAfterEvent) => void,
+    emit: async (event: HostSessionEvent): Promise<void> => {
+      await emitHost(event);
+      await flushEvents();
+      await flushEvents();
+    },
+    eventTypes: () => hostTypes[0] ?? [],
+    defs,
+    delegation,
+    sessions,
+    kinds: () => parsed().map((p) => p.kind),
+    data: (kind: string) => parsed().filter((p) => p.kind === kind).map((p) => p.data),
+  };
+}
 
 describe("Phase-4 BINDING safety: scope throw still preempts routing", () => {
   it("out-of-scope input throws before any service log", async () => {

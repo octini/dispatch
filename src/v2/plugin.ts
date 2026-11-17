@@ -22,9 +22,11 @@ import {
 } from "./authority-gate.js";
 import { issueApproval, type ApprovalRecord, type GrantRegistry } from "./task-registry.js";
 import {
+  isIntentTerminal,
   validateEnvelope,
   type DelegationEnvelope,
   type DelegationRegistry,
+  type HostSessionOutcome,
   type ResumeCheck,
   type ResumeContext,
   type SessionIdentity,
@@ -87,14 +89,42 @@ import {
 } from "./tracker.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
+import {
+  dispatchToolId,
+  parseDelegationToken,
+  registerDispatchTools,
+  type DispatchToolEditor,
+  type DispatchToolServices,
+  type ToolExecuteAfterEvent,
+} from "./tools.js";
+import type { MemoryGrantRegistry } from "./task-registry.js";
 
-/** Minimal structural surface the V2 host plugin context must provide. */
+/** Minimal structural surface the V2 host plugin context must provide.
+ * The 2.3.0 additions (`registerTools`, `onToolExecuteAfter`,
+ * `onHostEvent`, `getSession`, `interruptSession`, `removeSession`) are
+ * optional: when absent the plugin logs `host.capability.missing` and
+ * keeps its prior behavior (backward compatible). */
 export interface DispatchHostContext {
   readonly appVersion: string | undefined;
   onShellCreateBefore(listener: (event: ShellCreateEvent) => void): Promise<void> | void;
   onPermissionEvaluate(listener: (event: PermissionEvaluateEvent) => void): Promise<void> | void;
   onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): Promise<void> | void;
   appendDecisionLog(line: string): void;
+  /** Host tool registration (`ctx.tool.transform`): receives a callback
+   * that is handed an editor with `add`. */
+  registerTools?: (register: (editor: DispatchToolEditor) => void) => Promise<void> | void;
+  onToolExecuteAfter?: (listener: (event: ToolExecuteAfterEvent) => void) => Promise<void> | void;
+  /** Host event subscription (`ctx.event.subscribe`): async-iterable
+   * source surfaced here as types plus a listener. */
+  onHostEvent?: (
+    types: readonly string[],
+    listener: (event: HostSessionEvent) => void | Promise<void>,
+  ) => Promise<void> | void;
+  getSession?: (query: {
+    readonly sessionID: string;
+  }) => HostSessionInfo | undefined | Promise<HostSessionInfo | undefined>;
+  interruptSession?: (query: { readonly sessionID: string }) => Promise<void> | void;
+  removeSession?: (query: { readonly sessionID: string }) => Promise<void> | void;
 }
 
 export interface ShellCreateEvent {
@@ -113,6 +143,30 @@ export interface PermissionEvaluateEvent {
 export interface ToolExecuteEvent {
   tool: string;
   input: Record<string, unknown>;
+  /** Parent session carrying the tool call (before-hook; never the child id). */
+  sessionID?: string;
+  agent?: string;
+}
+
+/** Host session event: `{ type, data }` with the payload under `data`.
+ * `session.created` carries `data.sessionID`, `data.parentID`,
+ * `data.agent`; status/idle/execution events carry `sessionID` but no
+ * parentID. */
+export interface HostSessionEvent {
+  readonly type: string;
+  readonly data: Record<string, unknown>;
+}
+
+/** Host session info (`ctx.session.get`): identity plus the last recorded
+ * outcome (`succeeded`/`failed`/`interrupted`; absent while the session is
+ * still running — and stale across rounds, so advisory only, never a
+ * completion signal) and busy/idle time (numeric timestamps in 2.3.0). */
+export interface HostSessionInfo {
+  readonly sessionID: string;
+  readonly parentID?: string;
+  readonly agent?: string;
+  readonly outcome?: HostSessionOutcome;
+  readonly time?: { readonly busy?: number; readonly idle?: number };
 }
 
 /** Credential-class names are matched, never read or logged (RUN5A4). */
@@ -188,6 +242,8 @@ export interface DispatchServiceBindings {
   readonly delegation?: DelegationRegistry;
   readonly beads?: BeadOperationLedger;
   readonly council?: CouncilRegistry;
+  /** Grant registry backing the `dispatch_approve` tool (issues approvals). */
+  readonly grants?: MemoryGrantRegistry;
 }
 
 /**
@@ -426,6 +482,264 @@ function routeServiceToolCall(
   }
 }
 
+/** Tool name of the host subagent delegation call (always background). */
+const DISPATCH_SUBAGENT_TOOL = "subagent";
+
+/** Host session event types driving the delegation lifecycle (verified
+ * 2.3.0 types only: `session.error` is V1 and is not subscribed). */
+const DISPATCH_HOST_EVENT_TYPES: readonly string[] = [
+  "session.created",
+  "session.status",
+  "session.idle",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+];
+
+/** Mutating Dispatch tools: dispatcher-only in `tool.execute.before`. A
+ * specialist (or absent) caller throws `DISPATCH-CALLER-DENIED`.
+ * `dispatch_status` stays read-only for every seat. */
+const DISPATCH_MUTATING_TOOLS: readonly string[] = [
+  dispatchToolId("delegate"),
+  dispatchToolId("complete"),
+  dispatchToolId("approve"),
+  dispatchToolId("bead"),
+  dispatchToolId("review"),
+];
+
+function isDispatchSeat(agent: unknown): agent is SeatId {
+  return typeof agent === "string" && DISPATCH_SEATS.some((s) => s.id === agent);
+}
+
+function stringData(data: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = data[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Fail-closed seat identity for subagent calls: when the target agent is a
+ * Dispatch seat, the prompt must carry `DISPATCH-DELEGATION <id>` naming a
+ * stored intent for that seat. Missing/invalid/seat-mismatched tokens THROW
+ * `DELEG-NO-IDENTITY`; a token bound to a different parent session THROWS
+ * `DELEG-PARENT-MISMATCH`; a terminal (completed/crashed/cancelled) token
+ * THROWS `DELEG-TERMINAL` — only pending/active tokens launch. A valid
+ * token links the parent session. Non-seat agents are logged and allowed.
+ */
+function enforceSubagentIdentity(
+  event: ToolExecuteEvent,
+  delegation: DelegationRegistry | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): void {
+  const agent = event.input["agent"];
+  if (!isDispatchSeat(agent)) {
+    log("subagent.unseated", { agent: typeof agent === "string" ? agent : typeof agent });
+    return;
+  }
+  const token = parseDelegationToken(event.input["prompt"]);
+  if (token === undefined) {
+    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
+    throw new Error(
+      `DELEG-NO-IDENTITY: subagent "${agent}" called without a DISPATCH-DELEGATION token`,
+    );
+  }
+  if (delegation === undefined) {
+    log("host.capability.missing", { capability: "delegation" });
+    return;
+  }
+  const intent = delegation.getIntent(token);
+  if (intent === undefined) {
+    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
+    throw new Error(`DELEG-NO-IDENTITY: unknown delegation "${token}"`);
+  }
+  if (intent.seat !== agent) {
+    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
+    throw new Error(
+      `DELEG-NO-IDENTITY: delegation "${token}" targets seat "${intent.seat}", not "${agent}"`,
+    );
+  }
+  if (isIntentTerminal(intent.state)) {
+    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-TERMINAL" });
+    throw new Error(`DELEG-TERMINAL: delegation "${token}" is ${intent.state}`);
+  }
+  if (typeof event.sessionID === "string" && event.sessionID.length > 0) {
+    const linked = delegation.linkParent(token, event.sessionID);
+    if (!linked.linked && linked.reason === "DELEG-PARENT-MISMATCH") {
+      log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-PARENT-MISMATCH" });
+      throw new Error(`DELEG-PARENT-MISMATCH: delegation "${token}" is bound to another parent session`);
+    }
+    log("delegation.before.linked", { delegationId: token, seat: agent, ...linked });
+  } else {
+    log("delegation.before.validated", { delegationId: token, seat: agent });
+  }
+}
+
+/** Best-effort child id from a subagent after-result. The field name is
+ * not documented, so the known spellings are tried, including the nested
+ * `result.metadata.sessionID` recorded-evidence spelling (2.0.27);
+ * `session.created` is authoritative and repairs a missed link. */
+function childSessionIDFromResult(result: unknown): string | undefined {
+  if (typeof result === "object" && result !== null) {
+    const record = result as Record<string, unknown>;
+    for (const key of ["sessionID", "sessionId", "childSessionID", "childSessionId"]) {
+      const value = record[key];
+      if (typeof value === "string" && value.length > 0) return value;
+    }
+    const metadata = record["metadata"];
+    if (typeof metadata === "object" && metadata !== null) {
+      const nested = (metadata as Record<string, unknown>)["sessionID"];
+      if (typeof nested === "string" && nested.length > 0) return nested;
+    }
+  }
+  return undefined;
+}
+
+/** After-hook for subagent calls: link the child session id when the
+ * result exposes one. Best-effort; never throws. */
+function linkSubagentResult(
+  event: ToolExecuteAfterEvent,
+  delegation: DelegationRegistry | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): void {
+  const token = parseDelegationToken(event.input["prompt"]);
+  if (token === undefined) return;
+  if (delegation === undefined) {
+    log("host.capability.missing", { capability: "delegation" });
+    return;
+  }
+  if (delegation.getIntent(token) === undefined) {
+    log("delegation.after.unknown", { delegationId: token });
+    return;
+  }
+  const childSessionID = childSessionIDFromResult(event.result);
+  if (childSessionID === undefined) {
+    log("delegation.after.unresolved", { delegationId: token });
+    return;
+  }
+  const linked = delegation.linkChild(token, childSessionID);
+  log("delegation.after.linked", { delegationId: token, childSessionID, ...linked });
+}
+
+/** Host session event handler: `session.created` correlates the oldest
+ * pending intent for the parent plus seat; status/idle/execution events
+ * resolve the child, consult `getSession`, and record the round plus the
+ * advisory outcome (failed/interrupted -> crash; succeeded or no outcome
+ * -> round only, never completion). Unknown children are logged only;
+ * the child map is kept for later rounds. Never throws. */
+async function handleHostSessionEvent(
+  event: HostSessionEvent,
+  delegation: DelegationRegistry | undefined,
+  ctx: DispatchHostContext,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): Promise<void> {
+  try {
+    if (delegation === undefined) {
+      log("host.capability.missing", { capability: "delegation" });
+      return;
+    }
+    const data = event.data ?? {};
+    if (event.type === "session.created") {
+      const childSessionID = stringData(data, "sessionID", "sessionId");
+      const parentSessionID = stringData(data, "parentID", "parentId");
+      const agent = data["agent"];
+      if (childSessionID === undefined || parentSessionID === undefined || !isDispatchSeat(agent)) {
+        log("delegation.created.ignored", {
+          hasChild: childSessionID !== undefined,
+          hasParent: parentSessionID !== undefined,
+          agent: typeof agent === "string" ? agent : typeof agent,
+        });
+        return;
+      }
+      const pending = delegation.findOldestPending(parentSessionID, agent);
+      if (pending === undefined) {
+        log("delegation.created.unmatched", {
+          parentSessionID,
+          seat: agent,
+          childSessionID,
+        });
+        return;
+      }
+      const linked = delegation.linkChild(pending.delegationId, childSessionID);
+      log("delegation.created.linked", {
+        delegationId: pending.delegationId,
+        parentSessionID,
+        seat: agent,
+        childSessionID,
+        ...linked,
+      });
+      return;
+    }
+    const childSessionID = stringData(data, "sessionID", "sessionId");
+    if (childSessionID === undefined) {
+      log("delegation.child.unknown", { type: event.type, reason: "DELEG-NO-CHILD-ID" });
+      return;
+    }
+    const intent = delegation.getIntentByChild(childSessionID);
+    if (intent === undefined) {
+      log("delegation.child.unknown", { type: event.type, sessionID: childSessionID });
+      return;
+    }
+    if (typeof ctx.getSession !== "function") {
+      log("host.capability.missing", { capability: "getSession" });
+      return;
+    }
+    let info: HostSessionInfo | undefined;
+    try {
+      info = await ctx.getSession({ sessionID: childSessionID });
+    } catch (err) {
+      log("delegation.session.unresolved", {
+        childSessionID,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+    if (info === undefined) {
+      log("delegation.session.unresolved", { childSessionID });
+      return;
+    }
+    // Advisory outcome first (stale across rounds: never a completion signal).
+    if (info.outcome === "succeeded" || info.outcome === "failed" || info.outcome === "interrupted") {
+      delegation.noteOutcomeByChild(childSessionID, info.outcome);
+    }
+    if (info.outcome === "failed" || info.outcome === "interrupted") {
+      const crashed = delegation.noteCrashByChild(childSessionID, info.outcome);
+      log("delegation.child.crashed", {
+        delegationId: intent.delegationId,
+        childSessionID,
+        outcome: info.outcome,
+        ...crashed,
+      });
+    } else {
+      // Idle, status, or succeeded-outcome events: round count only, never
+      // completion. Completion is an explicit dispatcher checkpoint (the
+      // `complete` tool) after the final report — 2.3.0 exposes no
+      // final-round plugin signal, and `Session.Info.outcome` persists from
+      // the last completed execution, so inferring completion from it
+      // would end a multi-round child on round 1.
+      const round = delegation.recordRound(intent.delegationId);
+      log("delegation.child.round", {
+        delegationId: intent.delegationId,
+        childSessionID,
+        ...(info.outcome === undefined ? {} : { outcome: info.outcome }),
+        ...round,
+      });
+    }
+  } catch {
+    /* never throw from the plugin */
+  }
+}
+
+function dispatchToolServices(services: DispatchServiceBindings | undefined): DispatchToolServices {
+  return {
+    delegation: services?.delegation,
+    grants: services?.grants,
+    beads: services?.beads,
+    council: services?.council,
+  };
+}
+
 /**
  * Wire the Dispatch V2 plugin onto a host context. Shell/permission hook
  * failures are recorded to the decision log, never propagated (RUN5A4:
@@ -450,6 +764,20 @@ export async function setupDispatchPlugin(
   };
 
   log("setup", { version: ctx.appVersion, seats: DISPATCH_SEATS.map((s) => s.id) });
+
+  if (typeof ctx.registerTools === "function") {
+    try {
+      let toolIds: string[] = [];
+      await ctx.registerTools((editor) => {
+        toolIds = registerDispatchTools(editor, dispatchToolServices(services));
+      });
+      log("tools.registered", { tools: toolIds });
+    } catch (err) {
+      log("tools.register.refused", { reason: err instanceof Error ? err.message : String(err) });
+    }
+  } else {
+    log("host.capability.missing", { capability: "registerTools" });
+  }
 
   await ctx.onShellCreateBefore((event) => {
     try {
@@ -484,6 +812,25 @@ export async function setupDispatchPlugin(
         throw new Error(`G3-SCOPE-BLOCK: tool "${event.tool}" blocked (out-of-scope input)`);
       }
     }
+    // Caller authority: mutating Dispatch tools are dispatcher-only.
+    // A specialist (or absent) caller throws fail-closed; the tool
+    // handlers repeat the check as content refusals (defense in depth).
+    // `dispatch_status` stays read-only for every seat.
+    if ((DISPATCH_MUTATING_TOOLS as readonly string[]).includes(event.tool)) {
+      if (event.agent !== "dispatcher") {
+        log("tool.execute.before.deny", {
+          tool: event.tool,
+          reason: "DISPATCH-CALLER-DENIED",
+          agent: typeof event.agent === "string" ? event.agent : typeof event.agent,
+        });
+        throw new Error(
+          `DISPATCH-CALLER-DENIED: tool "${event.tool}" is dispatcher-only`,
+        );
+      }
+    }
+    if (event.tool === DISPATCH_SUBAGENT_TOOL) {
+      enforceSubagentIdentity(event, services?.delegation, log);
+    }
     routeServiceToolCall(event, services, log);
     try {
       log("tool.execute.before.seen", { tool: event.tool });
@@ -491,6 +838,30 @@ export async function setupDispatchPlugin(
       /* never throw from logging itself */
     }
   });
+
+  if (typeof ctx.onToolExecuteAfter === "function") {
+    await ctx.onToolExecuteAfter((event) => {
+      try {
+        if (event.tool === DISPATCH_SUBAGENT_TOOL) {
+          linkSubagentResult(event, services?.delegation, log);
+        }
+      } catch {
+        /* never throw from the plugin */
+      }
+    });
+    log("tool.execute.after.registered", { tool: DISPATCH_SUBAGENT_TOOL });
+  } else {
+    log("host.capability.missing", { capability: "onToolExecuteAfter" });
+  }
+
+  if (typeof ctx.onHostEvent === "function") {
+    await ctx.onHostEvent([...DISPATCH_HOST_EVENT_TYPES], (event) => {
+      void handleHostSessionEvent(event, services?.delegation, ctx, log);
+    });
+    log("host.events.registered", { types: DISPATCH_HOST_EVENT_TYPES });
+  } else {
+    log("host.capability.missing", { capability: "onHostEvent" });
+  }
 }
 
 /** Convenience re-export for the approval-issuing path (Dispatcher only). */

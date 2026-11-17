@@ -139,6 +139,41 @@ export interface RegistrySnapshot {
   readonly version: 1;
   readonly sessions: readonly DelegatedSession[];
   readonly crashAttempts: Readonly<Record<string, number>>;
+  /** Background delegation intents (dispatch-xym): absent in older snapshots. */
+  readonly intents?: readonly DelegationIntent[];
+}
+
+/** Lifecycle state of a background delegation intent (dispatch-xym): a
+ * stored `pending` intent becomes `active` when the host links the child
+ * session, then reaches a terminal state. Terminal states are
+ * completed/cancelled/crashed; `crashed` is first-class, so no mapping to
+ * `cancelled` is needed. Repeated idle only advances the round counter. */
+export type DelegationIntentState = "pending" | "active" | "completed" | "cancelled" | "crashed";
+
+/** Last terminal outcome reported by the host for the child session, if
+ * any. Advisory only: a stale `succeeded` from a previous round never
+ * completes the intent — completion is an explicit dispatcher checkpoint
+ * (the `complete` tool), never inferred from this field. 2.3.0 exposes no
+ * final-round plugin signal, so rounds/progress and completion stay
+ * separate by construction. */
+export type HostSessionOutcome = "succeeded" | "failed" | "interrupted";
+
+/** A stored delegation intent: the envelope plus the parent session it was
+ * delegated from, the seat it targets, the linked child once the host
+ * reports it, and the round count. Keyed by delegationId. */
+export interface DelegationIntent {
+  readonly delegationId: string;
+  readonly parentSessionID: string | undefined;
+  readonly seat: SeatId;
+  readonly envelope: DelegationEnvelope;
+  readonly childSessionID: string | undefined;
+  readonly state: DelegationIntentState;
+  readonly rounds: number;
+  readonly lastOutcome: HostSessionOutcome | undefined;
+}
+
+export function isIntentTerminal(state: DelegationIntentState): boolean {
+  return state === "completed" || state === "cancelled" || state === "crashed";
 }
 
 /** Dispatch-owned delegation registry: host session handles bound to
@@ -280,17 +315,161 @@ export class DelegationRegistry {
     return { rolled: true, reason: "DELEG-ROLLED" };
   }
 
+  /** Intent store for the 2.3.0 background lifecycle (dispatch-xym).
+   * Separate from `register` (the host-session binding above): intents are
+   * keyed by delegationId and track parent seat/envelope before the host
+   * links a child session. Refusals are tags, never throws. */
+  private readonly intents = new Map<string, DelegationIntent>();
+
+  registerIntent(
+    envelope: DelegationEnvelope,
+    parentSessionID?: string,
+  ): { registered: boolean; reason: string } {
+    if (validateEnvelope(envelope).length > 0) return { registered: false, reason: "DELEG-BAD-ENVELOPE" };
+    if (this.intents.has(envelope.delegationId)) return { registered: false, reason: "DELEG-DUPLICATE" };
+    this.intents.set(envelope.delegationId, {
+      delegationId: envelope.delegationId,
+      parentSessionID,
+      seat: envelope.seat,
+      envelope: { ...envelope },
+      childSessionID: undefined,
+      state: "pending",
+      rounds: 0,
+      lastOutcome: undefined,
+    });
+    return { registered: true, reason: "DELEG-INTENT-REGISTERED" };
+  }
+
+  getIntent(delegationId: string): DelegationIntent | undefined {
+    return this.intents.get(delegationId);
+  }
+
+  getIntentByChild(childSessionID: string): DelegationIntent | undefined {
+    for (const intent of this.intents.values()) {
+      if (intent.childSessionID === childSessionID) return intent;
+    }
+    return undefined;
+  }
+
+  /** Oldest pending intent for a parent session plus seat (insertion
+   * order): the session.created correlation target. */
+  findOldestPending(parentSessionID: string, seat: SeatId): DelegationIntent | undefined {
+    for (const intent of this.intents.values()) {
+      if (intent.state === "pending" && intent.parentSessionID === parentSessionID && intent.seat === seat) {
+        return intent;
+      }
+    }
+    return undefined;
+  }
+
+  /** Link the parent session that issued the delegation (the delegate
+   * tool already stores it from the tool context; the subagent
+   * before-hook confirms it). Set-if-unset: a different stored parent is
+   * kept and reported, never silently overwritten. */
+  linkParent(delegationId: string, parentSessionID: string): { linked: boolean; reason: string } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { linked: false, reason: "DELEG-NO-RECORD" };
+    if (intent.parentSessionID === undefined) {
+      this.intents.set(delegationId, { ...intent, parentSessionID });
+      return { linked: true, reason: "DELEG-PARENT-LINKED" };
+    }
+    if (intent.parentSessionID === parentSessionID) return { linked: true, reason: "DELEG-PARENT-KNOWN" };
+    return { linked: false, reason: "DELEG-PARENT-MISMATCH" };
+  }
+
+  /** Link the host child session. Pending becomes active; the child map
+   * is kept for later rounds even after terminal states. */
+  linkChild(delegationId: string, childSessionID: string): { linked: boolean; reason: string } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { linked: false, reason: "DELEG-NO-RECORD" };
+    if (isIntentTerminal(intent.state)) return { linked: false, reason: "DELEG-TERMINAL" };
+    if (intent.childSessionID !== undefined) {
+      if (intent.childSessionID === childSessionID) return { linked: true, reason: "DELEG-CHILD-KNOWN" };
+      return { linked: false, reason: "DELEG-CHILD-MISMATCH" };
+    }
+    this.intents.set(delegationId, { ...intent, childSessionID, state: "active" });
+    return { linked: true, reason: "DELEG-CHILD-LINKED" };
+  }
+
+  /** Record the host-reported outcome for a child as advisory evidence.
+   * Never transitions state on its own: completion stays explicit. */
+  noteOutcomeByChild(
+    childSessionID: string,
+    outcome: HostSessionOutcome,
+  ): { noted: boolean; reason: string } {
+    const intent = this.getIntentByChild(childSessionID);
+    if (intent === undefined) return { noted: false, reason: "DELEG-NO-RECORD" };
+    this.intents.set(intent.delegationId, { ...intent, lastOutcome: outcome });
+    return { noted: true, reason: "DELEG-OUTCOME-NOTED" };
+  }
+
+  /** Explicit dispatcher checkpoint: pending/active becomes completed.
+   * The only completion path for intents — never inferred from a host
+   * outcome, which persists across rounds and goes stale. */
+  completeIntent(delegationId: string): { completed: boolean; reason: string } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { completed: false, reason: "DELEG-NO-RECORD" };
+    if (isIntentTerminal(intent.state)) return { completed: false, reason: "DELEG-TERMINAL" };
+    if (intent.state !== "pending" && intent.state !== "active") {
+      return { completed: false, reason: "DELEG-NOT-COMPLETABLE" };
+    }
+    this.intents.set(delegationId, { ...intent, state: "completed" });
+    return { completed: true, reason: "DELEG-COMPLETED" };
+  }
+
+  /** One idle round with no terminal outcome: counter only, never completion. */
+  recordRound(delegationId: string): { recorded: boolean; reason: string } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { recorded: false, reason: "DELEG-NO-RECORD" };
+    if (isIntentTerminal(intent.state)) return { recorded: false, reason: "DELEG-TERMINAL" };
+    if (intent.state !== "active") return { recorded: false, reason: "DELEG-NOT-ACTIVE" };
+    this.intents.set(delegationId, { ...intent, rounds: intent.rounds + 1 });
+    return { recorded: true, reason: "DELEG-ROUND" };
+  }
+
+  recordRoundByChild(childSessionID: string): { recorded: boolean; reason: string } {
+    const intent = this.getIntentByChild(childSessionID);
+    if (intent === undefined) return { recorded: false, reason: "DELEG-NO-RECORD" };
+    return this.recordRound(intent.delegationId);
+  }
+
+  completeByChild(childSessionID: string): { completed: boolean; reason: string } {
+    const intent = this.getIntentByChild(childSessionID);
+    if (intent === undefined) return { completed: false, reason: "DELEG-NO-RECORD" };
+    if (intent.state !== "active") return { completed: false, reason: "DELEG-TERMINAL" };
+    this.intents.set(intent.delegationId, { ...intent, state: "completed" });
+    return { completed: true, reason: "DELEG-COMPLETED" };
+  }
+
+  noteCrashByChild(childSessionID: string, _reason?: string): { crashed: boolean; reason: string } {
+    const intent = this.getIntentByChild(childSessionID);
+    if (intent === undefined) return { crashed: false, reason: "DELEG-NO-RECORD" };
+    if (intent.state !== "active") return { crashed: false, reason: "DELEG-TERMINAL" };
+    this.intents.set(intent.delegationId, { ...intent, state: "crashed" });
+    return { crashed: true, reason: "DELEG-CRASHED" };
+  }
+
+  cancelByChild(childSessionID: string): { cancelled: boolean; reason: string } {
+    const intent = this.getIntentByChild(childSessionID);
+    if (intent === undefined) return { cancelled: false, reason: "DELEG-NO-RECORD" };
+    if (intent.state !== "active") return { cancelled: false, reason: "DELEG-TERMINAL" };
+    this.intents.set(intent.delegationId, { ...intent, state: "cancelled" });
+    return { cancelled: true, reason: "DELEG-CANCELLED" };
+  }
+
   snapshot(): RegistrySnapshot {
     return {
       version: 1,
       sessions: [...this.sessions.values()],
       crashAttempts: Object.fromEntries(this.crashAttempts),
+      intents: [...this.intents.values()],
     };
   }
 
   restore(snapshot: RegistrySnapshot): void {
     if (snapshot.version !== 1) throw new Error("unsupported delegation snapshot");
     this.sessions.clear();
+    this.intents.clear();
     for (const record of snapshot.sessions) {
       if (
         typeof record.specRevision !== "string" ||
@@ -307,6 +486,34 @@ export class DelegationRegistry {
         ...record,
         identity: { ...record.identity },
         resumeContext: { ...record.resumeContext },
+      });
+    }
+    for (const intent of snapshot.intents ?? []) {
+      if (
+        typeof intent.delegationId !== "string" ||
+        typeof intent.seat !== "string" ||
+        intent.envelope === undefined ||
+        typeof intent.rounds !== "number" ||
+        !Number.isInteger(intent.rounds) ||
+        intent.rounds < 0 ||
+        (intent.lastOutcome !== undefined &&
+          intent.lastOutcome !== "succeeded" &&
+          intent.lastOutcome !== "failed" &&
+          intent.lastOutcome !== "interrupted") ||
+        (intent.state !== "pending" &&
+          intent.state !== "active" &&
+          intent.state !== "completed" &&
+          intent.state !== "cancelled" &&
+          intent.state !== "crashed")
+      ) {
+        this.sessions.clear();
+        this.intents.clear();
+        this.crashAttempts.clear();
+        throw new Error("malformed delegation snapshot");
+      }
+      this.intents.set(intent.delegationId, {
+        ...intent,
+        envelope: { ...intent.envelope },
       });
     }
     this.crashAttempts.clear();

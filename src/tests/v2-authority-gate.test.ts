@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   evaluateAuthority,
   isProtectedPath,
+  normalizeAction,
   type AuthorityQuery,
 } from "../v2/authority-gate.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
@@ -147,10 +148,45 @@ describe("G2–G7 APPROVAL GATE: single-use path-bound approvals", () => {
   });
 
   it("approval for another action does not cover the query", () => {
-    const registry = approvedRegistry("write", ["hello.txt"]);
+    const registry = approvedRegistry("read", ["hello.txt"]);
     const d = evaluateAuthority(query({ action: "edit" }), registry, ROOT);
     assert.equal(d.effect, "deny");
     assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+});
+
+describe("dispatch-xym GATE: write/patch normalize to the single edit action", () => {
+  it("normalizeAction maps the host aliases, leaves the rest", () => {
+    assert.equal(normalizeAction("edit"), "edit");
+    assert.equal(normalizeAction("write"), "edit");
+    assert.equal(normalizeAction("patch"), "edit");
+    assert.equal(normalizeAction("read"), "read");
+    assert.equal(normalizeAction("shell"), "shell");
+  });
+
+  it("an edit approval covers write and patch queries", () => {
+    const registry = approvedRegistry("edit", ["hello.txt"]);
+    assert.equal(evaluateAuthority(query({ action: "edit" }), registry, ROOT).reason, "G3-APPROVED");
+    const replay = approvedRegistry("edit", ["hello.txt"]);
+    replay.issue("edit", ["other.txt"], "dispatcher");
+    assert.equal(
+      evaluateAuthority(query({ action: "write", resources: ["other.txt"] }), replay, ROOT).effect,
+      "allow",
+    );
+    const patch = approvedRegistry("edit", ["hello.txt"]);
+    assert.equal(evaluateAuthority(query({ action: "patch" }), patch, ROOT).effect, "allow");
+  });
+
+  it("write to the protected floor still denies after normalization", () => {
+    const registry = approvedRegistry("edit", [".opencode/plugins/g3-dropin.js",
+    ]);
+    const d = evaluateAuthority(
+      query({ action: "write", resources: [".opencode/plugins/g3-dropin.js"] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-PROTECTED-FLOOR");
   });
 });
 

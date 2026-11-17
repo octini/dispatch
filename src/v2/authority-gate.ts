@@ -44,8 +44,18 @@ export const PROTECTED_PATH_DEFAULTS: readonly string[] = [
   "node_modules/",
 ];
 
-/** Actions the gate evaluates against approvals; all else passes through recorded. */
-const GATED_ACTIONS: readonly string[] = ["edit", "write", "patch"];
+/** Actions the gate evaluates against approvals; all else passes through recorded.
+ * Reduced to `["edit"]` (dispatch-xym, OpenCode 2.3.0 tool surface): the
+ * host exposes a single mutation action and the `write`/`patch` aliases
+ * normalize to `edit` before the check, so one approval covers every alias. */
+const GATED_ACTIONS: readonly string[] = ["edit"];
+
+/** Normalize host mutation aliases to the single gated action. Unknown
+ * actions pass through unchanged (non-gated or shell-owned). */
+export function normalizeAction(action: string): string {
+  if (action === "write" || action === "patch") return "edit";
+  return action;
+}
 
 /**
  * Shell command policy: Q38 per-seat enforcement over the RUN6B §2 shapes.
@@ -274,7 +284,8 @@ export function evaluateAuthority(
   registry: GrantRegistry,
   workspaceRoot: string,
 ): AuthorityDecision {
-  if (query.action === "shell") {
+  const action = normalizeAction(query.action);
+  if (action === "shell") {
     const command = query.resources.map((r) => String(r)).join("\n");
     const shellPolicy = shellPolicyForAgent(query.agent);
     if (shellPolicy === undefined) {
@@ -282,7 +293,7 @@ export function evaluateAuthority(
     }
     return shellPolicyVerdict(command, shellPolicy) ?? { effect: "allow", reason: "G3-SHELL-ALLOW" };
   }
-  if (!GATED_ACTIONS.includes(query.action)) {
+  if (!GATED_ACTIONS.includes(action)) {
     return { effect: "allow", reason: "G3-PASS-NON-GATED" };
   }
   for (const resource of query.resources) {
@@ -295,7 +306,7 @@ export function evaluateAuthority(
       return { effect: "deny", reason: "G3-PROTECTED-FLOOR" };
     }
   }
-  const approval = registry.findLiveApproval(query.action, query.resources);
+  const approval = registry.findLiveApproval(action, query.resources);
   if (approval === undefined) {
     return { effect: "deny", reason: "G3-NO-APPROVAL" };
   }

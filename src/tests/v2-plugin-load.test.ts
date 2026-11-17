@@ -22,6 +22,7 @@ import { DelegationRegistry } from "../v2/delegation.js";
 import { BeadOperationLedger } from "../v2/beads.js";
 import { CouncilRegistry } from "../v2/review.js";
 import { describeDispatchPackage } from "../v2/server-package.js";
+import type { DispatchToolDefinition } from "../v2/tools.js";
 
 const ROOT = "/workspace";
 
@@ -265,6 +266,63 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
     ]) {
       assert.ok(kinds.includes(expected), `missing decision-log kind: ${expected}`);
     }
+  });
+
+  it("registers the six dispatch tools when the host supports registration", async () => {
+    const plugin = await import("../v2/plugin.js");
+    const lines: string[] = [];
+    const defs: DispatchToolDefinition[] = [];
+    const hostTypes: string[][] = [];
+    let captured: DispatchPluginDefinition | undefined;
+    plugin.defineDispatchPlugin(
+      (definition: DispatchPluginDefinition) => {
+        captured = definition;
+        return definition;
+      },
+      new MemoryGrantRegistry(),
+      ROOT,
+      {
+        delegation: new DelegationRegistry(),
+        beads: new BeadOperationLedger(),
+        council: new CouncilRegistry(),
+        grants: new MemoryGrantRegistry(),
+      },
+    );
+    await (captured as DispatchPluginDefinition).setup({
+      appVersion: "fixture-host",
+      onShellCreateBefore(): void {},
+      onPermissionEvaluate(): void {},
+      onToolExecuteBefore(): void {},
+      registerTools(register): void {
+        register({ add: (def) => void defs.push(def) });
+      },
+      onToolExecuteAfter(): void {},
+      onHostEvent(types, _listener): void {
+        hostTypes.push([...types]);
+      },
+      getSession(): undefined {
+        return undefined;
+      },
+      appendDecisionLog(line: string): void {
+        lines.push(line);
+      },
+    });
+    assert.equal(defs.length, 6);
+    assert.deepEqual(
+      defs.map((d) => d.name),
+      ["delegate", "status", "complete", "approve", "bead", "review"],
+    );
+    assert.deepEqual(hostTypes[0], [
+      "session.created",
+      "session.status",
+      "session.idle",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+    ]);
+    const kinds = lines.map((l) => (JSON.parse(l) as { kind: string }).kind);
+    assert.ok(kinds.includes("tools.registered"));
+    assert.ok(kinds.includes("host.events.registered"));
   });
 
   it("out-of-scope input still throws fail-closed through the entry path", async () => {

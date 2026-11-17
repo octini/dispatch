@@ -262,6 +262,311 @@ describe("Phase-3 PERSISTENCE: states and budgets round-trip", () => {
   });
 });
 
+describe("dispatch-xym INTENT: pending registration plus parent/child links", () => {
+  function pending(): { registry: DelegationRegistry; env: DelegationEnvelope } {
+    const registry = new DelegationRegistry();
+    const env = envelope();
+    assert.equal(registry.registerIntent(env, "parent-1").registered, true);
+    return { registry, env };
+  }
+
+  it("stores a pending intent keyed by delegationId with parent, seat, envelope", () => {
+    const { registry } = pending();
+    assert.deepEqual(registry.getIntent("del-1")?.state, "pending");
+    assert.equal(registry.getIntent("del-1")?.parentSessionID, "parent-1");
+    assert.equal(registry.getIntent("del-1")?.seat, "writer");
+    assert.equal(registry.getIntent("del-1")?.rounds, 0);
+    assert.equal(registry.getIntent("del-1")?.childSessionID, undefined);
+  });
+
+  it("invalid envelope refuses with DELEG-BAD-ENVELOPE and stores nothing", () => {
+    const registry = new DelegationRegistry();
+    const r = registry.registerIntent(envelope({ taskContent: "" }), "parent-1");
+    assert.equal(r.registered, false);
+    assert.equal(r.reason, "DELEG-BAD-ENVELOPE");
+    assert.equal(registry.getIntent("del-1"), undefined);
+  });
+
+  it("duplicate delegation id refuses with DELEG-DUPLICATE", () => {
+    const { registry, env } = pending();
+    const r = registry.registerIntent(env, "parent-1");
+    assert.equal(r.registered, false);
+    assert.equal(r.reason, "DELEG-DUPLICATE");
+  });
+
+  it("parent links set-if-unset, confirm when known, keep on mismatch", () => {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope());
+    assert.deepEqual(registry.linkParent("del-1", "parent-1"), {
+      linked: true,
+      reason: "DELEG-PARENT-LINKED",
+    });
+    assert.deepEqual(registry.linkParent("del-1", "parent-1"), {
+      linked: true,
+      reason: "DELEG-PARENT-KNOWN",
+    });
+    assert.deepEqual(registry.linkParent("del-1", "parent-2"), {
+      linked: false,
+      reason: "DELEG-PARENT-MISMATCH",
+    });
+    assert.equal(registry.getIntent("del-1")?.parentSessionID, "parent-1");
+    assert.deepEqual(registry.linkParent("missing", "parent-1"), {
+      linked: false,
+      reason: "DELEG-NO-RECORD",
+    });
+  });
+
+  it("child link activates the intent; unknown child resolves nothing", () => {
+    const { registry } = pending();
+    assert.deepEqual(registry.linkChild("del-1", "child-1"), {
+      linked: true,
+      reason: "DELEG-CHILD-LINKED",
+    });
+    assert.equal(registry.getIntent("del-1")?.state, "active");
+    assert.equal(registry.getIntentByChild("child-1")?.delegationId, "del-1");
+    assert.equal(registry.getIntentByChild("nope"), undefined);
+    assert.deepEqual(registry.linkChild("del-1", "child-1"), {
+      linked: true,
+      reason: "DELEG-CHILD-KNOWN",
+    });
+    assert.deepEqual(registry.linkChild("del-1", "child-2"), {
+      linked: false,
+      reason: "DELEG-CHILD-MISMATCH",
+    });
+    assert.deepEqual(registry.linkChild("missing", "child-1"), {
+      linked: false,
+      reason: "DELEG-NO-RECORD",
+    });
+  });
+
+  it("finds the oldest pending intent for a parent plus seat", () => {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope({ delegationId: "del-1", seat: "writer" }), "parent-1");
+    registry.registerIntent(envelope({ delegationId: "del-2", seat: "writer" }), "parent-1");
+    registry.registerIntent(envelope({ delegationId: "del-3", seat: "seeker" }), "parent-1");
+    assert.equal(registry.findOldestPending("parent-1", "writer")?.delegationId, "del-1");
+    registry.linkChild("del-1", "child-1");
+    assert.equal(registry.findOldestPending("parent-1", "writer")?.delegationId, "del-2");
+    assert.equal(registry.findOldestPending("parent-1", "seeker")?.delegationId, "del-3");
+    assert.equal(registry.findOldestPending("parent-9", "writer"), undefined);
+  });
+});
+
+describe("dispatch-xym INTENT: explicit completion checkpoint", () => {
+  function registrable(): DelegationRegistry {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope(), "parent-1");
+    return registry;
+  }
+
+  it("pending intent completes explicitly", () => {
+    const registry = registrable();
+    assert.deepEqual(registry.completeIntent("del-1"), {
+      completed: true,
+      reason: "DELEG-COMPLETED",
+    });
+    assert.equal(registry.getIntent("del-1")?.state, "completed");
+  });
+
+  it("active intent completes explicitly after rounds", () => {
+    const registry = registrable();
+    registry.linkChild("del-1", "child-1");
+    registry.recordRound("del-1");
+    assert.deepEqual(registry.completeIntent("del-1"), {
+      completed: true,
+      reason: "DELEG-COMPLETED",
+    });
+    assert.equal(registry.getIntent("del-1")?.state, "completed");
+  });
+
+  it("unknown and terminal intents refuse explicit completion", () => {
+    const registry = registrable();
+    assert.deepEqual(registry.completeIntent("missing"), {
+      completed: false,
+      reason: "DELEG-NO-RECORD",
+    });
+    registry.completeIntent("del-1");
+    assert.deepEqual(registry.completeIntent("del-1"), {
+      completed: false,
+      reason: "DELEG-TERMINAL",
+    });
+  });
+
+  it("advisory outcome notes without transitioning state", () => {
+    const registry = registrable();
+    registry.linkChild("del-1", "child-1");
+    assert.deepEqual(registry.noteOutcomeByChild("child-1", "succeeded"), {
+      noted: true,
+      reason: "DELEG-OUTCOME-NOTED",
+    });
+    assert.equal(registry.getIntent("del-1")?.lastOutcome, "succeeded");
+    assert.equal(registry.getIntent("del-1")?.state, "active");
+    assert.deepEqual(registry.noteOutcomeByChild("missing", "succeeded"), {
+      noted: false,
+      reason: "DELEG-NO-RECORD",
+    });
+  });
+
+  it("advisory outcome survives snapshot restore", () => {
+    const registry = registrable();
+    registry.linkChild("del-1", "child-1");
+    registry.noteOutcomeByChild("child-1", "failed");
+    const restored = new DelegationRegistry();
+    restored.restore(JSON.parse(JSON.stringify(registry.snapshot())));
+    assert.equal(restored.getIntent("del-1")?.lastOutcome, "failed");
+    assert.equal(restored.getIntentByChild("child-1")?.state, "active");
+    assert.throws(() =>
+      restored.restore({
+        version: 1,
+        sessions: [],
+        crashAttempts: {},
+        intents: [{ delegationId: "del-1", lastOutcome: "bogus", state: "active", rounds: 0 }],
+      } as never),
+    );
+  });
+});
+
+describe("dispatch-xym INTENT: rounds, terminal states, crash mapping", () => {
+  function active(): DelegationRegistry {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope(), "parent-1");
+    registry.linkChild("del-1", "child-1");
+    return registry;
+  }
+
+  it("repeated idle records rounds only, never completes", () => {
+    const registry = active();
+    assert.deepEqual(registry.recordRound("del-1"), { recorded: true, reason: "DELEG-ROUND" });
+    assert.deepEqual(registry.recordRoundByChild("child-1"), {
+      recorded: true,
+      reason: "DELEG-ROUND",
+    });
+    assert.equal(registry.getIntent("del-1")?.rounds, 2);
+    assert.equal(registry.getIntent("del-1")?.state, "active");
+  });
+
+  it("rounds refuse before activation and after terminal states", () => {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope(), "parent-1");
+    assert.deepEqual(registry.recordRound("del-1"), {
+      recorded: false,
+      reason: "DELEG-NOT-ACTIVE",
+    });
+    assert.deepEqual(registry.recordRound("missing"), {
+      recorded: false,
+      reason: "DELEG-NO-RECORD",
+    });
+    assert.deepEqual(registry.recordRoundByChild("missing"), {
+      recorded: false,
+      reason: "DELEG-NO-RECORD",
+    });
+  });
+
+  it("success completes; failure and interrupt crash; cancel cancels", () => {
+    const done = active();
+    assert.deepEqual(done.completeByChild("child-1"), {
+      completed: true,
+      reason: "DELEG-COMPLETED",
+    });
+    assert.equal(done.getIntent("del-1")?.state, "completed");
+    // Crash is a first-class terminal state (no mapping to cancelled needed).
+    const failed = active();
+    assert.deepEqual(failed.noteCrashByChild("child-1", "failed"), {
+      crashed: true,
+      reason: "DELEG-CRASHED",
+    });
+    assert.equal(failed.getIntent("del-1")?.state, "crashed");
+    const interrupted = active();
+    assert.deepEqual(interrupted.noteCrashByChild("child-1", "interrupted").crashed, true);
+    assert.equal(interrupted.getIntent("del-1")?.state, "crashed");
+    const cancelled = active();
+    assert.deepEqual(cancelled.cancelByChild("child-1"), {
+      cancelled: true,
+      reason: "DELEG-CANCELLED",
+    });
+    assert.equal(cancelled.getIntent("del-1")?.state, "cancelled");
+  });
+
+  it("unknown children refuse terminal transitions without throwing", () => {
+    const registry = active();
+    assert.deepEqual(registry.completeByChild("missing"), {
+      completed: false,
+      reason: "DELEG-NO-RECORD",
+    });
+    assert.deepEqual(registry.noteCrashByChild("missing"), {
+      crashed: false,
+      reason: "DELEG-NO-RECORD",
+    });
+    assert.deepEqual(registry.cancelByChild("missing"), {
+      cancelled: false,
+      reason: "DELEG-NO-RECORD",
+    });
+  });
+
+  it("terminal intents refuse further transitions and keep the child map", () => {
+    const registry = active();
+    registry.completeByChild("child-1");
+    assert.deepEqual(registry.completeByChild("child-1"), {
+      completed: false,
+      reason: "DELEG-TERMINAL",
+    });
+    assert.deepEqual(registry.noteCrashByChild("child-1"), {
+      crashed: false,
+      reason: "DELEG-TERMINAL",
+    });
+    assert.deepEqual(registry.recordRound("del-1"), {
+      recorded: false,
+      reason: "DELEG-TERMINAL",
+    });
+    assert.deepEqual(registry.linkChild("del-1", "child-9"), {
+      linked: false,
+      reason: "DELEG-TERMINAL",
+    });
+    // The child map survives completion for later rounds arriving late.
+    assert.equal(registry.getIntentByChild("child-1")?.state, "completed");
+  });
+});
+
+describe("dispatch-xym INTENT: snapshot round-trips intents", () => {
+  it("pending and active intents survive restore", () => {
+    const registry = new DelegationRegistry();
+    registry.registerIntent(envelope({ delegationId: "del-1", seat: "writer" }), "parent-1");
+    registry.registerIntent(envelope({ delegationId: "del-2", seat: "seeker" }), "parent-2");
+    registry.linkChild("del-2", "child-2");
+    registry.recordRound("del-2");
+    const restored = new DelegationRegistry();
+    restored.restore(JSON.parse(JSON.stringify(registry.snapshot())));
+    assert.equal(restored.getIntent("del-1")?.state, "pending");
+    assert.equal(restored.getIntent("del-2")?.state, "active");
+    assert.equal(restored.getIntentByChild("child-2")?.rounds, 1);
+    assert.equal(restored.findOldestPending("parent-1", "writer")?.delegationId, "del-1");
+  });
+
+  it("snapshots without intents restore (backward compatible)", () => {
+    const registry = new DelegationRegistry();
+    registry.register("ses-1", envelope(), IDENTITY, CTX);
+    const snapshot = registry.snapshot();
+    assert.equal("intents" in snapshot, true);
+    const legacy = { version: 1 as const, sessions: snapshot.sessions, crashAttempts: {} as Record<string, number> };
+    const restored = new DelegationRegistry();
+    restored.restore(legacy);
+    assert.equal(restored.getIntent("del-1"), undefined);
+    assert.deepEqual(restored.canResume("ses-1", CHECK).reason, "DELEG-NO-PROGRESS");
+  });
+
+  it("malformed intents refuse restore", () => {
+    const registry = new DelegationRegistry();
+    assert.throws(() =>
+      registry.restore({
+        version: 1,
+        sessions: [],
+        crashAttempts: {},
+        intents: [{ delegationId: "del-1", state: "bogus", rounds: 0 }] as never,
+      }),
+    );
+  });
+});
+
 describe("Phase-3 RESUME-BINDING: spec, prompt, workspace, permission epoch", () => {
   function bound(): DelegationRegistry {
     const registry = new DelegationRegistry();
