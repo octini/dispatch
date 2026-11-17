@@ -1,0 +1,364 @@
+// dispatch-vis follow-up: F9 step4-agents file-I/O binding.
+//
+// Authority: docs/v2-migration/PILOT-FINDINGS.md finding #1 (V2 plugins
+// cannot add agents — `ctx.agent.transform` has no `add`; the product
+// install/bootstrap must write config-level `agents` + `default_agent`) +
+// docs/features/bootstrap-init.md F9-BS-10 ("the user's edit WINS; disclose
+// divergence from the shipped version. Never overwrite a user edit") +
+// F9-BS-04 (first pass appends only-when-absent; idempotent rerun skips —
+// zero writes) + F9-BS-07 (create-or-merge without clobbering user content).
+//
+// This module owns the file I/O the pure merge (`./agents.js`) never
+// touches: resolve the V2 `opencode.json` path, read/parse it into the
+// exact `ProjectSignals` fields the step4 runner expects, and expose the
+// `mergeAgentsConfig()` effect body (backup + pure merge + atomic
+// tmp+rename write). No dependency changes; no model pins; no JSONC
+// rewriting (no parser — a `.jsonc`-only home discloses unsupported and
+// skips). Pi-era src/ is untouched.
+
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { assessAgentsEntry, mergeAgentsIntoConfig } from "./agents.js";
+import {
+  runBootstrap,
+  type BootstrapEffects,
+  type BootstrapReport,
+  type KillSwitches,
+  type ProjectSignals,
+  type StepId,
+  type SurfaceResult,
+  type SurfaceState,
+} from "./bootstrap.js";
+
+/** Environment subset consulted for the V2 config path (injectable for tests). */
+export interface ConfigEnv {
+  readonly XDG_CONFIG_HOME?: string;
+  readonly HOME?: string;
+}
+
+/** Resolved V2 config locations. `jsoncOnly` is true when no `opencode.json`
+ * exists but an `opencode.jsonc` does — the binding must then disclose
+ * unsupported and skip (never rewrite JSONC without a parser). */
+export interface ResolvedConfig {
+  readonly configDir: string;
+  readonly configPath: string;
+  readonly jsoncPath: string;
+  readonly jsonExists: boolean;
+  readonly jsoncExists: boolean;
+  readonly jsoncOnly: boolean;
+}
+
+/**
+ * The V2 config path from `XDG_CONFIG_HOME`/`HOME`: `<base>/opencode/`
+ * (`opencode/opencode.json`). An empty `XDG_CONFIG_HOME` falls through to
+ * `HOME/.config`; with neither set, the OS home directory applies.
+ */
+export function resolveConfigPath(env?: ConfigEnv): ResolvedConfig {
+  const xdg = env?.XDG_CONFIG_HOME;
+  const home = env?.HOME;
+  const base =
+    xdg !== undefined && xdg !== ""
+      ? xdg
+      : home !== undefined && home !== ""
+        ? join(home, ".config")
+        : join(homedir(), ".config");
+  const configDir = join(base, "opencode");
+  const configPath = join(configDir, "opencode.json");
+  const jsoncPath = join(configDir, "opencode.jsonc");
+  const jsonExists = existsSync(configPath);
+  const jsoncExists = existsSync(jsoncPath);
+  return { configDir, configPath, jsoncPath, jsonExists, jsoncExists, jsoncOnly: !jsonExists && jsoncExists };
+}
+
+/** Read outcome for a target `opencode.json`: missing file, unparseable
+ * content (never clobbered — the installer refuses the write), or parsed
+ * content ready for the pure merge. A non-ENOENT read error reads as
+ * unparseable (disclose and stand down, never crash the pass). */
+export type AgentsConfigLoad =
+  | { readonly status: "absent" }
+  | { readonly status: "unparseable"; readonly reason: string }
+  | { readonly status: "parsed"; readonly parsed: unknown };
+
+export function loadAgentsEntry(configPath: string): AgentsConfigLoad {
+  let raw: string;
+  try {
+    raw = readFileSync(configPath, "utf8");
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === "ENOENT") return { status: "absent" };
+    return { status: "unparseable", reason: `opencode.json unreadable (${code ?? "read error"}): agents merge refused; user content never overwritten` };
+  }
+  try {
+    return { status: "parsed", parsed: JSON.parse(raw) as unknown };
+  } catch {
+    return { status: "unparseable", reason: "opencode.json unparseable: agents merge refused; user content never overwritten" };
+  }
+}
+
+/** The exact step4 signal fields the bootstrap runner expects. */
+export interface AgentsConfigSignals {
+  readonly agentsEntry: SurfaceState;
+  readonly agentsConfigPresent: boolean;
+  readonly agentsConfigParseable: boolean;
+}
+
+export function agentsSignalsForLoad(load: AgentsConfigLoad): AgentsConfigSignals {
+  if (load.status === "absent") return { agentsEntry: "absent", agentsConfigPresent: false, agentsConfigParseable: true };
+  if (load.status === "unparseable") {
+    return { agentsEntry: "modified", agentsConfigPresent: true, agentsConfigParseable: false };
+  }
+  return {
+    agentsEntry: assessAgentsEntry(load.parsed),
+    agentsConfigPresent: true,
+    agentsConfigParseable: true,
+  };
+}
+
+/** Full binding for one resolved config: the runner signals plus the
+ * caller-facing disclosures (precise cause — e.g. `.jsonc`-only — that the
+ * runner's generic disclosure does not carry). */
+export interface AgentsConfigBinding extends AgentsConfigSignals {
+  readonly configPath: string;
+  readonly jsoncOnly: boolean;
+  readonly disclosures: readonly string[];
+}
+
+export function bindAgentsConfig(resolved: ResolvedConfig): AgentsConfigBinding {
+  if (resolved.jsoncOnly) {
+    return {
+      configPath: resolved.configPath,
+      jsoncOnly: true,
+      agentsEntry: "modified",
+      agentsConfigPresent: true,
+      agentsConfigParseable: false,
+      disclosures: [
+        `opencode.jsonc-only config (${resolved.jsoncPath}): JSONC rewriting is unsupported without a parser; user edit wins, skipped — no opencode.json created alongside it`,
+      ],
+    };
+  }
+  const load = loadAgentsEntry(resolved.configPath);
+  const signals = agentsSignalsForLoad(load);
+  return {
+    configPath: resolved.configPath,
+    jsoncOnly: false,
+    ...signals,
+    disclosures: load.status === "unparseable" ? [load.reason] : [],
+  };
+}
+
+export interface InstallAgentsConfigInput {
+  readonly configPath: string;
+  /** Fail-closed second check: the step4 runner is the authorization gate
+   * (first pass, or disclose-and-ask yes on a later pass) and always binds
+   * `authorized: true`. `false` assesses nothing and writes nothing. */
+  readonly authorized: boolean;
+  /** Set by `bindAgentsConfig` when only `opencode.jsonc` exists: refuse
+   * (user-edit-wins), never create a sibling `opencode.json`. */
+  readonly jsoncOnly?: boolean;
+}
+
+export interface InstallAgentsConfigOutcome {
+  readonly result: SurfaceResult;
+  readonly applied: readonly string[];
+  readonly skipped: readonly string[];
+  readonly disclosures: readonly string[];
+  /** Fixed `.bak` beside the config, written only when an existing file was
+   * about to change. `null` on create (nothing to back up) and on no-op. */
+  readonly backupPath: string | null;
+  readonly wrote: boolean;
+}
+
+/**
+ * The `mergeAgentsConfig()` effect body: back up, pure-merge, atomic write.
+ * Missing file reads as `{}` (creation is caller-authorized per F9-BS-04 —
+ * the runner only invokes this effect on the authorized pass). Unparseable
+ * content, a `.jsonc`-only home, and a non-object root refuse with
+ * user-edit-wins; the existing file stays byte-identical. Conflicting
+ * user-owned `dispatcher`/`default_agent`/`build` keys are disclosed and
+ * skipped inside the merge (F9-BS-10) while missing Dispatch keys still
+ * merge. Filesystem failures return `failed` (single failure-accounting
+ * point in the runner parks at 3) and never leave a half-written config:
+ * the write goes to a same-directory tmp file + rename, with best-effort
+ * tmp cleanup on failure.
+ */
+export function installAgentsConfig(input: InstallAgentsConfigInput): InstallAgentsConfigOutcome {
+  const none = (result: SurfaceResult, disclosures: readonly string[]): InstallAgentsConfigOutcome => ({
+    result,
+    applied: [],
+    skipped: [],
+    disclosures,
+    backupPath: null,
+    wrote: false,
+  });
+  if (!input.authorized) {
+    return none("user-edit-wins", ["agents config install not authorized on this pass: no write; disclose-and-ask owns the later pass"]);
+  }
+  if (input.jsoncOnly === true) {
+    return none("user-edit-wins", [
+      "opencode.jsonc-only config: JSONC rewriting is unsupported without a parser; user edit wins, skipped",
+    ]);
+  }
+  const load = loadAgentsEntry(input.configPath);
+  if (load.status === "unparseable") {
+    return none("user-edit-wins", [load.reason]);
+  }
+  const existed = load.status === "parsed";
+  const existing: unknown = load.status === "parsed" ? load.parsed : undefined;
+  const out = mergeAgentsIntoConfig(existing);
+  if (!out.changed) {
+    if (out.skipped.length > 0) {
+      return {
+        result: "user-edit-wins",
+        applied: [],
+        skipped: out.skipped,
+        disclosures: out.disclosures,
+        backupPath: null,
+        wrote: false,
+      };
+    }
+    return {
+      result: "ok",
+      applied: [],
+      skipped: [],
+      disclosures: ["agents config already merged: no write"],
+      backupPath: null,
+      wrote: false,
+    };
+  }
+  let backupPath: string | null = null;
+  if (existed) {
+    backupPath = `${input.configPath}.bak`;
+    try {
+      copyFileSync(input.configPath, backupPath);
+    } catch (err) {
+      return none("failed", [`agents config backup failed (${String(err)}): no write attempted`]);
+    }
+  }
+  const serialized = `${JSON.stringify(out.merged, null, 2)}\n`;
+  const tmpPath = `${input.configPath}.tmp-${process.pid}`;
+  try {
+    mkdirSync(dirname(input.configPath), { recursive: true });
+    writeFileSync(tmpPath, serialized, "utf8");
+    renameSync(tmpPath, input.configPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort tmp cleanup; the rename never ran, so the config is intact.
+    }
+    return {
+      result: "failed",
+      applied: [],
+      skipped: [],
+      disclosures: [`agents config write failed (${String(err)}): previous content intact`],
+      backupPath,
+      wrote: false,
+    };
+  }
+  return {
+    result: "ok",
+    applied: out.applied,
+    skipped: out.skipped,
+    // Single create disclosure: `mergeAgentsIntoConfig(undefined)` already
+    // returns "opencode.json missing: Dispatch agents created
+    // (setup-authorized create)" for the missing-file case — never prepend
+    // a second copy here (one precise disclosure per cause).
+    disclosures: [...out.disclosures],
+    backupPath,
+    wrote: true,
+  };
+}
+
+/** Build the exact `mergeAgentsConfig()` effect the step4 runner expects:
+ * authorized (the runner is the gate), JSONC-aware, disclosures forwarded
+ * to the runner's disclose surface. Unexpected throws map to `failed` so
+ * the runner's single failure-accounting point still applies. */
+export function makeMergeAgentsConfigEffect(binding: {
+  readonly configPath: string;
+  readonly jsoncOnly: boolean;
+  readonly disclose: (message: string) => void;
+}): () => SurfaceResult {
+  return () => {
+    let outcome: InstallAgentsConfigOutcome;
+    try {
+      outcome = installAgentsConfig({ configPath: binding.configPath, authorized: true, jsoncOnly: binding.jsoncOnly });
+    } catch (err) {
+      binding.disclose(`agents config install threw (${String(err)}): previous content intact`);
+      return "failed";
+    }
+    for (const d of outcome.disclosures) binding.disclose(d);
+    return outcome.result;
+  };
+}
+
+/** Caller-owned setup surfaces (everything except the agents file I/O this
+ * module binds). The macOS setup/installer caller supplies these; this
+ * entry fills only the agents signals + effect. */
+export type BaseProjectSignals = Omit<ProjectSignals, "agentsEntry" | "agentsConfigPresent" | "agentsConfigParseable">;
+export type BaseBootstrapEffects = Omit<BootstrapEffects, "mergeAgentsConfig">;
+
+export interface AgentsSetupInput {
+  readonly baseSignals: BaseProjectSignals;
+  readonly baseEffects: BaseBootstrapEffects;
+  readonly env?: ConfigEnv;
+  readonly firstPass: boolean;
+  /** Caller-persisted across re-checks; mutated in place (runner contract). */
+  readonly failures: Record<StepId, number>;
+  readonly reattemptParked: boolean;
+  readonly kill: KillSwitches;
+}
+
+export interface AgentsSetupResult {
+  readonly report: BootstrapReport;
+  readonly configPath: string;
+  readonly jsoncOnly: boolean;
+  /** Binding disclosures (precise cause, e.g. `.jsonc`-only) the runner's
+   * generic disclosure does not carry — the caller surfaces these. They
+   * are intentionally NOT duplicated into `report.disclosures` (single
+   * disclosure per cause; the runner records its own step disclosure).
+   * The file-backed merge effect's own precise disclosures ARE forwarded
+   * into `report.disclosures` by the effect; the step4 runner adds no
+   * generic user-edit-wins line on top (one precise disclosure per cause). */
+  readonly bindingDisclosures: readonly string[];
+}
+
+/**
+ * Thin setup entry — the executable product path for the agents install.
+ * Resolves the V2 config, collects the step4 agents signals, attaches the
+ * file-backed `mergeAgentsConfig()` effect, and runs the bootstrap runner.
+ *
+ * Documented caller contract: the macOS setup/installer caller owns every
+ * other surface (git, settings, beads, AGENTS.md plugin block) and supplies
+ * them as `baseSignals`/`baseEffects` (including `disclose`/`ask`); this
+ * entry owns ONLY the `opencode.json` agents file I/O. Proven executable
+ * by `src/tests/v2-config-install.test.ts` (real fs in temp dirs, pointed
+ * at via `env` — never the developer's real home).
+ */
+export function runBootstrapWithAgentsConfig(input: AgentsSetupInput): AgentsSetupResult {
+  const resolved = resolveConfigPath(input.env);
+  const binding = bindAgentsConfig(resolved);
+  const signals: ProjectSignals = {
+    ...input.baseSignals,
+    agentsEntry: binding.agentsEntry,
+    agentsConfigPresent: binding.agentsConfigPresent,
+    agentsConfigParseable: binding.agentsConfigParseable,
+  };
+  const effects: BootstrapEffects = {
+    ...input.baseEffects,
+    mergeAgentsConfig: makeMergeAgentsConfigEffect({
+      configPath: binding.configPath,
+      jsoncOnly: binding.jsoncOnly,
+      disclose: input.baseEffects.disclose,
+    }),
+  };
+  const report = runBootstrap({
+    signals,
+    kill: input.kill,
+    firstPass: input.firstPass,
+    failures: input.failures,
+    reattemptParked: input.reattemptParked,
+    effects,
+  });
+  return { report, configPath: binding.configPath, jsoncOnly: binding.jsoncOnly, bindingDisclosures: binding.disclosures };
+}

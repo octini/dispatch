@@ -79,6 +79,20 @@ export interface ProjectSignals {
   bdUpgradeRefused: boolean;
   /** Step 4 plugin block, under its own marker namespace. */
   pluginBlock: SurfaceState;
+  /** Step 4 agents merge: parsed `opencode.json` presence for the target
+   * config (the installer resolves the path; never a hardcoded pilot root).
+   * Absent (legacy callers) reads as already-set-up, preserving the
+   * single-surface plugin-block behavior. */
+  agentsConfigPresent?: boolean;
+  /** Unparseable config reads as NOT set up but is never overwritten
+   * (F9-BS-07/10 no-clobber: user content never clobbered) — the step
+   * discloses and stands down with user-edit-wins. */
+  agentsConfigParseable?: boolean;
+  /** Dispatch-agents merge state (`assessAgentsEntry` in `./agents.js`):
+   * `present` = fully merged; `absent`/`deleted` = needs merge/create;
+   * `modified` = user-owned keys win per-key inside the merge (the merge
+   * still adds missing Dispatch keys, never a whole-surface skip). */
+  agentsEntry?: SurfaceState;
   /** Step 3 advice block, under a SEPARATE marker namespace (F9-BS-08/09). */
   adviceBlock: SurfaceState;
   /** .pi/settings.json registration entry. */
@@ -143,12 +157,19 @@ export function computeNeed(s: ProjectSignals): StepNeed {
   const beadsOk = s.beadsPresent && !s.beadsEmpty && bdFloorOk(s);
   const adviceOk = s.adviceBlock === "present" && !s.markersCorrupt;
   const pluginOk = s.pluginBlock === "present" && !s.markersCorrupt;
+  // Agents merge need (finding #1 follow-up): keys ONLY on the opencode.json
+  // state, never on the AGENTS.md markers (F9-BS-08/09 marker-namespace
+  // independence). Absent optionals (legacy callers) read as already-set-up.
+  const agentsOk =
+    (s.agentsEntry ?? "present") === "present" &&
+    (s.agentsConfigPresent ?? true) &&
+    (s.agentsConfigParseable ?? true);
   return {
     step1Git:
       !s.gitRepoPresent || s.gitignoreEntry !== "present",
     step2Settings: !settingsFileOk || !settingsEntryOk,
     step3Beads: !beadsOk || !adviceOk,
-    step4Agents: !pluginOk,
+    step4Agents: !pluginOk || !agentsOk,
   };
 }
 
@@ -219,6 +240,15 @@ export interface BootstrapEffects {
   /** bd setup + advice append into its OWN marker namespace (F9-BS-08). */
   bdSetupAdvice(): SurfaceResult;
   appendPluginBlock(): SurfaceResult;
+  /** Step 4 agents merge (PILOT-FINDINGS.md finding #1 follow-up): merge
+   * `dispatchAgentsConfig()` into the target `opencode.json` (the
+   * installer's resolved config path) with per-key no-clobber semantics —
+   * absent Dispatch keys are added, conflicting user-owned keys are
+   * disclosed and skipped (F9-BS-10: "the user's edit WINS; disclose
+   * divergence from the shipped version. Never overwrite a user edit").
+   * Absent (legacy callers) means the agents surface is unmanaged: the step
+   * keeps its single-surface plugin-block behavior. */
+  mergeAgentsConfig?(): SurfaceResult;
   /** Below-floor upgrade via the verified installer path, with disclosure. */
   upgradeBd(): EffectResult;
   disclose(message: string): void;
@@ -620,40 +650,152 @@ export function runBootstrap(input: BootstrapInput): BootstrapReport {
     return { step, status: "ran", detail: "step 3 work complete", failures: failures[step] };
   };
 
-  // --- Step 4: AGENTS.md plugin block only-when-absent (F9-BS-09) ---
+  // --- Step 4: AGENTS.md plugin block (F9-BS-09) + opencode.json agents merge (finding #1 follow-up) ---
+  //
+  // Two INDEPENDENT surfaces in one step: each leg runs even when the other
+  // leg skips, fails, or awaits the user (never park when the path is
+  // clear — F9-BS-04; independent continuation — F9-BS-12). Failure
+  // accounting stays single per pass: leg outcomes accumulate, one settle /
+  // fail / denyPark at the end. Step 4 maps to setup.enabled in the
+  // step→switch table, enforced by the global gate above.
   const runStep4 = (): StepReport => {
     const step: StepId = "step4-agents";
-    if (!need.step4Agents) return skipped(step, "skipped-setup", "plugin block present");
+    if (!need.step4Agents) return skipped(step, "skipped-setup", "plugin block/agents config present");
     const held = stillParked(step);
     if (held !== null) return held;
-    // Step 4 maps to setup.enabled in the step→switch table, enforced by the
-    // global gate above; user content outside the block is never touched —
-    // the effect appends the delimited block only.
+    let wrotePlugin = false;
+    let wroteAgents = false;
+    let userEditNoted = false;
+    let awaiting = false;
+    let legFailure: EffectResult | null = null;
+    const details: string[] = [];
+    const noteFailure = (r: EffectResult): void => {
+      if (r !== "ok" && (legFailure === null || r === "denied-f2")) legFailure = r;
+    };
+
+    // Leg 1: AGENTS.md plugin block only-when-absent (F9-BS-09). User
+    // content outside the block is never touched — the effect appends the
+    // delimited block only.
     if (s.pluginBlock === "modified") {
       disclose("plugin block differs from shipped version; user edit wins");
       log(step, "surface-user-edit-wins");
-      return skipped(step, "skipped-user-edit", "user edit wins with divergence disclosed");
-    }
-    // Shared-corrupt-AGENTS.md: corrupt reads as not-set-up even when the
-    // block looks present — disclose-and-ask, never a silent rewrite and
-    // never both markers masked silently.
-    if (s.markersCorrupt) {
+      userEditNoted = true;
+    } else if (s.markersCorrupt) {
+      // Shared-corrupt-AGENTS.md: corrupt reads as not-set-up even when the
+      // block looks present — disclose-and-ask, never a silent rewrite and
+      // never both markers masked silently.
       disclose("AGENTS.md markers corrupt: plugin surface treated as not-set-up; rewrite needs confirmation — never silent");
       log(step, "surface-ask");
       if (!effects.ask("plugin block markers corrupt — repair/re-add?")) {
-        return { step, status: "awaiting-user", detail: "recorded disclosed-skip", failures: failures[step] };
+        awaiting = true;
+      } else {
+        const r = surfaceToEffect(effects.appendPluginBlock());
+        if (r === "ok") {
+          wrotePlugin = true;
+          details.push("plugin block appended with confirmation (corrupt markers repaired); user content outside the block untouched");
+        } else noteFailure(r);
       }
-      return settle(step, surfaceToEffect(effects.appendPluginBlock()), "plugin block appended with confirmation (corrupt markers repaired); user content outside the block untouched");
+    } else if (s.pluginBlock === "absent" || s.pluginBlock === "deleted") {
+      const resolved = resolveSurface(step, "plugin block missing — re-add?", () =>
+        effects.appendPluginBlock(),
+      );
+      if (!resolved.done) {
+        if (resolved.report.status === "awaiting-user") awaiting = true;
+        else userEditNoted = true;
+      } else if (resolved.result === "ok") {
+        wrotePlugin = true;
+        details.push("plugin block appended; user content outside the block untouched");
+      } else if (resolved.result === "user-edit-wins") {
+        userEditNoted = true;
+      } else noteFailure(resolved.result);
     }
-    const resolved = resolveSurface(step, "plugin block missing — re-add?", () =>
-      effects.appendPluginBlock(),
-    );
-    if (!resolved.done) return resolved.report;
-    return settle(
-      step,
-      surfaceToEffect(resolved.result),
-      "plugin block appended; user content outside the block untouched",
-    );
+
+    // Leg 2: opencode.json agents merge (PILOT-FINDINGS.md finding #1:
+    // "The product's install/bootstrap must therefore write config-level
+    // agents"). Per-key no-clobber (F9-BS-10: "the user's edit WINS;
+    // disclose divergence from the shipped version. Never overwrite a user
+    // edit"): conflicting user-owned keys are disclosed and skipped INSIDE
+    // the merge while missing Dispatch keys still merge — never a
+    // whole-surface skip on `modified`.
+    const agentsManaged = s.agentsEntry !== undefined || s.agentsConfigPresent !== undefined || s.agentsConfigParseable !== undefined;
+    const agentsEntry = s.agentsEntry ?? "present";
+    const agentsFilePresent = s.agentsConfigPresent ?? true;
+    const agentsFileOk = agentsFilePresent && (s.agentsConfigParseable ?? true);
+    if (agentsManaged && (agentsEntry !== "present" || !agentsFileOk)) {
+      if (s.agentsConfigPresent === true && s.agentsConfigParseable === false) {
+        // Unparseable config: never overwrite what cannot be read (F9-BS-07
+        // create-or-merge, F9-BS-10 no-clobber). Disclose and stand down —
+        // no failure accrues, no park; the next pass re-discloses.
+        disclose("opencode.json unparseable: agents merge refused; user content never overwritten");
+        log(step, "surface-user-edit-wins");
+        userEditNoted = true;
+      } else if (agentsEntry === "modified") {
+        // Modified: run the merge — it adds missing Dispatch keys and
+        // discloses-and-skips conflicting user-owned keys per-key. No ask:
+        // the merge cannot overwrite, so there is no silent re-add risk.
+        if (effects.mergeAgentsConfig === undefined) {
+          disclose("agents merge unavailable: no mergeAgentsConfig effect; agents surface unmanaged");
+          log(step, "surface-user-edit-wins");
+          userEditNoted = true;
+        } else {
+          const r = effects.mergeAgentsConfig();
+          if (r === "ok") {
+            wroteAgents = true;
+            details.push("agents config merged; conflicting user-owned keys kept, divergence disclosed");
+          } else if (r === "user-edit-wins") {
+            // Single precise disclosure: the merge effect already disclosed
+            // the per-key cause (which agents.* key wins); no generic line
+            // on top keeps one disclosure per cause and the report readable.
+            log(step, "surface-user-edit-wins");
+            userEditNoted = true;
+          } else noteFailure(r);
+        }
+      } else {
+        // Absent/deleted (or a missing file): first pass merges under
+        // only-when-absent; a later pass discloses-and-asks, never a silent
+        // re-add (F9-BS-04 timing boundary; F9-BS-10). A "no" is a
+        // RECORDED disclosed-skip. Missing file creates only on this
+        // setup-authorized pass — never silently, never when parked.
+        if (effects.mergeAgentsConfig === undefined) {
+          disclose("agents merge unavailable: no mergeAgentsConfig effect; agents surface unmanaged");
+          log(step, "surface-user-edit-wins");
+          userEditNoted = true;
+        } else {
+          const resolved = resolveSurface(step, "agents config missing — merge Dispatch agents?", () =>
+            (effects.mergeAgentsConfig as () => SurfaceResult)(),
+          );
+          if (!resolved.done) {
+            if (resolved.report.status === "awaiting-user") awaiting = true;
+            else userEditNoted = true;
+          } else if (resolved.result === "ok") {
+            wroteAgents = true;
+            details.push("agents config merged; conflicting user-owned keys kept, divergence disclosed");
+          } else if (resolved.result === "user-edit-wins") {
+            // Single precise disclosure (see the modified-leg note above):
+            // the effect already disclosed the per-key cause; `resolveSurface`
+            // owns the ask/kept wording for this leg, so no extra generic here.
+            log(step, "surface-user-edit-wins");
+            userEditNoted = true;
+          } else noteFailure(resolved.result);
+        }
+      }
+    }
+
+    // Single failure-accounting point (see fail): one increment per pass.
+    if (legFailure === "denied-f2") return denyPark(step, "step4-agents denied (F2); independent steps continue");
+    if (legFailure !== null) return fail(step, "step4-agents effect failed");
+    if (wrotePlugin || wroteAgents) {
+      failures[step] = 0;
+      log(step, "step-ran");
+      return { step, status: "ran", detail: details.join("; "), failures: failures[step] };
+    }
+    if (awaiting) {
+      return { step, status: "awaiting-user", detail: "recorded disclosed-skip", failures: failures[step] };
+    }
+    if (userEditNoted) return skipped(step, "skipped-user-edit", "user edit wins with divergence disclosed");
+    failures[step] = 0;
+    log(step, "step-ran");
+    return { step, status: "ran", detail: "step 4 work complete", failures: failures[step] };
   };
 
   const runners: Record<StepId, () => StepReport> = {

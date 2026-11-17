@@ -8,6 +8,12 @@ no wording invented here. `file:line` pins the extraction point.
 Status: DRAFT for sign-off. Review points (placeholder/unpolished candidates)
 are flagged inline with `[REVIEW]` and collected at the bottom.
 
+2026-11-17 dispatch-vis delta (Horowitz findings 1-4, pending user sign-off):
+`PKG-NO-CLI-ENTRY` retired (descriptor drops the dead `cli` entry); step4-agents
++ config-install disclosure strings added verbatim below. This catalog is
+user-signed — this delta is RECORDED here, not silently edited; sign-off of the
+new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
+
 ## DENY FLOOR (protected-path denials)
 
 - `G3-PROTECTED-FLOOR` — `src/v2/authority-gate.ts:295` (deny: resource matches a protected path; evaluated before approval match)
@@ -54,26 +60,26 @@ are flagged inline with `[REVIEW]` and collected at the bottom.
 ## CONTROL-PLANE (seat-shell API-reach mitigations + package authority)
 
 - `` `unknown seat: ${id}` `` (throw) — `src/v2/seats.ts:70`
-- `PKG-ID-UNSTABLE` — `src/v2/server-package.ts:64` (plugin id renamed; stable id is `dispatch`)
-- `PKG-NO-SERVER-ENTRY` — `src/v2/server-package.ts:65`
-- `PKG-NO-CLI-ENTRY` — `src/v2/server-package.ts:66`
-- `` `PKG-MISSING-CAPABILITY:${cap}` `` — `src/v2/server-package.ts:68` (required: `shell.hook:create.before`, `permission.evaluate`, `tool.execute.before`)
+- `PKG-ID-UNSTABLE` — `src/v2/server-package.ts:68` (plugin id renamed; stable id is `dispatch`)
+- `PKG-NO-SERVER-ENTRY` — `src/v2/server-package.ts:69`
+- `PKG-NO-CLI-ENTRY` — RETIRED 2026-11-17 (dispatch-vis): the `cli` field was dropped from the descriptor, type, and validator (no CLI consumer ships; the entry was dead). Formerly `src/v2/server-package.ts:66`; the validator no longer emits this tag.
+- `` `PKG-MISSING-CAPABILITY:${cap}` `` — `src/v2/server-package.ts:71` (required: `shell.hook:create.before`, `permission.evaluate`, `tool.execute.before`)
 
 ## PROTECTED SURFACES (drop-in / AGENTS.md denials)
 
-- `AGENTS.md markers corrupt: advice surface treated as not-set-up; rewrite needs confirmation — never silent` — `src/v2/bootstrap.ts:604`
-- `AGENTS.md markers corrupt: plugin surface treated as not-set-up; rewrite needs confirmation — never silent` — `src/v2/bootstrap.ts:641`
-- `advice block markers corrupt — repair/re-add?` (ask) — `src/v2/bootstrap.ts:606`
-- `plugin block markers corrupt — repair/re-add?` (ask) — `src/v2/bootstrap.ts:643`
-- `advice block missing — re-add?` (ask) — `src/v2/bootstrap.ts:612`
-- `plugin block missing — re-add?` (ask) — `src/v2/bootstrap.ts:648`
-- `advice block differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:593`
-- `plugin block differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:633`
-- `gitignore additions differ from shipped version; user edit wins` — `src/v2/bootstrap.ts:510`
-- `settings registration differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:540`
-- `gitignore additions missing — re-add?` (ask) — `src/v2/bootstrap.ts:517`
-- `settings registration missing — re-add?` (ask) — `src/v2/bootstrap.ts:544`
-- `nested repo context: in-place operation, zero git writes; step 1 skipped only` — `src/v2/bootstrap.ts:501`
+- `AGENTS.md markers corrupt: advice surface treated as not-set-up; rewrite needs confirmation — never silent` — `src/v2/bootstrap.ts:634`
+- `AGENTS.md markers corrupt: plugin surface treated as not-set-up; rewrite needs confirmation — never silent` — `src/v2/bootstrap.ts:687`
+- `advice block markers corrupt — repair/re-add?` (ask) — `src/v2/bootstrap.ts:636`
+- `plugin block markers corrupt — repair/re-add?` (ask) — `src/v2/bootstrap.ts:689`
+- `advice block missing — re-add?` (ask) — `src/v2/bootstrap.ts:642`
+- `plugin block missing — re-add?` (ask) — `src/v2/bootstrap.ts:699`
+- `advice block differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:623`
+- `plugin block differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:680`
+- `gitignore additions differ from shipped version; user edit wins` — `src/v2/bootstrap.ts:540`
+- `settings registration differs from shipped version; user edit wins` — `src/v2/bootstrap.ts:570`
+- `gitignore additions missing — re-add?` (ask) — `src/v2/bootstrap.ts:547`
+- `settings registration missing — re-add?` (ask) — `src/v2/bootstrap.ts:574`
+- `nested repo context: in-place operation, zero git writes; step 1 skipped only` — `src/v2/bootstrap.ts:531`
 
 ## DELEGATION (envelope validation, resume bar, cancel, rollover)
 
@@ -268,15 +274,15 @@ are flagged inline with `[REVIEW]` and collected at the bottom.
 
 ## INSTALLER/UPDATE (steps, retry cap, SHA authority, revert)
 
-- Retry cap: `SETUP_RETRY_CAP = 3` (per-step, caller-persisted, never resets) — `src/v2/bootstrap.ts:22`; parked-failure disclosure `` `parked failure on ${step} after ${failures[step]} failure(s) (${PARK_SEMANTICS}); re-check or explicit user action may re-attempt` `` — `:372-374`; pre-park failure disclosure `` `step ${step} failed (attempt ${failures[step]} of ${SETUP_RETRY_CAP}): ${reason} — retries on the next turn; parks visibly at ${SETUP_RETRY_CAP} failures` `` — `:386-388`
-- `suppressed surfaces (disabled by switch setup.enabled): …; re-enable to run; never auto-fires while disabled` — `src/v2/bootstrap.ts:349-353`
-- `bootstrap disabled via setup.enabled; no step runs` — `src/v2/bootstrap.ts:354`
-- `step1-git refused: autoInitGit disabled` — `src/v2/bootstrap.ts:496`
-- `step2-settings refused: autoInitPiSettings disabled` — `src/v2/bootstrap.ts:535`
-- `step3-beads refused: autoInstallBeads disabled` — `src/v2/bootstrap.ts:563`
-- `` `bd below version floor (bd >= ${BD_VERSION_FLOOR}, dolt >= ${DOLT_VERSION_FLOOR}); treated as not-set-up` `` — `src/v2/bootstrap.ts:570-572`
-- `step3-beads refused: autoInstallBeads disabled; below-floor upgrade not attempted` — `src/v2/bootstrap.ts:576`
-- `below-floor upgrade refused` (park reason) — `src/v2/bootstrap.ts:583`
+- Retry cap: `SETUP_RETRY_CAP = 3` (per-step, caller-persisted, never resets) — `src/v2/bootstrap.ts:22`; parked-failure disclosure `` `parked failure on ${step} after ${failures[step]} failure(s) (${PARK_SEMANTICS}); re-check or explicit user action may re-attempt` `` — `:403`; pre-park failure disclosure `` `step ${step} failed (attempt ${failures[step]} of ${SETUP_RETRY_CAP}): ${reason} — retries on the next turn; parks visibly at ${SETUP_RETRY_CAP} failures` `` — `:417`
+- `suppressed surfaces (disabled by switch setup.enabled): …; re-enable to run; never auto-fires while disabled` — `src/v2/bootstrap.ts:380`
+- `bootstrap disabled via setup.enabled; no step runs` — `src/v2/bootstrap.ts:384`
+- `step1-git refused: autoInitGit disabled` — `src/v2/bootstrap.ts:526`
+- `step2-settings refused: autoInitPiSettings disabled` — `src/v2/bootstrap.ts:565`
+- `step3-beads refused: autoInstallBeads disabled` — `src/v2/bootstrap.ts:593`
+- `` `bd below version floor (bd >= ${BD_VERSION_FLOOR}, dolt >= ${DOLT_VERSION_FLOOR}); treated as not-set-up` `` — `src/v2/bootstrap.ts:601`
+- `step3-beads refused: autoInstallBeads disabled; below-floor upgrade not attempted` — `src/v2/bootstrap.ts:606`
+- `below-floor upgrade refused` (park reason) — `src/v2/bootstrap.ts:608,613`
 - `bd present at floor: no reinstall, no reinit (F9-BS-08)` — `src/v2/installer.ts:132`
 - `bd provisioning refused: autoInstallBeads disabled (F9 C7 step→switch table)` — `src/v2/installer.ts:136`
 - `` `bd provisioning parks: no installer selected for ${input.os} (F9-Q7 macOS-only); never improvises a command` `` — `src/v2/installer.ts:139`
@@ -321,6 +327,33 @@ are flagged inline with `[REVIEW]` and collected at the bottom.
 - `unlisted OS with the explicit override flag: proceeds, banner retained (F6-PD-09)` / `override flag used on an unlisted OS: banner retained (F6-PD-09)` — `src/v2/self-update.ts:584-586`
 - `install refused: unlisted OS without the explicit override flag (F6-PD-09)` — `src/v2/self-update.ts:592-594`
 - `install refused: uncertain classification falls back to the STRICTER branch (F6-PD-09)` — `src/v2/self-update.ts:599-600`
+
+## STEP4-AGENTS / CONFIG-INSTALL (dispatch-vis delta — pending user sign-off 2026-11-17)
+
+Authority: `docs/v2-migration/PILOT-FINDINGS.md` finding #1 + `docs/features/bootstrap-init.md` F9-BS-04/07/10. Every entry verbatim from the code; sign-off pending (recorded delta, not a silent edit).
+
+- `plugin block/agents config present` (skipped-setup detail) — `src/v2/bootstrap.ts:663` (was `plugin block present`; updated 2026-11-17 per Horowitz finding 4 — the skip now covers the fully-merged-agents case too)
+- `agents config missing — merge Dispatch agents?` (ask) — `src/v2/bootstrap.ts:764` (later-pass disclose-and-ask via `resolveSurface`; never a silent re-add)
+- `agents merge unavailable: no mergeAgentsConfig effect; agents surface unmanaged` — `src/v2/bootstrap.ts:737,760` (legacy callers without the effect keep single-surface plugin-block behavior)
+- `opencode.json unparseable: agents merge refused; user content never overwritten` — `src/v2/bootstrap.ts:729` (runner generic unparseable branch; same literal also emitted by `src/v2/config-install.ts:95`)
+- `agents config differs from generated Dispatch agents; user edit wins, divergence disclosed` — RETIRED 2026-11-17 (was `src/v2/bootstrap.ts:746,772`; removed per Horowitz finding 3 — the merge effect already discloses the precise per-key cause, so the generic line on top was a double disclosure; single precise disclosure stands)
+- `agents config merged; conflicting user-owned keys kept, divergence disclosed` (report detail, not a disclosure) — `src/v2/bootstrap.ts:744,772`
+- `step4-agents effect failed` (failure-path detail) — `src/v2/bootstrap.ts:786` (conscious per Horowitz finding 5; status semantics unchanged — the single failure-accounting point still parks at 3 via `fail`)
+- `step4-agents denied (F2); independent steps continue` (deny-park detail) — `src/v2/bootstrap.ts:785` (disclosed via `denyPark`; status semantics unchanged)
+- `` `opencode.jsonc-only config (${resolved.jsoncPath}): JSONC rewriting is unsupported without a parser; user edit wins, skipped — no opencode.json created alongside it` `` — `src/v2/config-install.ts:136` (binding disclosure for `.jsonc`-only homes; surfaced by the caller via `bindingDisclosures`, intentionally NOT duplicated into `report.disclosures`)
+- `` `opencode.json unreadable (${code ?? "read error"}): agents merge refused; user content never overwritten` `` — `src/v2/config-install.ts:90` (non-ENOENT read error reads as unparseable)
+- `opencode.json unparseable: agents merge refused; user content never overwritten` — `src/v2/config-install.ts:95` (same literal as the runner branch `src/v2/bootstrap.ts:729`)
+- `agents config install not authorized on this pass: no write; disclose-and-ask owns the later pass` — `src/v2/config-install.ts:195`
+- `opencode.jsonc-only config: JSONC rewriting is unsupported without a parser; user edit wins, skipped` — `src/v2/config-install.ts:199`
+- `agents config already merged: no write` — `src/v2/config-install.ts:224`
+- `` `agents config backup failed (${String(err)}): no write attempted` `` — `src/v2/config-install.ts:235`
+- `` `agents config write failed (${String(err)}): previous content intact` `` — `src/v2/config-install.ts:254`
+- `` `agents config install threw (${String(err)}): previous content intact` `` — `src/v2/config-install.ts:287`
+- `opencode.json missing: Dispatch agents created (setup-authorized create)` — `src/v2/agents.ts:237` (single owner after the 2026-11-17 dedupe; forwarded exactly once by `src/v2/config-install.ts:267` via `out.disclosures`)
+- `opencode.json root is not an object: agents merge refused; user content never overwritten` — `src/v2/agents.ts:243`
+- `` `default_agent "${String(merged["default_agent"])}" is user-owned; kept (Dispatcher default not forced)` `` — `src/v2/agents.ts:259`
+- `agents map is not an object: agents merge refused for the map; user content never overwritten` — `src/v2/agents.ts:269`
+- `` `${path} differs from the generated Dispatch definition; user edit wins, kept` `` — `src/v2/agents.ts:283`
 
 ## CONVERSION (rehearsal steps)
 

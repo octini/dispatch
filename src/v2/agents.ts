@@ -150,3 +150,158 @@ export function dispatchAgentsConfig(): DispatchAgentsConfig {
     },
   };
 }
+
+// --- F9 step4-agents follow-up (dispatch-vis): no-clobber config merge. //
+//
+// Authority: docs/v2-migration/PILOT-FINDINGS.md finding #1 (V2 plugins
+// cannot add agents — `ctx.agent.transform` has no `add`; the product
+// install/bootstrap writes config-level `agents` + `default_agent`) +
+// docs/features/bootstrap-init.md F9-BS-10 ("Modified surface (markers
+// intact, content changed) → the user's edit WINS; disclose divergence
+// from the shipped version. Never overwrite a user edit; never silently
+// skip a missing layer.") + F9-BS-04 (first pass appends only-when-absent;
+// idempotent rerun skips what is already set up — zero writes).
+//
+// The installer resolves the target `opencode.json` path (never a hardcoded
+// pilot root); this module owns only the pure merge semantics both the
+// installer effect and the step4 runner tests share. No I/O here.
+
+/** Dispatch-owned `agents` keys: the four seats plus the Build gate. Native
+ * `plan` is NEVER owned (separate read-only mode, no override) and every
+ * other agent key belongs to its owner. */
+export const DISPATCH_OWNED_AGENT_KEYS: readonly string[] = [
+  "dispatcher",
+  "writer",
+  "seeker",
+  "expert",
+  "build",
+];
+
+/** Outcome of merging the generated Dispatch agents into a parsed config.
+ * `merged` is the full config content (every existing top-level key and
+ * every non-Dispatch agent preserved byte-for-value); `applied` names the
+ * Dispatch keys written; `skipped` names conflicting user-owned keys kept
+ * with divergence disclosed; `changed` is false on an idempotent re-merge. */
+export interface AgentsMergeOutcome {
+  readonly merged: Record<string, unknown>;
+  readonly applied: readonly string[];
+  readonly skipped: readonly string[];
+  readonly disclosures: readonly string[];
+  readonly changed: boolean;
+}
+
+/** Order-insensitive JSON equality (parsed configs preserve file key order,
+ * so `JSON.stringify` comparison would false-negative on reordered keys). */
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b) return false;
+  if (a === null || b === null) return false;
+  if (typeof a !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => jsonEqual(item, (b as unknown[])[i]));
+  }
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const ka = Object.keys(ra);
+  const kb = Object.keys(rb);
+  if (ka.length !== kb.length) return false;
+  return ka.every((k) => Object.prototype.hasOwnProperty.call(rb, k) && jsonEqual(ra[k], rb[k]));
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Merge `dispatchAgentsConfig()` into a parsed `opencode.json` value with
+ * per-key no-clobber semantics (F9-BS-10): absent Dispatch keys are added,
+ * matching keys are left alone, and conflicting user-owned keys are
+ * disclosed and SKIPPED (user edit wins) — never overwritten. Every
+ * existing top-level key and every non-Dispatch agent (including native
+ * `plan`) passes through untouched. No model pins are ever written
+ * (F7-MP-10: re-pin at build; the generator carries no `model` key).
+ *
+ * `null`/`undefined` input reads as a missing file (merge onto `{}` — the
+ * caller gates creation on setup authorization per the F9 step rules). A
+ * non-object root cannot be merged without destroying user content, so it
+ * is returned unchanged with a refusal disclosure.
+ */
+export function mergeAgentsIntoConfig(existing: unknown): AgentsMergeOutcome {
+  if (existing === null || existing === undefined) {
+    const fresh = mergeAgentsIntoConfig({});
+    return {
+      merged: fresh.merged,
+      applied: fresh.applied,
+      skipped: [],
+      disclosures: ["opencode.json missing: Dispatch agents created (setup-authorized create)"],
+      changed: true,
+    };
+  }
+  if (!isPlainRecord(existing)) {
+    const disclosure =
+      "opencode.json root is not an object: agents merge refused; user content never overwritten";
+    return { merged: existing as Record<string, unknown>, applied: [], skipped: ["<config-root>"], disclosures: [disclosure], changed: false };
+  }
+  const generated = dispatchAgentsConfig();
+  const applied: string[] = [];
+  const skipped: string[] = [];
+  const disclosures: string[] = [];
+  const merged: Record<string, unknown> = { ...existing };
+
+  // `default_agent`: set only when absent; a divergent user value wins.
+  if (!Object.prototype.hasOwnProperty.call(merged, "default_agent")) {
+    merged["default_agent"] = generated.default_agent;
+    applied.push("default_agent");
+  } else if (merged["default_agent"] !== generated.default_agent) {
+    skipped.push("default_agent");
+    disclosures.push(
+      `default_agent "${String(merged["default_agent"])}" is user-owned; kept (Dispatcher default not forced)`,
+    );
+  }
+
+  // `agents` map: per-key merge; a non-object map is user content — refuse.
+  const rawAgents = merged["agents"];
+  if (rawAgents === undefined) {
+    merged["agents"] = {};
+  } else if (!isPlainRecord(rawAgents)) {
+    skipped.push("agents");
+    disclosures.push("agents map is not an object: agents merge refused for the map; user content never overwritten");
+    return { merged, applied, skipped, disclosures, changed: applied.length > 0 };
+  }
+  const agentsMap: Record<string, unknown> = { ...(merged["agents"] as Record<string, unknown>) };
+  const generatedAgents = generated.agents as Record<string, unknown>;
+  for (const key of DISPATCH_OWNED_AGENT_KEYS) {
+    const path = `agents.${key}`;
+    if (!Object.prototype.hasOwnProperty.call(agentsMap, key)) {
+      agentsMap[key] = generatedAgents[key];
+      applied.push(path);
+    } else if (!jsonEqual(agentsMap[key], generatedAgents[key])) {
+      // Conflicting user-owned key (F9-BS-10): disclose and skip the key —
+      // the user's edit wins; every other key still merges.
+      skipped.push(path);
+      disclosures.push(`${path} differs from the generated Dispatch definition; user edit wins, kept`);
+    }
+  }
+  merged["agents"] = agentsMap;
+  return { merged, applied, skipped, disclosures, changed: applied.length > 0 };
+}
+
+/**
+ * Assess the Dispatch-agents merge state of a parsed config for step4 need
+ * detection. `null`/`undefined` (missing file) reads as `absent` (create on
+ * the setup-authorized pass, disclose-and-ask later — F9-BS-10); fully
+ * merged reads as `present`; divergent Dispatch keys read as `modified`
+ * (user-owned keys win per-key inside the merge, never a whole-surface
+ * skip). Never `present` on a non-object root.
+ */
+export function assessAgentsEntry(
+  existing: unknown,
+): "absent" | "present" | "modified" | "deleted" {
+  if (existing === null || existing === undefined) return "absent";
+  if (!isPlainRecord(existing)) return "modified";
+  const out = mergeAgentsIntoConfig(existing);
+  if (!out.changed && out.skipped.length === 0) return "present";
+  if (out.skipped.length > 0) return "modified";
+  return "absent";
+}

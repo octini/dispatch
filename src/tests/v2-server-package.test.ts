@@ -17,11 +17,12 @@ describe("Phase-2 SERVER/CLI PACKAGE: stable-ID descriptor", () => {
     assert.equal(DISPATCH_PLUGIN_ID, "dispatch");
   });
 
-  it("descriptor carries server + CLI entries and validates clean", () => {
+  it("descriptor carries the server entry and validates clean — no dead CLI entry", () => {
     const d = describeDispatchPackage();
     assert.equal(d.pluginId, DISPATCH_PLUGIN_ID);
     assert.ok(d.server.entry.length > 0);
-    assert.ok(d.cli.entry.length > 0);
+    // dispatch-vis: no CLI consumer ships, so none is declared.
+    assert.equal("cli" in d, false);
     assert.deepEqual(validatePackageDescriptor(d), []);
   });
 
@@ -35,7 +36,6 @@ describe("Phase-2 SERVER/CLI PACKAGE: stable-ID descriptor", () => {
   it("agent provisioning defaults to config-files (no verified creation API)", () => {
     const d = describeDispatchPackage();
     assert.equal(d.server.agentProvisioning, "config-files");
-    assert.equal(d.cli.agentProvisioning, "config-files");
   });
 
   it("validation rejects an unstable plugin ID", () => {
@@ -43,12 +43,12 @@ describe("Phase-2 SERVER/CLI PACKAGE: stable-ID descriptor", () => {
     assert.ok(validatePackageDescriptor(d).includes("PKG-ID-UNSTABLE"));
   });
 
-  it("validation rejects a missing CLI entry", () => {
+  it("validation rejects a missing server entry", () => {
     const d = {
       ...describeDispatchPackage(),
-      cli: { entry: "", agentProvisioning: "config-files" as const },
+      server: { entry: "", agentProvisioning: "config-files" as const },
     };
-    assert.ok(validatePackageDescriptor(d).includes("PKG-NO-CLI-ENTRY"));
+    assert.ok(validatePackageDescriptor(d).includes("PKG-NO-SERVER-ENTRY"));
   });
 
   it("validation rejects a dropped host capability", () => {

@@ -1623,3 +1623,7 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 
 - 2026-10-13 — String sign-off: the user signed off on docs/v2-migration/STRINGS.md (294 entries, 16 categories, 7 review points) - the F13-VH-11 signed-strings requirement = SATISFIED. The runtime match = 8/8 sampled categories = MATCH (RUN15A). The remaining Phase-5 gate = the user's pilot-entry approval.
 - 2026-10-13 — Pilot-entry approval: the user approved the supervised real-work pilot — the remaining Phase-5 USER gate (the pilot-entry approval) = SATISFIED. The pilot-evidence exit condition stays OPEN until the pilot runs. The pilot protocol = armed: rollback flip, grant revocation, ledger preservation, reproduced-green re-entry.
+
+## Pilot sign-off — task-bounded pilot evidence (2026-11-17)
+
+- 2026-11-17 — User signed off on the task-bounded pilot evidence: 11/11 runs, 13/13 backlog, 32/0 suite; scoped exceptions (metrics 2/3/4/6/7 missing, TUI check open, Copilot/G10-G14/paid exceptions); evidence SUMMARY + T1-T11; commit 3231b5a. Recorded as a dated row only — the pilot summary itself is not edited.
