@@ -1627,3 +1627,7 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 ## Pilot sign-off — task-bounded pilot evidence (2026-11-17)
 
 - 2026-11-17 — User signed off on the task-bounded pilot evidence: 11/11 runs, 13/13 backlog, 32/0 suite; scoped exceptions (metrics 2/3/4/6/7 missing, TUI check open, Copilot/G10-G14/paid exceptions); evidence SUMMARY + T1-T11; commit 3231b5a. Recorded as a dated row only — the pilot summary itself is not edited.
+
+## Live install — side-by-side V2 root (2026-11-17 approval, completed 2026-11-18, issue dispatch-079)
+
+- 2026-11-17 — User approved the side-by-side live install at `/Users/ryan/opencode/dispatch-live` (pinned opencode 2.3.0, Dispatch adapter, service port 49377, wrapper `bin/dispatch-live` + `~/.local/bin` shim). Installer string delta accepted under that approval. Completed 2026-11-18: version 2.3.0, dist `diff -r` identical (44 files), config/data/cache/state under the live root, inline plugin guard neutralizes the legacy V1 ancestor (`~/.opencode/opencode.json`); service load 97 total / 0 failed with dispatch active, 16 agents (dispatcher default, build absent), six `dispatch.*` tools registered; service stopped after verification. Record: `docs/v2-migration/LIVE-INSTALL.md`. Open: user auth (`dispatch-live auth login`) + post-auth smoke.
