@@ -87,6 +87,14 @@ import {
   buildStatusline,
   type TrackerIssue,
 } from "./tracker.js";
+import {
+  activeBootstrapRunner,
+  bootstrapSessionIDForEvent,
+  maybeBootstrapForSession,
+  normalizeBootstrapEvent,
+  noteBootstrapSeen,
+  resolveBootstrapCwd,
+} from "./session-bootstrap.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
 import {
@@ -165,6 +173,8 @@ export interface HostSessionInfo {
   readonly sessionID: string;
   readonly parentID?: string;
   readonly agent?: string;
+  /** Project root for automatic first-session bootstrap (`session.created`). */
+  readonly directory?: string;
   readonly outcome?: HostSessionOutcome;
   readonly time?: { readonly busy?: number; readonly idle?: number };
 }
@@ -622,6 +632,51 @@ function linkSubagentResult(
   log("delegation.after.linked", { delegationId: token, childSessionID, ...linked });
 }
 
+/**
+ * Automatic first-session bootstrap (dispatch-fvd, user decision 2026-11-18):
+ * the first primary user session in a fresh project runs the F9 pass with no
+ * prompt. Runs once per session id, awaited inside the handler; failure never
+ * breaks the session. Logs report kinds only — step:status pairs and plain
+ * messages, never file contents.
+ */
+async function runSessionBootstrap(
+  data: Record<string, unknown>,
+  ctx: DispatchHostContext,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): Promise<void> {
+  let sessionID: string | null = null;
+  try {
+    // The real host shape carries no agent/parentID/directory
+    // (EARLY-4MW3-RUN3-G2), so enrich via getSession before the predicate.
+    const normalized = await normalizeBootstrapEvent(data, ctx);
+    sessionID = bootstrapSessionIDForEvent(normalized);
+    // Child/subagent sessions skip silently; a root session without a
+    // resolvable directory logs BOOTSTRAP-NO-DIRECTORY below.
+    if (sessionID === null) return;
+    if (!noteBootstrapSeen(sessionID)) return;
+    const cwd = await resolveBootstrapCwd(normalized, ctx);
+    if (cwd === undefined) {
+      log("bootstrap.skipped", { sessionID, reason: "BOOTSTRAP-NO-DIRECTORY" });
+      return;
+    }
+    const report = maybeBootstrapForSession({
+      cwd,
+      runner: activeBootstrapRunner(),
+      disclose: (message) => log("bootstrap.disclose", { sessionID, message }),
+    });
+    log("bootstrap.completed", {
+      sessionID,
+      steps: report.steps.map((s) => `${s.step}:${s.status}`),
+      parks: report.parks.map((pk) => `${pk.step}:${pk.failures}`),
+    });
+  } catch (err) {
+    log("bootstrap.failed", {
+      ...(sessionID === null ? {} : { sessionID }),
+      reason: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 /** Host session event handler: `session.created` correlates the oldest
  * pending intent for the parent plus seat; status/idle/execution events
  * resolve the child, consult `getSession`, and record the round plus the
@@ -635,6 +690,9 @@ async function handleHostSessionEvent(
   log: (kind: string, data: Record<string, unknown>) => void,
 ): Promise<void> {
   try {
+    if (event.type === "session.created") {
+      await runSessionBootstrap(event.data ?? {}, ctx, log);
+    }
     if (delegation === undefined) {
       log("host.capability.missing", { capability: "delegation" });
       return;

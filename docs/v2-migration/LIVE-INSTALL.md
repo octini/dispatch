@@ -61,6 +61,35 @@ Adapter `workspaceRoot` = `/Users/ryan/opencode`. Beads work runs
 through `bd` against that scope. Do not run V1/TGO and this live
 install concurrently on the same project — one writer at a time.
 
+## Automatic project bootstrap
+
+The first root session in a fresh project runs the F9 bootstrap
+automatically — no prompt, no manual `bd init`. Wiring:
+`src/v2/session-bootstrap.ts` + the `session.created` trigger in
+`src/v2/plugin.ts` (root session = no parentID; any agent unless a
+writer/seeker/expert subagent seat; one pass per session id). The
+trigger resolves the session directory (`data.directory`, then
+`data.info.directory`, then `getSession().directory`); title/summary
+root sessions are harmless because the bootstrap is project-scoped and
+idempotent; subagent children (parentID present) never bootstrap.
+
+- Step 1: `git init` only if absent (+ the `.gitignore` local-state line);
+  zero git writes inside a nested repo. No commit, no push, ever.
+- Step 2 (`.pi/settings.json`) is V1-only and skipped; no `.pi` is created.
+- Step 3: `bd init` when `.beads` is absent + the advice block in
+  `AGENTS.md`. A missing or below-floor `bd` (floors `bd >= 0.59.0`,
+  `dolt >= 2.1.0`) parks visibly after 3 failures — install/upgrade `bd`
+  manually; nothing prompts, nothing fetches.
+- Step 4: the plugin block appends to `AGENTS.md` only when absent; user
+  content outside the blocks is never touched. Agents config stays
+  installer-owned (merged at install time, not per session).
+- State: `.opencode/dispatch-bootstrap.json` (absent = first pass;
+  per-step failure counts persisted across passes).
+- Parks: inspect the state file (`failures` at the cap of 3) and the
+  decision log (`bootstrap.completed` carries step:status pairs,
+  `bootstrap.disclose`/`skipped`/`failed` carry a message only — never
+  file contents).
+
 ## Service (port 49377)
 
 ```sh
