@@ -281,6 +281,100 @@ describe("dispatch-fvd UNIT: trigger predicate and cwd resolution", () => {
       "unknown session skips",
     );
   });
+
+  it("resolves cwd from event location+subpath when getSession has no directory (real seven-key shape)", async () => {
+    const dir = tempDir();
+    try {
+      const data = {
+        sessionID: "real-loc-1",
+        projectID: "proj-real",
+        location: dir,
+        subpath: "",
+        slug: "real-slug",
+        model: "real-model",
+        version: "1.0.0",
+      };
+      assert.equal(
+        await resolveBootstrapCwd(data, { getSession: async () => ({ sessionID: "real-loc-1", agent: "dispatcher" }) }),
+        dir,
+        "absolute location with empty subpath resolves without any directory",
+      );
+      assert.equal(
+        await resolveBootstrapCwd(
+          { ...data, sessionID: "real-loc-2", subpath: "sub" },
+          { getSession: async () => ({}) },
+        ),
+        join(dir, "sub"),
+        "relative subpath joins under the absolute location",
+      );
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("resolves location-as-object (directory/path) with subpath", async () => {
+    const dir = tempDir();
+    try {
+      assert.equal(
+        await resolveBootstrapCwd(
+          { sessionID: "o1", location: { directory: dir }, subpath: "" },
+          { getSession: async () => ({}) },
+        ),
+        dir,
+        "object location with directory resolves",
+      );
+      assert.equal(
+        await resolveBootstrapCwd({ sessionID: "o2", location: { path: dir }, subpath: "sub" }, {}),
+        join(dir, "sub"),
+        "object location with path + subpath resolves",
+      );
+      assert.equal(
+        await resolveBootstrapCwd({ sessionID: "r1", location: "relative/dir", subpath: "" }, {}),
+        undefined,
+        "relative base never resolves",
+      );
+    } finally {
+      cleanup(dir);
+    }
+  });
+
+  it("never uses process.cwd and never resolves outside an absolute base", async () => {
+    const originalCwd = process.cwd;
+    let cwdCalls = 0;
+    (process as unknown as { cwd: () => string }).cwd = () => {
+      cwdCalls += 1;
+      throw new Error("process.cwd must not be used");
+    };
+    try {
+      const dir = tempDir();
+      try {
+        const ok = await resolveBootstrapCwd(
+          {
+            sessionID: "nocwd-1",
+            projectID: "proj-real",
+            location: dir,
+            subpath: "",
+            slug: "s",
+            model: "m",
+            version: "1",
+          },
+          { getSession: async () => ({}) },
+        );
+        assert.equal(ok, dir);
+        assert.equal(cwdCalls, 0, "absolute location resolves without process.cwd");
+        assert.equal(await resolveBootstrapCwd({ sessionID: "nocwd-2" }, {}), undefined, "no source skips");
+        assert.equal(
+          await resolveBootstrapCwd({ sessionID: "nocwd-3", location: "rel", subpath: "sub" }, {}),
+          undefined,
+          "relative location skips without cwd fallback",
+        );
+      } finally {
+        cleanup(dir);
+      }
+    } finally {
+      (process as unknown as { cwd: () => string }).cwd = originalCwd;
+    }
+  });
 });
 
 describe("dispatch-fvd WIRING: plugin runs bootstrap on primary session.created", () => {
@@ -394,13 +488,16 @@ describe("dispatch-fvd WIRING: plugin runs bootstrap on primary session.created"
     }
   });
 
-  it("real shape with no getSession skips visibly with BOOTSTRAP-NO-DIRECTORY", async () => {
+  it("shape with no directory and no resolvable location skips visibly with BOOTSTRAP-NO-DIRECTORY", async () => {
     resetBootstrapSeenForTests();
     try {
       const h = await wireHarness();
-      await h.emit({ type: "session.created", data: realShape("real-nodir-1") });
-      assert.equal(h.withSessionID("bootstrap.skipped", "real-nodir-1"), 1, "unenriched real shape logs a skip");
-      assert.equal(h.withSessionID("bootstrap.completed", "real-nodir-1"), 0, "unenriched real shape never fires");
+      // No directory, no location, no getSession: nothing resolves, so the
+      // handler logs a skip. (An absolute event location now resolves without
+      // getSession and fires — covered by the location-fallback wiring tests.)
+      await h.emit({ type: "session.created", data: { sessionID: "real-nodir-1" } });
+      assert.equal(h.withSessionID("bootstrap.skipped", "real-nodir-1"), 1, "unresolvable shape logs a skip");
+      assert.equal(h.withSessionID("bootstrap.completed", "real-nodir-1"), 0, "unresolvable shape never fires");
     } finally {
       resetBootstrapSeenForTests();
     }
@@ -547,6 +644,81 @@ describe("dispatch-fvd WIRING: plugin runs bootstrap on primary session.created"
       await h.emit({ type: "session.created", data: { sessionID: "boom-1", agent: "dispatcher", directory: dir } });
       assert.equal(h.withSessionID("bootstrap.failed", "boom-1"), 1, "failure is caught and logged");
       assert.equal(h.withSessionID("bootstrap.completed", "boom-1"), 0);
+    } finally {
+      setSessionBootstrapRunnerForTests(null);
+      resetBootstrapSeenForTests();
+      cleanup(dir);
+    }
+  });
+
+  it("real shape location bootstraps into the temp dir with no getSession directory (no cwd, no outside writes)", async () => {
+    resetBootstrapSeenForTests();
+    const dir = tempDir();
+    const { runner } = makeFake();
+    setSessionBootstrapRunnerForTests(runner);
+    const cwdBefore = process.cwd();
+    const originalCwd = process.cwd;
+    let cwdCalls = 0;
+    (process as unknown as { cwd: () => string }).cwd = () => {
+      cwdCalls += 1;
+      return cwdBefore;
+    };
+    try {
+      const h = await wireHarness({
+        getSession: async () => ({ sessionID: "real-loc-wire-1", agent: "dispatcher" }),
+      });
+      await h.emit({
+        type: "session.created",
+        data: {
+          sessionID: "real-loc-wire-1",
+          projectID: "proj-real",
+          location: dir,
+          subpath: "",
+          slug: "real-slug",
+          model: "real-model",
+          version: "1.0.0",
+        },
+      });
+      assert.equal(h.withSessionID("bootstrap.completed", "real-loc-wire-1"), 1, "location fallback fires");
+      assert.ok(existsSync(join(dir, ".beads")), ".beads lands in the temp location dir");
+      assert.ok(existsSync(join(dir, "AGENTS.md")), "AGENTS.md lands in the temp location dir");
+      assert.ok(
+        existsSync(join(dir, ".opencode", "dispatch-bootstrap.json")),
+        "state lands in the temp location dir",
+      );
+      assert.equal(cwdCalls, 0, "wiring never calls process.cwd");
+    } finally {
+      (process as unknown as { cwd: () => string }).cwd = originalCwd;
+      setSessionBootstrapRunnerForTests(null);
+      resetBootstrapSeenForTests();
+      cleanup(dir);
+    }
+  });
+
+  it("location-as-object via wiring bootstraps into the temp dir", async () => {
+    resetBootstrapSeenForTests();
+    const dir = tempDir();
+    const { runner } = makeFake();
+    setSessionBootstrapRunnerForTests(runner);
+    try {
+      const h = await wireHarness({
+        getSession: async () => ({ sessionID: "real-loc-obj-1" }),
+      });
+      await h.emit({
+        type: "session.created",
+        data: {
+          sessionID: "real-loc-obj-1",
+          projectID: "proj-real",
+          location: { directory: dir },
+          subpath: "",
+          slug: "s",
+          model: "m",
+          version: "1.0.0",
+        },
+      });
+      assert.equal(h.withSessionID("bootstrap.completed", "real-loc-obj-1"), 1, "object location fires");
+      assert.ok(existsSync(join(dir, ".beads")), ".beads lands in temp dir for object location");
+      assert.ok(existsSync(join(dir, "AGENTS.md")), "AGENTS.md lands in temp dir for object location");
     } finally {
       setSessionBootstrapRunnerForTests(null);
       resetBootstrapSeenForTests();

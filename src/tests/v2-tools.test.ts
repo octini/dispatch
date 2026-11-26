@@ -14,6 +14,7 @@ import {
   type DispatchToolExecuteContext,
 } from "../v2/tools.js";
 import { DelegationRegistry, type DelegationEnvelope } from "../v2/delegation.js";
+import { DISPATCH_SEATS } from "../v2/seats.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
 import { BeadOperationLedger } from "../v2/beads.js";
 import { CouncilRegistry, type CouncilRunRecord } from "../v2/review.js";
@@ -203,7 +204,14 @@ describe("dispatch-xym TOOLS: delegate", () => {
     const payload = JSON.parse(out.content) as Record<string, unknown>;
     assert.equal(payload["registered"], true);
     assert.equal(payload["delegationId"], "del-1");
-    assert.equal(payload["promptPrefix"], "DISPATCH-DELEGATION del-1");
+    assert.equal(payload["promptPrefix"], delegationPromptPrefix("del-1", "writer"));
+    const prefix = payload["promptPrefix"] as string;
+    assert.ok(prefix.startsWith("DISPATCH-DELEGATION del-1\n"), "token stays first");
+    assert.ok(prefix.includes("Seat: writer"), "seat identity line");
+    assert.ok(
+      prefix.includes("Sole agent editing project artifacts"),
+      "writer role text from seats.ts",
+    );
     assert.equal(payload["seat"], "writer");
     const intent = delegation.getIntent("del-1");
     assert.equal(intent?.state, "pending");
@@ -247,6 +255,35 @@ describe("dispatch-xym TOOLS: delegate", () => {
     registerDispatchTools({ add: (d) => void defs.push(d) }, {});
     const out = await byName(defs, "delegate").execute(envelope(), CTX);
     assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "DELEG-UNBOUND");
+  });
+});
+
+describe("dispatch-igj TOOLS: delegation prefix carries seat identity", () => {
+  it("prefix carries the seat name and role text for all four seats", () => {
+    for (const seat of DISPATCH_SEATS) {
+      const prefix = delegationPromptPrefix("del-x", seat.id);
+      assert.ok(prefix.startsWith("DISPATCH-DELEGATION del-x\n"), `${seat.id} token first`);
+      assert.ok(prefix.includes(`Seat: ${seat.id}`), `${seat.id} seat line`);
+      assert.ok(prefix.includes(seat.role), `${seat.id} role text`);
+      assert.equal(parseDelegationToken(prefix), "del-x", `${seat.id} token still parses`);
+    }
+  });
+
+  it("delegate result carries the seat prefix per envelope seat", async () => {
+    for (const seat of DISPATCH_SEATS) {
+      const delegation = new DelegationRegistry();
+      const defs: DispatchToolDefinition[] = [];
+      registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+      const out = await byName(defs, "delegate").execute(
+        envelope({ delegationId: `del-${seat.id}`, seat: seat.id }),
+        CTX,
+      );
+      const payload = JSON.parse(out.content) as Record<string, unknown>;
+      assert.equal(payload["registered"], true);
+      const prefix = payload["promptPrefix"] as string;
+      assert.ok(prefix.includes(`Seat: ${seat.id}`), `${seat.id} result seat line`);
+      assert.ok(prefix.includes(seat.role), `${seat.id} result role text`);
+    }
   });
 });
 

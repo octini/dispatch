@@ -25,7 +25,7 @@
 //   such path, and no file contents ever reach the logs (kind + message only).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   ADVICE_BEGIN,
@@ -430,6 +430,34 @@ function parentIDOf(data: Record<string, unknown>): string | undefined {
   return nonEmptyString(data["parentID"]) ?? nonEmptyString(data["parentId"]);
 }
 
+/** Base directory from a location value: an absolute string, or an object with directory/path/location. */
+function locationBase(location: unknown): string | undefined {
+  if (typeof location === "string") return nonEmptyString(location);
+  if (typeof location === "object" && location !== null && !Array.isArray(location)) {
+    const rec = location as Record<string, unknown>;
+    return nonEmptyString(rec["directory"]) ?? nonEmptyString(rec["path"]) ?? nonEmptyString(rec["location"]);
+  }
+  return undefined;
+}
+
+/**
+ * Resolve location+subpath to an absolute directory. The base must already be
+ * absolute (never resolves against process.cwd); subpath is relative and
+ * joined with path.resolve. Returns undefined unless the result is absolute.
+ */
+function resolveLocationSubpath(location: unknown, subpath: unknown): string | undefined {
+  const base = locationBase(location);
+  if (base === undefined || !isAbsolute(base)) return undefined;
+  const sub = nonEmptyString(subpath);
+  try {
+    if (sub !== undefined && isAbsolute(sub)) return sub;
+    const combined = sub === undefined ? base : resolve(base, sub);
+    return isAbsolute(combined) ? combined : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Normalize a `session.created` payload against the real host shape
  * (EARLY-4MW3-RUN3-G2:124-125, pilot T1:169 — keys sessionID/projectID/
@@ -484,9 +512,12 @@ export async function normalizeBootstrapEvent(
 
 /**
  * Resolve the project root for a primary session: `data.directory`, then
- * `data.info.directory`, then the host `getSession().directory`. Only a
- * real absolute directory resolves (no process.cwd fallback). Returns
- * undefined when no directory resolves — the caller logs a skip.
+ * `data.info.directory`, then the host `getSession().directory`, then event
+ * location+subpath. Only a real absolute directory resolves (no process.cwd
+ * fallback). location may be an absolute string or an object with
+ * directory/path; subpath is relative and joined with path.resolve; the
+ * result must be absolute. Returns undefined when no directory resolves —
+ * the caller logs a skip.
  */
 export async function resolveBootstrapCwd(
   data: Record<string, unknown>,
@@ -501,16 +532,42 @@ export async function resolveBootstrapCwd(
   }
   if (typeof ctx.getSession === "function") {
     const sessionID = nonEmptyString(data["sessionID"]) ?? nonEmptyString(data["sessionId"]);
-    if (sessionID === undefined) return undefined;
-    try {
-      const session = (await ctx.getSession({ sessionID })) as { directory?: unknown } | undefined | null;
-      if (session !== undefined && session !== null) {
-        const dir = nonEmptyString(session.directory);
-        if (dir !== undefined && isAbsolute(dir)) return dir;
+    if (sessionID !== undefined) {
+      try {
+        const session = (await ctx.getSession({ sessionID })) as
+          | { directory?: unknown; location?: unknown; subpath?: unknown; info?: unknown }
+          | undefined
+          | null;
+        if (session !== undefined && session !== null && typeof session === "object") {
+          const rec = session as Record<string, unknown>;
+          const dir = nonEmptyString(rec["directory"]);
+          if (dir !== undefined && isAbsolute(dir)) return dir;
+          // Host info may carry location/subpath instead of directory.
+          const fromSession = resolveLocationSubpath(rec["location"], rec["subpath"]);
+          if (fromSession !== undefined) return fromSession;
+          const sessionInfo = rec["info"];
+          if (typeof sessionInfo === "object" && sessionInfo !== null) {
+            const infoRec = sessionInfo as Record<string, unknown>;
+            const fromSessionInfo = resolveLocationSubpath(
+              infoRec["location"],
+              infoRec["subpath"] ?? rec["subpath"],
+            );
+            if (fromSessionInfo !== undefined) return fromSessionInfo;
+          }
+        }
+      } catch {
+        // Fall through to the event location+subpath fallback below.
       }
-    } catch {
-      return undefined;
     }
+  }
+  // Real host seven-key shape (no directory anywhere): event location+subpath.
+  // Never process.cwd: the base must already be absolute.
+  const fromEvent = resolveLocationSubpath(data["location"], data["subpath"]);
+  if (fromEvent !== undefined) return fromEvent;
+  if (typeof info === "object" && info !== null) {
+    const rec = info as Record<string, unknown>;
+    const fromInfo = resolveLocationSubpath(rec["location"], rec["subpath"] ?? data["subpath"]);
+    if (fromInfo !== undefined) return fromInfo;
   }
   return undefined;
 }

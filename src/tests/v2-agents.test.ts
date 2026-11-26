@@ -72,13 +72,26 @@ describe("dispatch-4mw.24 AGENTS: generated from seats.ts", () => {
     }
   });
 
-  it("system prompts carry the style core, the seat overlay, and the brief", () => {
+  it("agent prompts carry the style core, the seat overlay, and the brief", () => {
     for (const seat of DISPATCH_SEATS) {
-      const system = seatSystemPrompt(seat.id);
-      assert.ok(system.startsWith(STYLE_CORE));
-      assert.ok(system.includes(SEAT_OVERLAYS[seat.id]));
-      assert.ok(system.length > STYLE_CORE.length + SEAT_OVERLAYS[seat.id].length);
-      assert.equal(agentForSeat(seat.id).system, system);
+      const prompt = seatSystemPrompt(seat.id);
+      assert.ok(prompt.startsWith(STYLE_CORE));
+      assert.ok(prompt.includes(SEAT_OVERLAYS[seat.id]));
+      assert.ok(prompt.length > STYLE_CORE.length + SEAT_OVERLAYS[seat.id].length);
+      assert.equal(agentForSeat(seat.id).prompt, prompt);
+    }
+  });
+
+  it("agent definitions use the host AgentConfig prompt field, never system", () => {
+    for (const seat of DISPATCH_SEATS) {
+      const agent = agentForSeat(seat.id) as unknown as Record<string, unknown>;
+      assert.ok("prompt" in agent, `${seat.id} misses prompt`);
+      assert.equal("system" in agent, false, `${seat.id} carries host-ignored system`);
+    }
+    const agents = dispatchAgentsConfig().agents as Record<string, Record<string, unknown>>;
+    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+      assert.ok("prompt" in agents[seat], `${seat} config misses prompt`);
+      assert.equal("system" in agents[seat], false, `${seat} config carries host-ignored system`);
     }
   });
 

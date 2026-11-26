@@ -120,9 +120,16 @@ export function parseDelegationToken(prompt: unknown): string | undefined {
   return token === undefined || token.length === 0 ? undefined : token;
 }
 
-/** Prompt prefix the delegate tool returns for a fresh delegation. */
-export function delegationPromptPrefix(delegationId: string): string {
-  return `${DELEGATION_TOKEN_PREFIX} ${delegationId}`;
+/** Prompt prefix the delegate tool returns for a fresh delegation: the
+ * fail-closed delegation token plus one concise seat/role line — the
+ * identity carrier on the subagent path (the host does not apply agent
+ * config prompts there). The token stays first so `parseDelegationToken`
+ * and the before-hook enforcement match unchanged. Role text reuses the
+ * seat's configured role (seats.ts), never a duplicated prompt. */
+export function delegationPromptPrefix(delegationId: string, seat?: SeatId): string {
+  if (seat === undefined) return `${DELEGATION_TOKEN_PREFIX} ${delegationId}`;
+  const role = DISPATCH_SEATS.find((s) => s.id === seat)?.role ?? seat;
+  return `${DELEGATION_TOKEN_PREFIX} ${delegationId}\nSeat: ${seat} \u2014 ${role}`;
 }
 
 function result(payload: unknown): DispatchToolResult {
@@ -241,7 +248,7 @@ function delegateTool(delegation: DelegationRegistry | undefined): DispatchToolD
         registered: true,
         reason: stored.reason,
         delegationId: envelope.delegationId,
-        promptPrefix: delegationPromptPrefix(envelope.delegationId),
+        promptPrefix: delegationPromptPrefix(envelope.delegationId, envelope.seat),
         seat: envelope.seat,
       });
     },

@@ -35,13 +35,13 @@ export interface DispatchAgentPermission {
 export interface DispatchAgentDefinition {
   readonly description: string;
   readonly mode: DispatchAgentMode;
-  /** System prompt (V2 `system`; replaces the provider base prompt). */
-  readonly system: string;
+  /** Agent prompt (V2 `prompt`; replaces the provider base prompt). */
+  readonly prompt: string;
   readonly permissions: readonly DispatchAgentPermission[];
   /** Model pins are intentionally absent: F7-MP-10 (re-pin at build). */
 }
 
-/** Seat brief per agent system prompt (F1 role + authority, paraphrased). */
+/** Seat brief per agent prompt (F1 role + authority, paraphrased). */
 const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
   dispatcher:
     "Single conversation entry; plans and orchestrates; holds exclusive Beads " +
@@ -98,7 +98,7 @@ const SEAT_PERMISSIONS: Readonly<Record<SeatId, readonly DispatchAgentPermission
   ],
 };
 
-/** System prompt for a seat: shared style core + per-seat overlay + brief. */
+/** Agent prompt for a seat: shared style core + per-seat overlay + brief. */
 export function seatSystemPrompt(seat: SeatId): string {
   return `${STYLE_CORE} ${SEAT_OVERLAYS[seat]} ${SEAT_BRIEF[seat]}`;
 }
@@ -110,7 +110,7 @@ export function agentForSeat(seat: SeatId): DispatchAgentDefinition {
   return {
     description: found.role,
     mode: SEAT_MODE[seat] as DispatchAgentMode,
-    system: seatSystemPrompt(seat),
+    prompt: seatSystemPrompt(seat),
     permissions: SEAT_PERMISSIONS[seat],
   };
 }
