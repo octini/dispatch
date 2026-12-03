@@ -99,3 +99,12 @@ describe("dispatch-4mw.24 AGENTS: generated from seats.ts", () => {
     assert.throws(() => agentForSeat("historian" as never));
   });
 });
+
+describe("dispatch-cus AGENTS: dispatcher two-step protocol sentence", () => {
+  it("dispatcher brief teaches dispatch_delegate first plus verbatim prefix", () => {
+    const prompt = seatSystemPrompt("dispatcher");
+    assert.match(prompt, /dispatch_delegate/, "names the delegate tool");
+    assert.match(prompt, /promptPrefix/, "names the returned prefix");
+    assert.match(prompt, /verbatim/, "prefix must be verbatim");
+  });
+});

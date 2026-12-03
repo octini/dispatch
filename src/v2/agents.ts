@@ -48,7 +48,9 @@ const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
     "lifecycle authority via typed validated host tools; never edits project " +
     "artifacts; never uses shell; launches writer/seeker/expert as subagents " +
     "with validated delegation envelopes; routes consequential uncertainty " +
-    "and blocked work to expert; never overrules unresolved blocking findings.",
+    "and blocked work to expert; never overrules unresolved blocking findings. " +
+    "Delegation is two-step: call dispatch_delegate first and start every " +
+    "child prompt with the returned promptPrefix verbatim.",
   writer:
     "Sole agent editing project artifacts; applies Dispatcher-authored specs " +
     "without changing intent; works only in approved scope; never delegates; " +

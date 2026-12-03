@@ -532,3 +532,17 @@ describe("dispatch-xym TOOLS: delegation token", () => {
     assert.notEqual(delegation.getIntent("del-1")?.seat, "seeker");
   });
 });
+
+describe("dispatch-cus TOOLS: delegate two-step protocol language", () => {
+  it("delegate description spells out the two-step protocol", async () => {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, {});
+    const desc = byName(defs, "delegate").description;
+    assert.match(desc, /two-step/i, "names the two-step protocol");
+    assert.match(desc, /call dispatch_delegate FIRST/, "delegate comes first");
+    assert.match(desc, /promptPrefix/, "names the returned prefix");
+    assert.match(desc, /verbatim/, "prefix must be verbatim");
+    assert.match(desc, /without the delegation token is refused/, "bare subagent refused");
+    assert.match(desc, /DELEG-NO-IDENTITY/, "names the refusal tag");
+  });
+});

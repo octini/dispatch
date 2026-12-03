@@ -219,7 +219,7 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
 function delegateTool(delegation: DelegationRegistry | undefined): DispatchToolDefinition {
   return {
     name: "delegate",
-    description: "Delegate a task envelope to a Dispatch seat; returns the delegation id and prompt prefix.",
+    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start the child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY).",
     input: ENVELOPE_SCHEMA,
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {

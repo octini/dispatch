@@ -552,7 +552,8 @@ function enforceSubagentIdentity(
   if (token === undefined) {
     log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
     throw new Error(
-      `DELEG-NO-IDENTITY: subagent "${agent}" called without a DISPATCH-DELEGATION token`,
+      `DELEG-NO-IDENTITY: subagent "${agent}" called without a DISPATCH-DELEGATION token. ` +
+        `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
     );
   }
   if (delegation === undefined) {
@@ -562,12 +563,16 @@ function enforceSubagentIdentity(
   const intent = delegation.getIntent(token);
   if (intent === undefined) {
     log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
-    throw new Error(`DELEG-NO-IDENTITY: unknown delegation "${token}"`);
+    throw new Error(
+      `DELEG-NO-IDENTITY: unknown delegation "${token}". ` +
+        `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
+    );
   }
   if (intent.seat !== agent) {
     log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
     throw new Error(
-      `DELEG-NO-IDENTITY: delegation "${token}" targets seat "${intent.seat}", not "${agent}"`,
+      `DELEG-NO-IDENTITY: delegation "${token}" targets seat "${intent.seat}", not "${agent}". ` +
+        `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
     );
   }
   if (isIntentTerminal(intent.state)) {
