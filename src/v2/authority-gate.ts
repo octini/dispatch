@@ -106,7 +106,25 @@ const SHELL_ENV_TRICK_RE = /\b(PAGER|EDITOR|VISUAL|GIT_[A-Z][A-Z0-9_]*)\b/;
  * `r`/`rscript`/`julia` (`-e` eval), `rake` (task exec), `csh`/`tcsh`
  * (shells), `awk`/`gawk`/`mawk`/`nawk` (denied whole-head: `system()` is arbitrary exec and no
  * writer plain-text need outweighs it), `osascript` (`-e` eval),
- * `expect` (`-c` eval). Binds every seat (structural evasion denies). */
+ * `expect` (`-c` eval). Binds every seat (structural evasion denies).
+ * Interpreter-evasion sweep (dispatch-5wk, Horowitz uw1 Q4 + uyu residuals,
+ * default posture fail-closed — the writer edits code and runs project
+ * tests, nothing else): `tclsh`/`wish` (Tcl shells), `swift`/`go` (`go run`
+ * executes; whole-head deny over-denies `go build` fail-closed), JVM
+ * runners `groovy`/`scala`/`kotlin`/`clojure`/`clj`, `dart`, `crystal`,
+ * `elixir`/`erl`, `octave`, Lisp evals `sbcl`/`guile`/`racket`/`raku`,
+ * Haskell toolchain `ghci`/`runghc`/`stack`, `busybox` (multi-call:
+ * `busybox sh`/`awk`/`rm`), `rbash` (still a shell), alt shells
+ * `nu`/`xonsh`/`elvish`, versioned/alias python `pypy`/`pypy3`/`ipython`/
+ * `ipython3` (`python3.N`/`pypy3.N` arrive via the prefix rule below, not
+ * the list: `pypy3.10` is a real versioned binary name in official pypy
+ * distributions, `ipython3` a real alias binary on Debian/Ubuntu), JVM
+ * runners `java` (`-jar` executes arbitrary bytecode) and `jshell`
+ * (interactive eval loop), and the
+ * destructive-file-op heads `shred`/`truncate`/`unlink` (no writer need:
+ * the writer has `rm` for deliberate deletions; these bypass that rule's
+ * allow legs) plus `dd` (disk destroyer; `of=` writes raw — whole-head
+ * deny, no writer need). */
 const SHELL_INTERPRETER_HEADS: readonly string[] = [
   "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3",
   "node", "deno", "bun", "perl", "ruby", "php", "lua", "env",
@@ -114,12 +132,50 @@ const SHELL_INTERPRETER_HEADS: readonly string[] = [
   "cmd", "powershell", "pwsh", "wmic", "cscript",
   "uv", "uvx", "r", "rscript", "julia", "rake", "csh", "tcsh",
   "awk", "gawk", "mawk", "nawk", "osascript", "expect",
+  "tclsh", "wish", "swift", "go", "groovy", "scala", "kotlin",
+  "clojure", "clj", "dart", "crystal", "elixir", "erl", "octave",
+  "sbcl", "guile", "racket", "raku", "ghci", "runghc", "stack",
+  "busybox", "rbash", "nu", "xonsh", "elvish",
+  "pypy", "pypy3", "ipython", "ipython3",
+  "java", "jshell",
+  "shred", "truncate", "unlink", "dd",
 ];
+/** Versioned-python prefix (dispatch-5wk): `python3.N` / `pypy3.N` for any N. Decision:
+ * prefix match, not enumeration — future-proof (`python3.14`, `pypy3.10`, …)
+ * with no list churn, and fail-closed on any version suffix. Shape:
+ * `(python|pypy)3.` + digit, checked against the already-lowercased head AND the
+ * 7xo basename (`/usr/bin/python3.11` denies). Plain `python`/`python3`
+ * stay exact-listed above; `pypy`/`pypy3`/`ipython`/`ipython3` are exact-listed too
+ * (unversioned heads and the `ipython3` alias sibling: a real binary on Debian/Ubuntu,
+ * not a versioned form, so no pattern covers it). */
+function isVersionedPythonHead(head: string): boolean {
+  return /^(python|pypy)3\.\d/.test(head);
+}
+/** Dashed git multi-call forms (dispatch-5wk Horowitz re-review blocker):
+ * bare/pathed heads matching `/^git-/` (`git-clean`, `git-receive-pack`,
+ * `git-upload-pack`, `git-upload-archive`, `git-shell`, …) deny
+ * interpreter-tier. On this box the git-core `git-*` entries are symlinks
+ * to the git multi-call binary, which dispatches on argv[0] to the
+ * `clean`/`receive-pack`/… builtin — so `git-clean -fdx` RUNS while the
+ * `head === "git"` gate never sees it. Checked against the
+ * already-lowercased head AND the 7xo basename (absolute-path CLT
+ * `.../git-core/git-clean` denies; uppercase `GIT-CLEAN` composes via the
+ * lowercase-first normalization). Zero writer need: dashed forms are
+ * script/harness invocation, never interactive use. Known over-deny
+ * (fail-closed): `git-clean --help` is benign but denies either way. */
+function isDashedGitHead(head: string): boolean {
+  return /^git-/.test(head);
+}
 /** Symlink/traversal escapes and sensitive roots (F2 §2.5). */
 const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!null)/i;
-/** Flags that smuggle execution or config into read-only git forms. */
+/** Flags that smuggle execution or config into read-only git forms.
+ * Dispatch-5wk adds `delete` (uyu residual `find -delete`: bulk delete
+ * alongside `-exec`/`-execdir`; matches `-delete` and `--delete`); the
+ * Horowitz re-review adds `config-env` (real git >=2.31 global option the
+ * bare `config` alternative misses — `config` there is followed by `-`,
+ * not `=`/end; listed before `config` so the longer form matches). */
 const SHELL_DANGEROUS_FLAG_RE =
-  /^--?(upload-pack|receive-pack|execdir|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok|no-preserve-root)(=|$)/;
+  /^--?(upload-pack|receive-pack|execdir|exec|config-env|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok|no-preserve-root|delete)(=|$)/;
 
 /**
  * Read-only allowlist heads (permissions.md §2.5 gap-shell): git metadata
@@ -215,7 +271,18 @@ function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | n
   return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
 }
 
-/** Package-runner heads with no read-only leg: never shell (writer included). */
+/** Package-runner heads with no read-only leg: never shell (writer included).
+ * Dispatch-5wk sweep (Horowitz uw1 Q4 + uyu residuals, fail-closed — no
+ * writer need found for any of these; the writer edits code and runs
+ * project tests): execution wrappers `nohup`/`timeout`/`nice`/`setsid`/
+ * `stdbuf` (detach/reorder execution around an arbitrary command) and
+ * `screen`/`tmux`/`script` (terminal multiplexers; `script -c` re-invokes a
+ * shell); remote/transport `ssh`/`scp`/`sftp`/`rsync` (`-e` smuggles a
+ * shell)/`telnet`, container/orchestration `docker`/`podman`/`kubectl`/
+ * `nerdctl` (container escape tier), `launchctl` (service control),
+ * `open` (macOS app launch — same tier as `osascript`); writer
+ * package-runner tier `brew`/`gem`/`pip`/`pip3`/`cargo` (same rationale as
+ * the listed `npm`/`npx`: install-and-execute, no writer need). */
 const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "bunx",
   "npm",
@@ -229,6 +296,30 @@ const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "just",
   "nix",
   "coffee",
+  "nohup",
+  "timeout",
+  "nice",
+  "setsid",
+  "stdbuf",
+  "screen",
+  "tmux",
+  "script",
+  "ssh",
+  "scp",
+  "sftp",
+  "rsync",
+  "telnet",
+  "docker",
+  "podman",
+  "kubectl",
+  "nerdctl",
+  "launchctl",
+  "open",
+  "brew",
+  "gem",
+  "pip",
+  "pip3",
+  "cargo",
 ];
 
 /** Head comparison normalizes to lowercase (dispatch-uw1): on
@@ -395,7 +486,14 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
       return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
     }
   }
-  if (SHELL_INTERPRETER_HEADS.includes(head) || SHELL_INTERPRETER_HEADS.includes(base)) {
+  if (
+    SHELL_INTERPRETER_HEADS.includes(head) ||
+    SHELL_INTERPRETER_HEADS.includes(base) ||
+    isVersionedPythonHead(head) ||
+    isVersionedPythonHead(base) ||
+    isDashedGitHead(head) ||
+    isDashedGitHead(base)
+  ) {
     return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
   }
   if (shellPolicy === "typed-tools-only") {
@@ -433,6 +531,27 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   // seeker/expert already denied UNCLASSIFIABLE, dispatcher TYPED-ONLY.
   const destructive = shellDestructiveVerdict(argv);
   if (destructive !== null) return destructive;
+  // Dispatch-5wk: `git clean` (any flags) denies for the writer — wholesale
+  // untracked wipe; the writer has `rm` for deliberate deletions, so no
+  // writer need exists. Decision: deny the subcommand entirely (not a flag
+  // pattern: `-f`/`-d`/`-x` are ordinary flags elsewhere — `-d` is a safe
+  // `ls` letter — so flag-scoping would either over-deny globally or invite
+  // `-fd`-bundle evasion). Horowitz follow-up: git global options can sit
+  // between the head and the subcommand (`git -C . clean`, `git --no-pager
+  // clean`), and the tokenizer never strips quotes (`git "clean"`), so the
+  // check scans EVERY argv token (quote-stripped via stripOuterQuotes) for
+  // exactly `clean` instead of testing argv[1]. Known over-deny
+  // (fail-closed, F-4 precedent): a path operand literally named `clean`
+  // (`git add clean`) denies too: documented, not a defect.
+  // Seeker/expert already deny UNCLASSIFIABLE
+  // (`clean` is not an allowlisted git subcommand), dispatcher TYPED-ONLY,
+  // so this writer-reached-only check causes no seat drift. Basename leg
+  // per the 7xo deny-side convention (`/usr/bin/git clean -fdx` denies).
+  if (head === "git" || base === "git") {
+    if (argv.slice(1).some((token) => stripOuterQuotes(token) === "clean")) {
+      return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
+    }
+  }
   for (const token of argv.slice(1)) {
     if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
       return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
