@@ -231,6 +231,20 @@ function shellHead(argv: readonly string[]): string {
   return (argv[0] ?? "").trim().toLowerCase();
 }
 
+/** Basename of a normalized head (`/bin/sh` -> `sh`, `sh` -> `sh`).
+ * Dispatch-7xo: absolute-path invocation (`/bin/sh evil.sh`) must hit the
+ * same deny lists as the bare head. Checked ONLY against the deny lists
+ * (interpreter + writer extra-denied): the allowlist lookup stays full-head
+ * exact, so `/bin/cat README.md` still denies for read-only seats instead
+ * of expanding their allow surface (fail-open direction). Likewise the
+ * writer runner allowance stays exact-head: `/abs/path/bun test` skips the
+ * runner rule and then denies (fail-closed; the writer runs plain
+ * `bun test`) — basename `bun`/`bunx` hit the deny lists below. */
+function shellHeadBasename(head: string): string {
+  const slash = head.lastIndexOf("/");
+  return slash >= 0 ? head.slice(slash + 1) : head;
+}
+
 function tokenizeSegment(segment: string): readonly string[] {
   return segment.trim().split(/\s+/).filter((t) => t.length > 0);
 }
@@ -253,14 +267,18 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   const argv = tokenizeSegment(segment);
   const head = shellHead(argv);
   if (head.length === 0) return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
+  // Dispatch-7xo: the basename hits the deny lists too (`/bin/sh` -> `sh`),
+  // while the runner allowance above and the allowlist below stay full-head
+  // exact (rationale on shellHeadBasename).
+  const base = shellHeadBasename(head);
   if (shellPolicy === "broader-shell") {
     const runnerVerdict = writerTestRunnerVerdict(argv);
     if (runnerVerdict !== undefined) return runnerVerdict;
-    if (WRITER_EXTRA_DENIED_HEADS.includes(head)) {
+    if (WRITER_EXTRA_DENIED_HEADS.includes(head) || WRITER_EXTRA_DENIED_HEADS.includes(base)) {
       return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
     }
   }
-  if (SHELL_INTERPRETER_HEADS.includes(head)) {
+  if (SHELL_INTERPRETER_HEADS.includes(head) || SHELL_INTERPRETER_HEADS.includes(base)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
   }
   if (shellPolicy === "typed-tools-only") {
