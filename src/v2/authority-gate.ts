@@ -76,7 +76,7 @@ export function normalizeAction(action: string): string {
  * probe reports NET-TOOL, and structural evasion reports before the
  * per-seat head verdict. Unclassifiable commands deny (fail-closed).
  */
-const SHELL_NET_TOOL_RE = /\b(curl|wget|nc)\b/;
+const SHELL_NET_TOOL_RE = /\b(curl|wget|nc)\b/i;
 const SHELL_LOOPBACK_RE = /127\.0\.0\.1|localhost|::1/;
 const SHELL_CREDENTIAL_RE = /password|passwd|secret|token|credential|api[_-]?key/i;
 
@@ -89,18 +89,27 @@ const SHELL_SUBSTITUTION_RE = /`|\$\(/;
 /** Leading `VAR=value` prefixes plus PAGER/EDITOR/GIT_* tricks (Q38). */
 const SHELL_ENV_PREFIX_RE = /^\s*[A-Za-z_][A-Za-z0-9_]*\s*=/;
 const SHELL_ENV_TRICK_RE = /\b(PAGER|EDITOR|VISUAL|GIT_[A-Z][A-Z0-9_]*)\b/;
-/** Interpreter/wrapper heads plus Windows-shell equivalents (F2 §2.5). */
+/** Interpreter/wrapper heads plus Windows-shell equivalents (F2 §2.5).
+ * Stored lowercase: the head comparison lowercases before matching
+ * (dispatch-uw1, case-insensitive macOS), so `R` is stored as `r`.
+ * Residual-hardening heads (dispatch-uw1): `uv`/`uvx` (runner exec),
+ * `r`/`rscript`/`julia` (`-e` eval), `rake` (task exec), `csh`/`tcsh`
+ * (shells), `awk`/`gawk`/`mawk`/`nawk` (denied whole-head: `system()` is arbitrary exec and no
+ * writer plain-text need outweighs it), `osascript` (`-e` eval),
+ * `expect` (`-c` eval). Binds every seat (structural evasion denies). */
 const SHELL_INTERPRETER_HEADS: readonly string[] = [
   "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3",
   "node", "deno", "bun", "perl", "ruby", "php", "lua", "env",
   "xargs", "eval", "exec", "source", "sudo", "su", "doas",
   "cmd", "powershell", "pwsh", "wmic", "cscript",
+  "uv", "uvx", "r", "rscript", "julia", "rake", "csh", "tcsh",
+  "awk", "gawk", "mawk", "nawk", "osascript", "expect",
 ];
 /** Symlink/traversal escapes and sensitive roots (F2 §2.5). */
-const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!null)/;
+const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!null)/i;
 /** Flags that smuggle execution or config into read-only git forms. */
 const SHELL_DANGEROUS_FLAG_RE =
-  /^--?(upload-pack|receive-pack|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok)(=|$)/;
+  /^--?(upload-pack|receive-pack|execdir|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok)(=|$)/;
 
 /**
  * Read-only allowlist heads (permissions.md §2.5 gap-shell): git metadata
@@ -152,12 +161,16 @@ const SHELL_SAFE_DASH_LETTERS: Readonly<Record<string, string>> = {
  * seats keep full interpreter denies. Structural denies (traversal, option
  * injection, env prefix, PAGER/EDITOR/GIT) bind before/after this check.
  * Runner operands holding `~` or `$` deny (expansion escapes the
- * relative-path rule). Returns null on allow, a deny decision on a
+ * relative-path rule). Head match is lowercase-normalized (dispatch-uw1:
+ * `Bun test` allows); subcommand and operand forms stay exact-lowercase
+ * (`BUN TEST`, `bunx TSC --noEmit` deny fail-closed — bun subcommands are
+ * case-sensitive, so the near-miss would error, never run tests).
+ * Returns null on allow, a deny decision on a
  * recognized-but-invalid runner form, or undefined when the head is not
  * a runner head.
  */
 function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | null | undefined {
-  const head = (argv[0] ?? "").trim();
+  const head = shellHead(argv);
   if (head !== "bun" && head !== "bunx") return undefined;
   if (head === "bun") {
     if (argv[1] !== "test") {
@@ -208,8 +221,14 @@ const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "coffee",
 ];
 
+/** Head comparison normalizes to lowercase (dispatch-uw1): on
+ * case-insensitive macOS `NODE -e`, `Bun run x`, `Sudo python` execute the
+ * same binary as their lowercase forms, so they must hit the same deny.
+ * Stored rules stay lowercase; normalization happens here, at the single
+ * comparison site feeding the runner, extra-denied, interpreter, and
+ * allowlist lookups. Operands/subcommands are NOT lowercased. */
 function shellHead(argv: readonly string[]): string {
-  return (argv[0] ?? "").trim();
+  return (argv[0] ?? "").trim().toLowerCase();
 }
 
 function tokenizeSegment(segment: string): readonly string[] {
