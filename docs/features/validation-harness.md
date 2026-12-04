@@ -121,7 +121,10 @@ Not in this feature:
   traceable row-by-row to requirement IDs, but NOT claimed as automated.
   The coverage-mapping table (requirement ID → suite item or
   acceptance-matrix row) is a section 7 engineering shape. (F13-Q2 Agreed
-  2026-09-23.)
+  2026-09-23.) Advisory status: the coverage-mapping table (and the
+  slice-coverage index files asserting it) are advisory only, not coverage
+  evidence — the named tests and scenarios are the evidence; no enforcement
+  may rest on the index alone. (dispatch-10p, 2026-12-04.)
 
 ### 2.3 S-suite failure-path suite (Q20 + tgo-uz53)
 

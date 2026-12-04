@@ -406,7 +406,7 @@ describe("F5 pre-launch guards: outage, authority, envelope", () => {
   });
 });
 
-describe("dispatch_task tool: the live path consults the session map", () => {
+describe("dispatch_task tool: the live path enforces the SD-01 plan-gate before the session map", () => {
   function dispatcherCtx(cwd: string): ExtensionContext {
     return {
       mode: "tui", cwd, hasUI: false,
@@ -420,24 +420,30 @@ describe("dispatch_task tool: the live path consults the session map", () => {
     return res.content[0]?.text ?? "";
   }
 
-  it("a valid recorded session continues through dispatch_task with the reuse notice", async () => {
+  it("a not-revert-clean touch set raises tiny to standard and parks for the combined approval (F3-SD-01)", async () => {
     const ledger = createDelegateLedger();
     recordSessionEntry(ledger, "t-live", partial());
     const runner = scripted([{ code: 0, out: REPORT, err: "" }]);
     const tool = buildDispatchTaskTool({ runner, ledger, handles: new Map() , ledgerFile: null });
+    // Fixture name stays untracked on purpose: the live git probe reads
+    // not-revert-clean, so the F3-TIER-01 raise fires deterministically in
+    // any tree state (a tracked touch set would flip with local edits).
     const res = await runTool(tool, {
       seat: "seeker", taskId: "t-live", objective: "read the named file and report",
-      touchSet: "package.json", requirements: "bounded snippet", evidence: "file bytes",
+      touchSet: "dispatch-f5-untracked-fixture.txt", requirements: "bounded snippet", evidence: "file bytes",
       tier: "tiny", specRevision: "spec-r1",
       compact: {
-        revision: "spec-r1", intent: "read the named file and report", boundaries: "touches package.json only",
+        revision: "spec-r1", intent: "read the named file and report", boundaries: "touches dispatch-f5-untracked-fixture.txt only",
         acceptance: "report carries STATUS/CHANGES/VERIFIED/GAPS",
         tinyJustification: "bounded-touch-set named file; explicit-transformation read; reversibility revert-clean; deterministic-verification report sections",
         beadsLink: "dispatch-10p",
       },
     }, dispatcherCtx("/Users/ryan/opencode/dispatch"));
-    assert.match(res, /^ok: dispatch_task t-live/);
-    assert.match(res, /reuse: continuing prior session/);
-    assert.equal(runner.calls, 1);
+    // The plan-gate fires before the session-map consult: the recorded
+    // session never resumes, nothing spawns.
+    assert.match(res, /^park: dispatch_task t-live not launched/);
+    assert.match(res, /F3-SD-01/);
+    assert.match(res, /tier raised tiny to standard/);
+    assert.equal(runner.calls, 0);
   });
 });

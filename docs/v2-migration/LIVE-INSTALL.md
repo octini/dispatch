@@ -50,7 +50,8 @@ since boot.
 - PATH shim (pre-existing symlink, untouched): `~/.local/bin/dispatch-live`
 - Host binary: `/Users/ryan/opencode/dispatch-live/artifacts/cli-darwin-arm64-2.3.0/bin/opencode`
 - Deps: `/Users/ryan/opencode/dispatch-live/deps/dispatch-dist` (44 files,
-  `diff -r` identical to `dispatch/dist/v2` at install time),
+  `diff -r` identical to `dispatch/dist/v2` at install time) plus the
+  dist-root closure at `deps/` (see Deploy),
   `deps/dispatch-adapter`, `deps/node_modules`
 - Config: `/Users/ryan/opencode/dispatch-live/config/opencode.json`
   (agents merged: dispatcher default, writer, seeker, expert)
@@ -60,6 +61,51 @@ since boot.
   `state/`, `tmp/`); `debug paths` confirms, HOME stays `/Users/ryan`
 - Ownership: `/Users/ryan/opencode/dispatch-live/OWNERSHIP.marker`
   (uid 501 ryan, host-pin 2.3.0, service-port 49377)
+
+## Deploy (dispatch-8zr, two targets, no manual closure step)
+
+`npm run build` output is deploy-complete: `tsc` emits the V2 bundle at
+`dist/v2/` and the session-bootstrap closure at the dist root, and the
+`postbuild` check (`scripts/check-dist-closure.mjs`) fails the build if any
+closure file is missing. Deploy copies two targets (paths below use the
+2.4.4 root; the 2.3.0 rollback root is untouched). `dist/` = the repo
+checkout; `deps/` = the live root's deps dir — no single cwd satisfies
+the cp/diff commands below, so path both sides explicitly (e.g. checkout
+cwd + absolute live-root deps path):
+
+```sh
+# Target 1 — V2 bundle
+cp -f dist/v2/* deps/dispatch-dist/
+# Target 2 — dist-root closure (transitive imports of ../pi-bootstrap.js
+# from dist/v2/session-bootstrap.js)
+cp -f dist/pi-bootstrap.js dist/prompt.js dist/seat-models.js dist/tool-surface.js deps/
+cp -f dist/seats/*.js deps/seats/
+cp -f dist/bootstrap/index.js deps/bootstrap/
+```
+
+Verify before restart:
+
+```sh
+diff -r dist/v2 deps/dispatch-dist  # identical
+for f in pi-bootstrap.js prompt.js seat-models.js tool-surface.js; do diff -q dist/$f deps/$f; done
+diff -rq dist/seats deps/seats --exclude='*.d.ts'       # .js identical (.d.ts not deployed)
+diff -q dist/bootstrap/index.js deps/bootstrap/index.js
+node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
+```
+
+No manual closure step: the nine files above are exactly the postbuild
+closure set — if the build passes, the copy list is complete. Never copy
+`dist/v2` alone; the adapter fails to load (97/1) without the deps-root
+closure. `cp -f` never removes renamed/removed modules from
+deps/dispatch-dist — `diff -r` reports them as extras; delete any
+diff-reported extra file on the deps side.
+
+Verify after restart (the one verify that catches the incident class —
+adapter-load failure):
+
+```sh
+dispatch-live api plugin.list  # expect 106 total / 0 failed, dispatch active (2.4.4 state)
+```
 
 ## Wrapper usage
 

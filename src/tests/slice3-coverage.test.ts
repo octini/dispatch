@@ -1,5 +1,6 @@
 // Slice 3 rule-coverage index: every F10/F15 rule maps to >=1 test.
 // This file asserts the index is complete; the named tests hold the behavior.
+// Record: this index is NOT coverage evidence; the named tests are.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 

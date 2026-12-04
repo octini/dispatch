@@ -1640,3 +1640,7 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 ## 2.4.4 upgrade wave (2026-12-04, issue dispatch-90x)
 
 - 2026-12-04 — Upgrade wave 2.3.0→2.4.4 completed: approval authority redesigned to single-base resolution (session location.directory — verified structurally against host source v2.4.4) after Horowitz found the parent-walk unsound (off-joint approvals); three review rounds; approve now requires absolute paths; user authed the new root.
+
+## Coverage index advisory status (2026-12-04, rider dispatch-10p)
+
+- 2026-12-04 — The rule-coverage index (slice-coverage index files; the F13-VH-02 coverage-mapping table in `docs/features/validation-harness.md` §2.2) is ADVISORY, not coverage evidence: the record line is prose-only ("this index is NOT coverage evidence; the named tests are"), acceptable as advisory with no enforcement required (band residual R4). No enforcement may rest on the index alone; the named tests and scenarios are the evidence.
