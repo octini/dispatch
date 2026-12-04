@@ -115,7 +115,9 @@ import type { MemoryGrantRegistry } from "./task-registry.js";
 export interface DispatchHostContext {
   readonly appVersion: string | undefined;
   onShellCreateBefore(listener: (event: ShellCreateEvent) => void): Promise<void> | void;
-  onPermissionEvaluate(listener: (event: PermissionEvaluateEvent) => void): Promise<void> | void;
+  onPermissionEvaluate(
+    listener: (event: PermissionEvaluateEvent) => void | Promise<void>,
+  ): Promise<void> | void;
   onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): Promise<void> | void;
   appendDecisionLog(line: string): void;
   /** Host tool registration (`ctx.tool.transform`): receives a callback
@@ -175,6 +177,12 @@ export interface HostSessionInfo {
   readonly agent?: string;
   /** Project root for automatic first-session bootstrap (`session.created`). */
   readonly directory?: string;
+  /** Evaluate base (revision round 3): the host's `info.location.directory`
+   * for this session — the field the host relativizes edit resources
+   * against. The adapter maps it from `session.get`; the gate resolves
+   * relative wanted against exactly this single base (fail-closed when
+   * absent). */
+  readonly projectDirectory?: string;
   readonly outcome?: HostSessionOutcome;
   readonly time?: { readonly busy?: number; readonly idle?: number };
 }
@@ -228,16 +236,44 @@ function toolExecuteResources(input: Record<string, unknown>): string[] {
   return out;
 }
 
-function decidePermission(
+/** Async capability (dispatch-90x revision): the host permission hook
+ * supports `Promise<void>` listeners (Hooks<PermissionHooks> =
+ * `(input) => Promise<void> | void`, so the host awaits the verdict).
+ * At evaluate time, read the evaluating session's project directory
+ * (`info.location.directory` via getSession) and bind it as
+ * `projectDirectory`: relative wanted resources resolve against exactly
+ * this single base before the exact approval compare (adapter maps
+ * `info.location.directory`; `directory` stays the session cwd). Fail
+ * closed when absent/unresolvable — the gate denies relative wanted
+ * without a project directory. */
+async function decidePermission(
   event: PermissionEvaluateEvent,
   registry: GrantRegistry,
   workspaceRoot: string,
-): AuthorityDecision {
+  getSession?: DispatchHostContext["getSession"],
+): Promise<AuthorityDecision> {
+  let projectDirectory: string | undefined;
+  if (typeof getSession === "function" && typeof event.sessionID === "string") {
+    try {
+      const info = await getSession({ sessionID: event.sessionID });
+      if (
+        info !== undefined &&
+        info !== null &&
+        typeof (info as HostSessionInfo).projectDirectory === "string" &&
+        ((info as HostSessionInfo).projectDirectory as string).length > 0
+      ) {
+        projectDirectory = (info as HostSessionInfo).projectDirectory;
+      }
+    } catch {
+      projectDirectory = undefined;
+    }
+  }
   const query: AuthorityQuery = {
     sessionID: event.sessionID,
     agent: event.agent,
     action: event.action,
     resources: event.resources,
+    ...(projectDirectory !== undefined ? { projectDirectory } : {}),
   };
   return evaluateAuthority(query, registry, workspaceRoot);
 }
@@ -852,9 +888,9 @@ export async function setupDispatchPlugin(
   });
   log("shell.hook.registered", { hook: "create.before" });
 
-  await ctx.onPermissionEvaluate((event) => {
+  await ctx.onPermissionEvaluate(async (event) => {
     try {
-      const decision = decidePermission(event, registry, workspaceRoot);
+      const decision = await decidePermission(event, registry, workspaceRoot, ctx.getSession);
       event.effect = decision.effect;
       if (decision.reason !== undefined) event.message = decision.reason;
       log("permission.evaluate", {

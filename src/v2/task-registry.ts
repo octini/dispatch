@@ -16,14 +16,30 @@
 export interface ApprovalRecord {
   readonly approvalId: string;
   readonly action: string;
-  /** Workspace-relative resource paths this approval covers. */
+  /** Normalized absolute resource paths this approval covers (exact-match).
+   * Relative stored records never match: the gate resolves wanted against
+   * the single project base (always absolute) before the exact compare, so
+   * a relative stored string can never equal a resolved wanted; approve
+   * refuses relative input, so stored is absolute by construction
+   * (revision round 3). */
   readonly resources: readonly string[];
   readonly issuedBy: "dispatcher" | "user";
   readonly issuedAt: string;
-  /** Absent expiry = session-scoped (default); Allow-forever is never issued. */
+  /** Absent expiry = session-scoped (default); Allow-forever is never issued.
+   * Session-scoping is enforced by single-base exact matching in the
+   * authority gate (revision round 3): a relative wanted resource resolves
+   * against the evaluating session's project directory
+   * (`info.location.directory`) before the exact compare, so a
+   * cross-project reuse resolves differently and denies. Legacy
+   * relative-stored records never match (resolved wanted is absolute).
+   * The `issuedSessionID` below is audit hygiene only — the absolute path
+   * is the binding. */
   readonly expiresAt: string | undefined;
   readonly consumedAt: string | undefined;
   readonly revokedAt: string | undefined;
+  /** Issuing session (hygiene + chain-scoping fallback support).
+   * Optional for snapshot v1 compatibility; absent on pre-revision records. */
+  readonly issuedSessionID?: string | undefined;
 }
 
 export interface GrantStoreSnapshot {
@@ -47,9 +63,34 @@ function isLive(record: MutableApproval, now: number): boolean {
   return true;
 }
 
+export function normalizeResourcePath(resource: string): string {
+  let normalized = resource;
+  if (normalized.startsWith("file://")) normalized = normalized.slice("file://".length);
+  normalized = normalized.replace(/\/{2,}/g, "/");
+  if (normalized.length > 1) normalized = normalized.replace(/\/+$/, "");
+  return normalized;
+}
+
+/** Exact-match cover check (dispatch-90x revision round 3: both suffix arms
+ * REMOVED, single project base, approve requires absolute input).
+ * Q1 cross-project authority leak: the prior suffix match let approval
+ * `/projectA/src/file.ts` authorize evaluate `src/file.ts` in a `/projectB`
+ * session. The gate resolves relative wanted resources against the
+ * evaluating session's project directory (`info.location.directory`, via
+ * getSession) before this exact compare, so cross-project reuse resolves
+ * differently and denies. The reverse arm (relative stored covering
+ * absolute wanted) is likewise removed, and the direct relative==relative
+ * match is gone: resolved wanted is always absolute, so relative stored
+ * can never equal it. Q2 showed a relative `AGENTS.md` approval authorizing
+ * absolute protected writes in any project. All directions deny unless
+ * normalized exact-equal. */
+function resourceCovers(stored: string, wanted: string): boolean {
+  return normalizeResourcePath(stored) === normalizeResourcePath(wanted);
+}
+
 function covers(record: MutableApproval, action: string, resources: readonly string[]): boolean {
   if (record.action !== action) return false;
-  return resources.every((r) => record.resources.includes(r));
+  return resources.every((wanted) => record.resources.some((stored) => resourceCovers(stored, wanted)));
 }
 
 /** In-memory registry; persistence binds via snapshot/restore below with
@@ -63,6 +104,7 @@ export class MemoryGrantRegistry implements GrantRegistry {
     resources: readonly string[],
     issuedBy: "dispatcher" | "user",
     expiresAt?: string,
+    issuedSessionID?: string,
   ): ApprovalRecord {
     this.counter += 1;
     const record: MutableApproval = {
@@ -74,6 +116,7 @@ export class MemoryGrantRegistry implements GrantRegistry {
       expiresAt,
       consumedAt: undefined,
       revokedAt: undefined,
+      ...(issuedSessionID !== undefined ? { issuedSessionID } : {}),
     };
     this.records.set(record.approvalId, record);
     return record;
@@ -127,8 +170,9 @@ export function issueApproval(
   resources: readonly string[],
   issuedBy: "dispatcher" | "user",
   expiresAt?: string,
+  issuedSessionID?: string,
 ): ApprovalRecord {
-  return registry.issue(action, resources, issuedBy, expiresAt);
+  return registry.issue(action, resources, issuedBy, expiresAt, issuedSessionID);
 }
 
 /** Dispatch-owned persistence binding: caller owns the bytes (file I/O

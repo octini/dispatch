@@ -161,7 +161,7 @@ describe("dispatch-xym TOOLS: caller authority", () => {
     assert.equal(completeOut["completed"], true);
     const approveOut = JSON.parse(
       (await byName(defs, "approve").execute(
-        { action: "edit", resources: ["hello.txt"] },
+        { action: "edit", resources: ["/workspace/hello.txt"] },
         CTX,
       )).content,
     ) as Record<string, unknown>;
@@ -384,17 +384,75 @@ describe("dispatch-xym TOOLS: approve", () => {
     const defs: DispatchToolDefinition[] = [];
     registerDispatchTools({ add: (d) => void defs.push(d) }, { grants });
     const out = await byName(defs, "approve").execute(
-      { action: "edit", resources: ["hello.txt"], issuedBy: "user" },
+      { action: "edit", resources: ["/workspace/hello.txt"], issuedBy: "user" },
       CTX,
     );
     const payload = JSON.parse(out.content) as {
       approved: boolean;
-      record: { approvalId: string; issuedBy: string };
+      record: { approvalId: string; issuedBy: string; issuedSessionID?: string };
     };
     assert.equal(payload.approved, true);
     assert.ok(payload.record.approvalId.length > 0);
     assert.equal(payload.record.issuedBy, "dispatcher");
-    assert.notEqual(grants.findLiveApproval("edit", ["hello.txt"]), undefined);
+    assert.notEqual(grants.findLiveApproval("edit", ["/workspace/hello.txt"]), undefined);
+  });
+
+  it("approve refuses relative resources with instruction (revision round 3)", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { grants });
+    const refused = JSON.parse(
+      (
+        await byName(defs, "approve").execute(
+          { action: "edit", resources: ["hello.txt"] },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal(refused["approved"], false);
+    assert.equal(refused["reason"], "APPROVAL-RELATIVE-RESOURCE");
+    assert.equal(typeof refused["hint"], "string");
+    // Nothing stored: no phantom approval left behind.
+    assert.equal(grants.findLiveApproval("edit", ["hello.txt"]), undefined);
+    // Mixed absolute+relative refuses as well.
+    const mixed = JSON.parse(
+      (
+        await byName(defs, "approve").execute(
+          { action: "edit", resources: ["/workspace/ok.txt", "rel.txt"] },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal(mixed["approved"], false);
+    assert.equal(mixed["reason"], "APPROVAL-RELATIVE-RESOURCE");
+    // file://-prefixed absolute input normalizes and stores absolute.
+    const fileUri = JSON.parse(
+      (
+        await byName(defs, "approve").execute(
+          { action: "edit", resources: ["file:///workspace/ok.txt"] },
+          CTX,
+        )
+      ).content,
+    ) as { approved: boolean; record: { resources: string[] } };
+    assert.equal(fileUri.approved, true);
+    assert.deepEqual(fileUri.record.resources, ["/workspace/ok.txt"]);
+  });
+
+  it("approve binds the issuing session (dispatch-90x revision hygiene)", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { grants });
+    const out = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/work/projA/src/file.ts"] },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as {
+      approved: boolean;
+      record: { approvalId: string; issuedSessionID?: string; resources: string[] };
+    };
+    assert.equal(payload.approved, true);
+    assert.equal(payload.record.issuedSessionID, "parent-1");
+    assert.deepEqual(payload.record.resources, ["/work/projA/src/file.ts"]);
   });
 
   it("bad requests and unbound kernels refuse without throwing", async () => {
@@ -544,5 +602,29 @@ describe("dispatch-cus TOOLS: delegate two-step protocol language", () => {
     assert.match(desc, /verbatim/, "prefix must be verbatim");
     assert.match(desc, /without the delegation token is refused/, "bare subagent refused");
     assert.match(desc, /DELEG-NO-IDENTITY/, "names the refusal tag");
+  });
+});
+
+describe("dispatch-90x TOOLS: delegate omissions optional", () => {
+  // fix3 stalled 33 min: the first dispatch_delegate call omitted `omissions`
+  // and the host schema rejected it. The schema no longer requires it and
+  // absence coerces to [] in delegationEnvelopeFromInput.
+  it("delegate input schema does not require omissions", () => {
+    const { defs } = registered();
+    const schema = byName(defs, "delegate").input as { required?: unknown };
+    assert.ok(Array.isArray(schema.required), "schema carries required");
+    assert.ok(!(schema.required as string[]).includes("omissions"), "omissions not required");
+  });
+
+  it("delegate executes without omissions and stores []", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    const input = envelope();
+    delete input["omissions"];
+    const out = await byName(defs, "delegate").execute(input, CTX);
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    assert.deepEqual(delegation.getIntent("del-1")?.envelope.omissions, []);
   });
 });

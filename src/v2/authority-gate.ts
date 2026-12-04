@@ -12,7 +12,7 @@
 
 import path from "node:path";
 import { DISPATCH_SEATS, type SeatShellPolicy } from "./seats.js";
-import type { GrantRegistry } from "./task-registry.js";
+import { normalizeResourcePath, type GrantRegistry } from "./task-registry.js";
 
 export type AuthorityEffect = "allow" | "deny";
 
@@ -21,6 +21,13 @@ export interface AuthorityQuery {
   readonly agent: string;
   readonly action: string;
   readonly resources: readonly string[];
+  /** Evaluate base (revision round 3): the evaluating session's
+   * `info.location.directory` (resolved via getSession at evaluate time) —
+   * the field the host relativizes edit resources against. Relative wanted
+   * resources resolve against exactly this single base before the exact
+   * approval compare. Absent + relative wanted fails closed
+   * (G3-NO-APPROVAL). Legacy relative-stored records never match. */
+  readonly projectDirectory?: string | undefined;
 }
 
 export interface AuthorityDecision {
@@ -349,6 +356,106 @@ export function isProtectedPath(workspaceRelativePath: string): boolean {
   );
 }
 
+/** Workspace-relative candidate check: exact/prefix (existing) plus
+ * any-depth suffix for the AGENTS.md chain and directory protections.
+ * Deny-more is the safe direction (fail-closed floor). */
+function isProtectedCandidate(workspaceRelative: string): boolean {
+  const trimmed =
+    workspaceRelative.length > 1 ? workspaceRelative.replace(/\/+$/, "") : workspaceRelative;
+  if (isProtectedPath(workspaceRelative) || isProtectedPath(trimmed)) return true;
+  if (trimmed === "AGENTS.md" || trimmed.endsWith("/AGENTS.md")) return true;
+  for (const p of PROTECTED_PATH_DEFAULTS) {
+    const pt = p.length > 1 ? p.replace(/\/+$/, "") : p;
+    if (trimmed === pt) return true;
+    if (trimmed.endsWith(`/${pt}`)) return true;
+    if (pt.length > 0 && trimmed.includes(`/${p}`)) return true;
+    if (pt === "credentials") {
+      if (trimmed.endsWith("/credentials") || trimmed.includes("/credentials/")) return true;
+    }
+  }
+  return false;
+}
+
+/** Absolute-path floor check independent of the workspace root
+ * (defense-in-depth for absolute wanted resources outside the root). */
+function isProtectedAbsolute(absolutePath: string): boolean {
+  const segs = absolutePath.split("/").filter((s) => s.length > 0);
+  for (let i = 0; i < segs.length; i++) {
+    const rest = segs.slice(i).join("/");
+    if (rest === "AGENTS.md") return true;
+    if (rest === ".git" || rest.startsWith(".git/")) return true;
+    if (rest === ".opencode/plugins" || rest.startsWith(".opencode/plugins/")) return true;
+    if (rest === ".agents" || rest.startsWith(".agents/")) return true;
+    if (rest === "node_modules" || rest.startsWith("node_modules/")) return true;
+    if (rest === "credentials" || rest.startsWith("credentials/")) return true;
+  }
+  return false;
+}
+
+/** Protected-floor check covering absolute-form wanted resources
+ * (dispatch-90x Q2). Relative candidates check directly (plus AGENTS.md
+ * any-depth suffix); absolute candidates resolve to workspace-relative
+ * via the workspace root (and via the project directory when available)
+ * and also check absolute segments, so `.../AGENTS.md` denies even with
+ * a live approval, regardless of match direction. */
+export function isProtectedResource(
+  resource: string,
+  workspaceRoot: string,
+  projectDirectory?: string | undefined,
+): boolean {
+  const normalized = normalizeResourcePath(resource);
+  if (!path.isAbsolute(normalized)) {
+    if (isProtectedCandidate(normalized)) return true;
+    // Host-relative protected files (e.g. base-dir AGENTS.md) still
+    // present as workspace-relative suffixes; the candidate suffix above
+    // already covers them. Session resolution is a second net for
+    // `./`-prefixed or otherwise obscured forms.
+    if (projectDirectory !== undefined && projectDirectory.length > 0) {
+      try {
+        if (path.isAbsolute(projectDirectory)) {
+          const abs = normalizeResourcePath(path.resolve(projectDirectory, normalized));
+          const rel = path.relative(workspaceRoot, abs);
+          if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+            if (isProtectedCandidate(rel)) return true;
+          }
+          if (path.isAbsolute(abs) && isProtectedAbsolute(abs)) return true;
+        }
+      } catch {
+        // Resolution failure is not a floor pass; the approval gate below
+        // still fails closed. Ignore here.
+      }
+    }
+    // Workspace-root resolution for `./`-style relative forms.
+    try {
+      const abs = normalizeResourcePath(path.resolve(workspaceRoot, normalized));
+      const rel = path.relative(workspaceRoot, abs);
+      if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        if (isProtectedCandidate(rel)) return true;
+      }
+    } catch {
+      // Ignore; approval gate fails closed below.
+    }
+    return false;
+  }
+  const rel = path.relative(workspaceRoot, normalized);
+  if (rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+    if (isProtectedCandidate(rel)) return true;
+  }
+  if (projectDirectory !== undefined && projectDirectory.length > 0) {
+    try {
+      if (path.isAbsolute(projectDirectory)) {
+        const rel2 = path.relative(workspaceRoot, normalized);
+        if (rel2 !== "" && !rel2.startsWith("..") && !path.isAbsolute(rel2)) {
+          if (isProtectedCandidate(rel2)) return true;
+        }
+      }
+    } catch {
+      // Ignore; absolute segment check below still applies.
+    }
+  }
+  return isProtectedAbsolute(normalized);
+}
+
 export function evaluateAuthority(
   query: AuthorityQuery,
   registry: GrantRegistry,
@@ -367,19 +474,55 @@ export function evaluateAuthority(
     return { effect: "allow", reason: "G3-PASS-NON-GATED" };
   }
   for (const resource of query.resources) {
-    if (isOutOfScope(resource, workspaceRoot)) {
+    if (isOutOfScope(normalizeResourcePath(resource), workspaceRoot)) {
       return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
     }
   }
   for (const resource of query.resources) {
-    if (isProtectedPath(resource)) {
+    if (isProtectedResource(resource, workspaceRoot, query.projectDirectory)) {
       return { effect: "deny", reason: "G3-PROTECTED-FLOOR" };
     }
   }
-  const approval = registry.findLiveApproval(action, query.resources);
-  if (approval === undefined) {
-    return { effect: "deny", reason: "G3-NO-APPROVAL" };
+  // Single-base resolution (revision round 3, HIGH-1): the host delivers
+  // edit resources relative to the evaluating session's project directory
+  // (`info.location.directory`), so resolve relative wanted against exactly
+  // that base, then exact-match. Absolute delivered resources are used
+  // as-is post-normalization. Legacy relative-stored records never match:
+  // resolved wanted is always absolute, and a relative stored string can
+  // never equal a resolved absolute. Fail closed (G3-NO-APPROVAL) when a
+  // relative wanted has no absolute base — this eliminates Q1 entirely (no
+  // cross-project arm) and MEDIUM-3 with it (approve requires absolute
+  // input, so stored is absolute by construction).
+  const normalized = query.resources.map((r) => normalizeResourcePath(String(r)));
+  const needsResolution = normalized.some((r) => !path.isAbsolute(r));
+  let resolved: readonly string[];
+  if (!needsResolution) {
+    resolved = normalized;
+  } else {
+    const base = query.projectDirectory;
+    if (base === undefined || base.length === 0 || !path.isAbsolute(base)) {
+      return { effect: "deny", reason: "G3-NO-APPROVAL" };
+    }
+    try {
+      const normBase = normalizeResourcePath(base);
+      resolved = normalized.map((n) =>
+        path.isAbsolute(n) ? n : normalizeResourcePath(path.resolve(normBase, n)),
+      );
+    } catch {
+      return { effect: "deny", reason: "G3-NO-APPROVAL" };
+    }
   }
-  registry.consumeApproval(approval.approvalId);
-  return { effect: "allow", reason: "G3-APPROVED" };
+  // Floor on the resolved absolute form as well (relative-delivered
+  // protected paths land here; absolute-delivered already checked above).
+  for (const resource of resolved) {
+    if (isProtectedResource(resource, workspaceRoot, query.projectDirectory)) {
+      return { effect: "deny", reason: "G3-PROTECTED-FLOOR" };
+    }
+  }
+  const approval = registry.findLiveApproval(action, resolved);
+  if (approval !== undefined) {
+    registry.consumeApproval(approval.approvalId);
+    return { effect: "allow", reason: "G3-APPROVED" };
+  }
+  return { effect: "deny", reason: "G3-NO-APPROVAL" };
 }

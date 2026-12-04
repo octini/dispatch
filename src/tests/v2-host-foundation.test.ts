@@ -177,12 +177,14 @@ describe("Phase-2 GATE-ERROR WIRING: fail-closed, never throwing", () => {
       },
       consumeApproval(): void {},
     };
-    const listeners: Array<(event: PermissionEvaluateEvent) => void> = [];
+    const listeners: Array<(event: PermissionEvaluateEvent) => void | Promise<void>> = [];
     await setupDispatchPlugin(
       {
         appVersion: "test",
         onShellCreateBefore(): void {},
-        onPermissionEvaluate(listener): void {
+        onPermissionEvaluate(
+          listener: (event: PermissionEvaluateEvent) => void | Promise<void>,
+        ): void {
           listeners.push(listener);
         },
         onToolExecuteBefore(): void {},
@@ -191,16 +193,16 @@ describe("Phase-2 GATE-ERROR WIRING: fail-closed, never throwing", () => {
       throwing,
       ROOT,
     );
-    const listener = listeners[0] as (event: PermissionEvaluateEvent) => void;
+    const listener = listeners[0] as (event: PermissionEvaluateEvent) => void | Promise<void>;
     const event: PermissionEvaluateEvent = {
       sessionID: "ses_test",
       agent: "writer",
       action: "edit",
-      resources: ["hello.txt"],
+      resources: ["/workspace/hello.txt"],
       effect: undefined,
       message: undefined,
     };
-    assert.doesNotThrow(() => listener(event));
+    await listener(event);
     assert.equal(event.effect, "deny");
     assert.equal(event.message, "G3-GATE-ERROR");
   });

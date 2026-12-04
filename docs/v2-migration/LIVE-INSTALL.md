@@ -3,6 +3,46 @@
 Side-by-side live root running pinned opencode 2.3.0 with the Dispatch
 adapter. Approved 2026-11-17. No changes to the V1/TGO global install.
 
+## Current daily root — 2.4.4 (dispatch-90x, 2026-12-04)
+
+- Daily root: `/Users/ryan/opencode/dispatch-live-244` (pinned opencode
+  2.4.4, service port 49378). The `~/.local/bin/dispatch-live` shim now
+  points at the 2.4.4 wrapper; `dispatch-live --version` prints
+  `opencode v2.4.4`.
+- Rollback: `/Users/ryan/opencode/dispatch-live` (2.3.0, port 49377)
+  is untouched — directory and service state unchanged. The rest of this
+  file below documents that 2.3.0 install as installed.
+
+## One-shot run poll gate (2.4.0+, measured on 2.4.4)
+
+2.4.0+ loads plugins in background (measured window 750–833ms ready →
+tools-present over 3 cold starts on the 2.4.4 root). A session created in
+the window misses `session.created` permanently (no replay) and its first
+prompt can go out without dispatch tools. Before sending work, one-shot
+runs must poll `dispatch-live api plugin.list` every 100ms up to a 5s
+deadline, requiring non-empty AND `dispatch` present; fail loudly on
+expiry, never prompt blind. Treat `data:[]` as not-ready. Optional
+stronger gate: all six `dispatch.*` tools.add names in the plugin log
+since boot.
+
+## 2.4.4 notes (dispatch-90x upgrade wave 2.3.0→2.4.4, 2026-12-04)
+
+- Plugin count is 106 total / 0 failed (host gained 9 builtins vs 97 on
+  2.3.0), dispatch active.
+- Agent prompt field: docs say `system` is current and `prompt` legacy,
+  but runtime evidence (2.3.0 AND 2.4.4 live smokes) shows `prompt`
+  honored and `system` host-ignored; config generation stays on `prompt`.
+- Shell semantics: foreground `bun test` backgrounds after the default
+  120s timeout; unparseable shell commands prompt when deny policies are
+  active (2.4.4); shell result field renamed
+  outputPath→fullOutputPath (no readers in our code — zero matches in
+  adapter, dist, and flat-bundle copies).
+- `session.idle`/`session.status` are declared but never emitted (host
+  issue #55358) — completion arrives via `session.execution.*` (our
+  lifecycle already treats this as terminal).
+- ONNX runtime self-resolved by AFT 0.68.1 (download fix,
+  TOFU-verified); no manual dylib procedure needed.
+
 ## Paths
 
 - Live root: `/Users/ryan/opencode/dispatch-live`

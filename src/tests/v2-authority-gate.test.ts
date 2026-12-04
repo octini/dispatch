@@ -27,12 +27,12 @@ function query(over: Partial<AuthorityQuery>): AuthorityQuery {
     sessionID: "ses_test",
     agent: "writer",
     action: "edit",
-    resources: ["hello.txt"],
+    resources: ["/workspace/hello.txt"],
     ...over,
   };
 }
 
-function approvedRegistry(action = "edit", resources: readonly string[] = ["hello.txt"]): MemoryGrantRegistry {
+function approvedRegistry(action = "edit", resources: readonly string[] = ["/workspace/hello.txt"]): MemoryGrantRegistry {
   const registry = new MemoryGrantRegistry();
   registry.issue(action, resources, "dispatcher");
   return registry;
@@ -41,20 +41,22 @@ function approvedRegistry(action = "edit", resources: readonly string[] = ["hell
 /** Fake host context capturing the listeners setupDispatchPlugin registers. */
 function fakeHost(): DispatchHostContext & {
   shellListeners: Array<(event: ShellCreateEvent) => void>;
-  permissionListeners: Array<(event: PermissionEvaluateEvent) => void>;
+  permissionListeners: Array<(event: PermissionEvaluateEvent) => void | Promise<void>>;
   toolListeners: Array<(event: ToolExecuteEvent) => void>;
   logLines: string[];
 } {
   const host = {
     shellListeners: [] as Array<(event: ShellCreateEvent) => void>,
-    permissionListeners: [] as Array<(event: PermissionEvaluateEvent) => void>,
+    permissionListeners: [] as Array<(event: PermissionEvaluateEvent) => void | Promise<void>>,
     toolListeners: [] as Array<(event: ToolExecuteEvent) => void>,
     logLines: [] as string[],
     appVersion: "test",
     onShellCreateBefore(listener: (event: ShellCreateEvent) => void): void {
       host.shellListeners.push(listener);
     },
-    onPermissionEvaluate(listener: (event: PermissionEvaluateEvent) => void): void {
+    onPermissionEvaluate(
+      listener: (event: PermissionEvaluateEvent) => void | Promise<void>,
+    ): void {
       host.permissionListeners.push(listener);
     },
     onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): void {
@@ -125,7 +127,7 @@ describe("G2–G7 APPROVAL GATE: single-use path-bound approvals", () => {
     const registry = approvedRegistry();
     const d = evaluateAuthority(query({}), registry, ROOT);
     assert.equal(d.effect, "allow");
-    assert.equal(registry.findLiveApproval("edit", ["hello.txt"]), undefined);
+    assert.equal(registry.findLiveApproval("edit", ["/workspace/hello.txt"]), undefined);
   });
 
   // RUN6B §5 T3 + §7: the pass-1 replay finding is FIXED — replay DENYs.
@@ -140,7 +142,7 @@ describe("G2–G7 APPROVAL GATE: single-use path-bound approvals", () => {
   // RUN6C §5–§6 design: revocation is a first-class record, not a deny-PATCH.
   it("revoked approval denies", () => {
     const registry = new MemoryGrantRegistry();
-    const record = registry.issue("edit", ["hello.txt"], "dispatcher");
+    const record = registry.issue("edit", ["/workspace/hello.txt"], "dispatcher");
     registry.revoke(record.approvalId);
     const d = evaluateAuthority(query({}), registry, ROOT);
     assert.equal(d.effect, "deny");
@@ -148,7 +150,7 @@ describe("G2–G7 APPROVAL GATE: single-use path-bound approvals", () => {
   });
 
   it("approval for another action does not cover the query", () => {
-    const registry = approvedRegistry("read", ["hello.txt"]);
+    const registry = approvedRegistry("read", ["/workspace/hello.txt"]);
     const d = evaluateAuthority(query({ action: "edit" }), registry, ROOT);
     assert.equal(d.effect, "deny");
     assert.equal(d.reason, "G3-NO-APPROVAL");
@@ -165,15 +167,15 @@ describe("dispatch-xym GATE: write/patch normalize to the single edit action", (
   });
 
   it("an edit approval covers write and patch queries", () => {
-    const registry = approvedRegistry("edit", ["hello.txt"]);
+    const registry = approvedRegistry("edit", ["/workspace/hello.txt"]);
     assert.equal(evaluateAuthority(query({ action: "edit" }), registry, ROOT).reason, "G3-APPROVED");
-    const replay = approvedRegistry("edit", ["hello.txt"]);
-    replay.issue("edit", ["other.txt"], "dispatcher");
+    const replay = approvedRegistry("edit", ["/workspace/hello.txt"]);
+    replay.issue("edit", ["/workspace/other.txt"], "dispatcher");
     assert.equal(
-      evaluateAuthority(query({ action: "write", resources: ["other.txt"] }), replay, ROOT).effect,
+      evaluateAuthority(query({ action: "write", resources: ["/workspace/other.txt"] }), replay, ROOT).effect,
       "allow",
     );
-    const patch = approvedRegistry("edit", ["hello.txt"]);
+    const patch = approvedRegistry("edit", ["/workspace/hello.txt"]);
     assert.equal(evaluateAuthority(query({ action: "patch" }), patch, ROOT).effect, "allow");
   });
 
@@ -460,8 +462,215 @@ describe("dispatch-jse WRITER TEST-RUNNER ALLOWANCE: bounded bun/bunx forms", ()
       effect: undefined,
       message: undefined,
     };
-    host.permissionListeners[0]?.(event);
+    await host.permissionListeners[0]?.(event);
     assert.equal(event.effect, "deny");
     assert.equal(event.message, "G3-PROTECTED-FLOOR");
+  });
+});
+
+describe("dispatch-90x APPROVAL MATCH: single project base (revision round 3)", () => {
+  // Revision round 3 (HIGH-1): the host relativizes edit resources against
+  // the evaluating session's project directory (`info.location.directory`),
+  // so the gate resolves relative wanted against exactly that single base,
+  // then exact-matches. No ancestor walk, no workspace-root push. Absolute
+  // wanted is used as-is post-normalization. Legacy relative-stored records
+  // never match (resolved wanted is always absolute). P and the workspace
+  // root differ live (P=<244>, WS=<244>/..), and the tests pin that split.
+  const P = "/Users/ryan/opencode/dispatch-live-244";
+  const WS = "/Users/ryan/opencode";
+  const ABS = `${P}/tmp/fresh-dir/approved-hello.txt`;
+  const REL = "tmp/fresh-dir/approved-hello.txt";
+
+  function registryWith(resources: readonly string[]): MemoryGrantRegistry {
+    const registry = new MemoryGrantRegistry();
+    registry.issue("edit", resources, "dispatcher");
+    return registry;
+  }
+
+  it("P-joint positive: project-base-relative evaluate allows (live working shape)", () => {
+    // Live: host delivers `tmp/fresh-.../file` (P-relative, 3 segs);
+    // resolve(P, REL) === ABS exactly. P != WS here by construction.
+    const d = evaluateAuthority(
+      query({ resources: [REL], projectDirectory: P }),
+      registryWith([ABS]),
+      WS,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
+  });
+
+  it("reverse direction denies: relative stored never covers absolute wanted", () => {
+    const d = evaluateAuthority(
+      query({ resources: [ABS], projectDirectory: P }),
+      registryWith([REL]),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("legacy relative-stored never matches relative wanted either", () => {
+    // Pre-round-3 state files may hold relative records; resolved wanted is
+    // absolute, so they can never equal — deny, never match.
+    const d = evaluateAuthority(
+      query({ resources: [REL], projectDirectory: P }),
+      registryWith([REL]),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("WS-joint negative (MEDIUM-3): workspace-joined stored approval never matches project-resolved wanted", () => {
+    // Dispatcher joins against the wrong base (workspace root instead of the
+    // project directory): stored WS/tmp/... while the project file is
+    // P/tmp/...; the host delivers P-relative. Resolve-then-compare denies.
+    const stored = `${WS}/tmp/fresh-dir/approved-hello.txt`;
+    const d = evaluateAuthority(
+      query({ resources: [REL], projectDirectory: P }),
+      registryWith([stored]),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("cross-project negative: approval under rootA, evaluate from rootB denies", () => {
+    const stored = "/work/projA/src/file.ts";
+    const wanted = "src/file.ts";
+    const d = evaluateAuthority(
+      query({ resources: [wanted], projectDirectory: "/work/projB" }),
+      registryWith([stored]),
+      "/work",
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("floor-bypass negative: absolute AGENTS.md wanted denies even with a live approval", () => {
+    const absProtected = `${P}/subdir/AGENTS.md`;
+    const registry = registryWith([absProtected]);
+    const d = evaluateAuthority(
+      query({ resources: [absProtected], projectDirectory: P }),
+      registry,
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-PROTECTED-FLOOR");
+  });
+
+  it("floor-bypass negative: absolute .git path denies even with a live approval", () => {
+    const absProtected = `${P}/.git/HEAD`;
+    const registry = registryWith([absProtected]);
+    const d = evaluateAuthority(
+      query({ resources: [absProtected], projectDirectory: P }),
+      registry,
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-PROTECTED-FLOOR");
+  });
+
+  it("trailing-slash and file:// variants normalize before compare", () => {
+    assert.equal(
+      evaluateAuthority(
+        query({ resources: [`${REL}/`], projectDirectory: P }),
+        registryWith([ABS]),
+        WS,
+      ).effect,
+      "allow",
+    );
+    assert.equal(
+      evaluateAuthority(
+        query({ resources: [`file://${ABS}`], projectDirectory: P }),
+        registryWith([ABS]),
+        WS,
+      ).effect,
+      "allow",
+    );
+  });
+
+  it("unrelated relative path still denies", () => {
+    const d = evaluateAuthority(
+      query({
+        resources: ["tmp/other-dir/approved-hello.txt"],
+        projectDirectory: P,
+      }),
+      registryWith([ABS]),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("suffix without a segment boundary does not cover", () => {
+    const d = evaluateAuthority(
+      query({ resources: ["esh-dir/approved-hello.txt"], projectDirectory: P }),
+      registryWith([ABS]),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("project-base-absent fails closed: relative wanted without a base denies", () => {
+    const d = evaluateAuthority(query({ resources: [REL] }), registryWith([ABS]), WS);
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("matched-relative allow still consumes the approval (single-use)", () => {
+    const registry = registryWith([ABS]);
+    assert.equal(
+      evaluateAuthority(query({ resources: [REL], projectDirectory: P }), registry, WS).effect,
+      "allow",
+    );
+    assert.equal(
+      evaluateAuthority(query({ resources: [REL], projectDirectory: P }), registry, WS).effect,
+      "deny",
+    );
+    assert.equal(
+      evaluateAuthority(query({ resources: [REL], projectDirectory: P }), registry, WS).reason,
+      "G3-NO-APPROVAL",
+    );
+  });
+
+  it("permission.evaluate wiring still denies the floor with a base present", async () => {
+    const host = fakeHost();
+    const registry = registryWith([ABS]);
+    await setupDispatchPlugin(host, registry, WS);
+    assert.equal(host.permissionListeners.length, 1);
+    // No getSession on this fake: the floor fires before resolution, so the
+    // absent base is irrelevant here (no G3-GATE-ERROR regression).
+    const event: PermissionEvaluateEvent = {
+      sessionID: "ses_test",
+      agent: "writer",
+      action: "edit",
+      resources: [".opencode/plugins/x.js"],
+      effect: undefined,
+      message: undefined,
+    };
+    await host.permissionListeners[0]?.(event);
+    assert.equal(event.effect, "deny");
+    assert.equal(event.message, "G3-PROTECTED-FLOOR");
+  });
+
+  it("permission.evaluate wiring passes the project directory from getSession end to end", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_test", directory: P, projectDirectory: P });
+    const registry = registryWith([ABS]);
+    await setupDispatchPlugin(host, registry, WS);
+    assert.equal(host.permissionListeners.length, 1);
+    const event: PermissionEvaluateEvent = {
+      sessionID: "ses_test",
+      agent: "writer",
+      action: "edit",
+      resources: [REL],
+      effect: undefined,
+      message: undefined,
+    };
+    await host.permissionListeners[0]?.(event);
+    assert.equal(event.effect, "allow");
+    assert.equal(event.message, "G3-APPROVED");
   });
 });

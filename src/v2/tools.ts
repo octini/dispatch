@@ -20,6 +20,7 @@ import {
 } from "./delegation.js";
 import {
   issueApproval,
+  normalizeResourcePath,
   type MemoryGrantRegistry,
 } from "./task-registry.js";
 import {
@@ -31,6 +32,7 @@ import {
   decideTrigger,
   type CouncilRegistry,
 } from "./review.js";
+import path from "node:path";
 import { normalizeAction } from "./authority-gate.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 
@@ -194,7 +196,6 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     "requirements",
     "prohibitions",
     "artifacts",
-    "omissions",
     "specRevision",
     "returnContract",
     "issuedAt",
@@ -209,7 +210,10 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     requirements: { type: "array", items: { type: "string" } },
     prohibitions: { type: "array", items: { type: "string" } },
     artifacts: { type: "array", items: { type: "string" } },
-    omissions: { type: "array", items: { type: "string" } },
+    // dispatch-90x: optional with a [] default — the dispatcher model
+    // omits it on the first call and a schema rejection stalls the run.
+    // Absence already coerces to [] in delegationEnvelopeFromInput.
+    omissions: { type: "array", items: { type: "string" }, default: [] },
     specRevision: { type: "string" },
     returnContract: { type: "string" },
     issuedAt: { type: "string" },
@@ -321,7 +325,7 @@ function completeTool(delegation: DelegationRegistry | undefined): DispatchToolD
 function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefinition {
   return {
     name: "approve",
-    description: "Issue a single-use path-bound approval through the Dispatch grant registry.",
+    description: "Issue a single-use path-bound approval through the Dispatch grant registry. Resources must be ABSOLUTE paths (normalized); relative paths are refused — the gate exact-matches against the evaluating session's project directory, so only absolute stored paths can ever match.",
     input: {
       type: "object",
       required: ["action", "resources"],
@@ -347,7 +351,29 @@ function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefin
       // covers the write/patch aliases the gate normalizes to edit.
       // Identity is forced: the caller is the dispatcher (checked above),
       // so input issuedBy is ignored, never trusted.
-      const record = issueApproval(grants, normalizeAction(action), resources, "dispatcher");
+      // Revision round 3 (MEDIUM-3): stored resources must be absolute
+      // (normalized). The dispatcher passes absolutes in every live approval
+      // to date; a relative resource could never match the gate's resolved
+      // absolute and would silently never authorize, so refuse with
+      // instruction. The absolute path is the binding; the issuing session
+      // is audit hygiene only.
+      const normalized = resources.map((r) => normalizeResourcePath(String(r)));
+      const relative = resources.find((r) => !path.isAbsolute(normalizeResourcePath(String(r))));
+      if (relative !== undefined) {
+        return result({
+          approved: false,
+          reason: "APPROVAL-RELATIVE-RESOURCE",
+          hint: "resources must be absolute paths (e.g. /abs/project/file); the gate resolves host-relative edit paths against the evaluating session's project directory and exact-matches, so relative stored paths never authorize. Re-issue with absolute paths.",
+        });
+      }
+      const record = issueApproval(
+        grants,
+        normalizeAction(action),
+        normalized,
+        "dispatcher",
+        undefined,
+        context.sessionID,
+      );
       return result({ approved: true, record });
     },
   };

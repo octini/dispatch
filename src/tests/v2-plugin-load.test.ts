@@ -39,7 +39,7 @@ async function fixture(): Promise<Fixture> {
   const plugin = await import("../v2/plugin.js");
   const lines: string[] = [];
   const shells: Array<(event: ShellCreateEvent) => void> = [];
-  const permissions: Array<(event: PermissionEvaluateEvent) => void> = [];
+  const permissions: Array<(event: PermissionEvaluateEvent) => void | Promise<void>> = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
   let captured: DispatchPluginDefinition | undefined;
   plugin.defineDispatchPlugin(
@@ -61,7 +61,9 @@ async function fixture(): Promise<Fixture> {
     onShellCreateBefore(listener): void {
       shells.push(listener);
     },
-    onPermissionEvaluate(listener): void {
+    onPermissionEvaluate(
+      listener: (event: PermissionEvaluateEvent) => void | Promise<void>,
+    ): void {
       permissions.push(listener);
     },
     onToolExecuteBefore(listener): void {
@@ -78,7 +80,7 @@ async function fixture(): Promise<Fixture> {
     definition,
     lines,
     shell: shells[0] as (event: ShellCreateEvent) => void,
-    permission: permissions[0] as (event: PermissionEvaluateEvent) => void,
+    permission: permissions[0] as (event: PermissionEvaluateEvent) => void | Promise<void>,
     tool: tools[0] as (event: ToolExecuteEvent) => void,
     kinds: () => parsed().map((p) => p.kind),
   };
@@ -115,7 +117,7 @@ describe("Phase-5 LOAD: the plugin loads under a host-shaped entry", () => {
       effect: undefined,
       message: undefined,
     };
-    f.permission(event);
+    await f.permission(event);
     assert.ok(event.effect === "allow" || event.effect === "deny");
     assert.ok(f.kinds().includes("permission.evaluate"));
   });
