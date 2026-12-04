@@ -251,8 +251,15 @@ function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | n
     for (const token of argv.slice(2)) {
       // Dispatch-t73: deny-side flag unsquash (same family as the segment
       // flag loops below).
+      // Dispatch-2qg (Horowitz t73 review F-1): blanket dash arm also tests
+      // the unsquashed form — `"--preload"` unsquashes to `--preload` →
+      // starts with `-` → deny OPTION, parity with the unquoted form (the
+      // runner allows zero dash flags, so every quoted dash form denies like
+      // its unquoted twin; PARITY TRACE: unquoted `bun test --grep=x`
+      // denies OPTION, hence quoted denies too — fail-closed).
       if (
         token.startsWith("-") ||
+        unsquashQuotesBackslashes(token).startsWith("-") ||
         SHELL_DANGEROUS_FLAG_RE.test(token) ||
         SHELL_DANGEROUS_FLAG_RE.test(unsquashQuotesBackslashes(token))
       ) {
@@ -581,13 +588,25 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
       // Dispatch-t73: deny-side flag unsquash — a quoted dangerous flag
       // denies via the unsquashed form; benign quoted flags (`"--grep=x"`)
       // are not in the dangerous set and stay unaffected.
+      // Dispatch-2qg (Horowitz t73 review F-1): blanket dash arm also tests
+      // the unsquashed form — `"--pre"` unsquashes to `--pre` (starts with
+      // `-`, fails isSafeDashToken) → deny OPTION, parity with the unquoted
+      // form. PARITY TRACE (verified against the code, unquoted first):
+      // `rg --grep=x file` denies OPTION (not safe-listed for rg) → quoted
+      // denies too; `git log --grep=x` ALLOWS (`--grep` is safe-listed for
+      // git) → quoted allows too via isSafeDashToken(head, unsquashed).
+      // OR-composition keeps this deny-side-only: no existing deny flips.
+      const unsquashed = unsquashQuotesBackslashes(token);
       if (
         SHELL_DANGEROUS_FLAG_RE.test(token) ||
-        SHELL_DANGEROUS_FLAG_RE.test(unsquashQuotesBackslashes(token))
+        SHELL_DANGEROUS_FLAG_RE.test(unsquashed)
       ) {
         return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
       }
-      if (token.startsWith("-") && !isSafeDashToken(head, token)) {
+      if (
+        (token.startsWith("-") && !isSafeDashToken(head, token)) ||
+        (unsquashed.startsWith("-") && !isSafeDashToken(head, unsquashed))
+      ) {
         return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
       }
       if (SHELL_TRAVERSAL_RE.test(token)) {
