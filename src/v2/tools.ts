@@ -325,7 +325,7 @@ function completeTool(delegation: DelegationRegistry | undefined): DispatchToolD
 function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefinition {
   return {
     name: "approve",
-    description: "Issue a single-use path-bound approval through the Dispatch grant registry. Resources must be ABSOLUTE paths (normalized); relative paths are refused — the gate exact-matches against the evaluating session's project directory, so only absolute stored paths can ever match.",
+    description: "Issue a single-use path-bound approval through the Dispatch grant registry. Resources must be ABSOLUTE paths (normalized); relative paths are refused — the gate exact-matches against the evaluating session's session location directory, so only absolute stored paths can ever match.",
     input: {
       type: "object",
       required: ["action", "resources"],
@@ -363,7 +363,7 @@ function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefin
         return result({
           approved: false,
           reason: "APPROVAL-RELATIVE-RESOURCE",
-          hint: "resources must be absolute paths (e.g. /abs/project/file); the gate resolves host-relative edit paths against the evaluating session's project directory and exact-matches, so relative stored paths never authorize. Re-issue with absolute paths.",
+          hint: "resources must be absolute paths (e.g. /abs/project/file); the gate resolves host-relative edit paths against the evaluating session's session location directory and exact-matches, so relative stored paths never authorize. Re-issue with absolute paths.",
         });
       }
       const record = issueApproval(

@@ -177,11 +177,12 @@ export interface HostSessionInfo {
   readonly agent?: string;
   /** Project root for automatic first-session bootstrap (`session.created`). */
   readonly directory?: string;
-  /** Evaluate base (revision round 3): the host's `info.location.directory`
-   * for this session — the field the host relativizes edit resources
-   * against. The adapter maps it from `session.get`; the gate resolves
-   * relative wanted against exactly this single base (fail-closed when
-   * absent). */
+  /** Evaluate base (revision round 3): the host's session location directory
+   * (`info.location.directory`) for this session — the host
+   * working-directory base (distinct from `info.location.project.directory`),
+   * the field the host relativizes edit resources against. The adapter maps
+   * it from `session.get`; the gate resolves relative wanted against exactly
+   * this single base (fail-closed when absent). */
   readonly projectDirectory?: string;
   readonly outcome?: HostSessionOutcome;
   readonly time?: { readonly busy?: number; readonly idle?: number };
@@ -239,13 +240,14 @@ function toolExecuteResources(input: Record<string, unknown>): string[] {
 /** Async capability (dispatch-90x revision): the host permission hook
  * supports `Promise<void>` listeners (Hooks<PermissionHooks> =
  * `(input) => Promise<void> | void`, so the host awaits the verdict).
- * At evaluate time, read the evaluating session's project directory
- * (`info.location.directory` via getSession) and bind it as
+ * At evaluate time, read the evaluating session's session location directory
+ * (`info.location.directory` via getSession — the host working-directory
+ * base, distinct from `info.location.project.directory`) and bind it as
  * `projectDirectory`: relative wanted resources resolve against exactly
  * this single base before the exact approval compare (adapter maps
  * `info.location.directory`; `directory` stays the session cwd). Fail
  * closed when absent/unresolvable — the gate denies relative wanted
- * without a project directory. */
+ * without a session location directory base. */
 async function decidePermission(
   event: PermissionEvaluateEvent,
   registry: GrantRegistry,

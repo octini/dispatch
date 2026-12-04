@@ -28,7 +28,7 @@ export interface ApprovalRecord {
   /** Absent expiry = session-scoped (default); Allow-forever is never issued.
    * Session-scoping is enforced by single-base exact matching in the
    * authority gate (revision round 3): a relative wanted resource resolves
-   * against the evaluating session's project directory
+   * against the evaluating session's session location directory
    * (`info.location.directory`) before the exact compare, so a
    * cross-project reuse resolves differently and denies. Legacy
    * relative-stored records never match (resolved wanted is absolute).
@@ -76,7 +76,7 @@ export function normalizeResourcePath(resource: string): string {
  * Q1 cross-project authority leak: the prior suffix match let approval
  * `/projectA/src/file.ts` authorize evaluate `src/file.ts` in a `/projectB`
  * session. The gate resolves relative wanted resources against the
- * evaluating session's project directory (`info.location.directory`, via
+ * evaluating session's session location directory (`info.location.directory`, via
  * getSession) before this exact compare, so cross-project reuse resolves
  * differently and denies. The reverse arm (relative stored covering
  * absolute wanted) is likewise removed, and the direct relative==relative

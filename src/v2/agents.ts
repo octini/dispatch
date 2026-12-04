@@ -79,23 +79,37 @@ const SEAT_MODE: Readonly<Record<SeatId, string>> = {
  * duplicated here: the read-only allowlist is enforced by the plugin
  * `permission.evaluate` gate (authority-gate.ts), and duplicating it in
  * config would drift; agent config denies edit + nested delegation only.
+ *
+ * Single source of truth (dispatch-npj Part 2): the edit deny derives from
+ * seats.ts `editsProjectArtifacts` (Writer-only true) via `editDenyFor`
+ * below — no hardcoded seat-name list. Enforcement lives here (host
+ * agent-config deny floor) plus the plugin `permission.evaluate` gate
+ * (authority-gate.ts shell policy reads the same seats.ts via
+ * `shellPolicyForAgent`); seats.ts carries the descriptive flag, this table
+ * and the gate carry the enforcement.
  */
+function editDenyFor(seat: SeatId): readonly DispatchAgentPermission[] {
+  const flag = DISPATCH_SEATS.find((s) => s.id === seat)?.editsProjectArtifacts;
+  if (flag === true) return [];
+  return [{ action: "edit", resource: "*", effect: "deny" }];
+}
+
 const SEAT_PERMISSIONS: Readonly<Record<SeatId, readonly DispatchAgentPermission[]>> = {
   dispatcher: [
-    { action: "edit", resource: "*", effect: "deny" },
+    ...editDenyFor("dispatcher"),
     { action: "shell", resource: "*", effect: "deny" },
     { action: "subagent", resource: "*", effect: "deny" },
     { action: "subagent", resource: "writer", effect: "allow" },
     { action: "subagent", resource: "seeker", effect: "allow" },
     { action: "subagent", resource: "expert", effect: "allow" },
   ],
-  writer: [{ action: "subagent", resource: "*", effect: "deny" }],
+  writer: [...editDenyFor("writer"), { action: "subagent", resource: "*", effect: "deny" }],
   seeker: [
-    { action: "edit", resource: "*", effect: "deny" },
+    ...editDenyFor("seeker"),
     { action: "subagent", resource: "*", effect: "deny" },
   ],
   expert: [
-    { action: "edit", resource: "*", effect: "deny" },
+    ...editDenyFor("expert"),
     { action: "subagent", resource: "*", effect: "deny" },
   ],
 };

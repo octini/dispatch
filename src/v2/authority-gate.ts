@@ -21,12 +21,14 @@ export interface AuthorityQuery {
   readonly agent: string;
   readonly action: string;
   readonly resources: readonly string[];
-  /** Evaluate base (revision round 3): the evaluating session's
-   * `info.location.directory` (resolved via getSession at evaluate time) —
-   * the field the host relativizes edit resources against. Relative wanted
-   * resources resolve against exactly this single base before the exact
-   * approval compare. Absent + relative wanted fails closed
-   * (G3-NO-APPROVAL). Legacy relative-stored records never match. */
+  /** Evaluate base (revision round 3): the evaluating session's session
+   * location directory (`info.location.directory`, resolved via getSession
+   * at evaluate time — the host working-directory base, distinct from
+   * `info.location.project.directory`) — the field the host relativizes
+   * edit resources against. Relative wanted resources resolve against
+   * exactly this single base before the exact approval compare. Absent +
+   * relative wanted fails closed (G3-NO-APPROVAL). Legacy relative-stored
+   * records never match. */
   readonly projectDirectory?: string | undefined;
 }
 
@@ -395,7 +397,8 @@ function isProtectedAbsolute(absolutePath: string): boolean {
 /** Protected-floor check covering absolute-form wanted resources
  * (dispatch-90x Q2). Relative candidates check directly (plus AGENTS.md
  * any-depth suffix); absolute candidates resolve to workspace-relative
- * via the workspace root (and via the project directory when available)
+ * via the workspace root (and via the session location directory when
+ * available)
  * and also check absolute segments, so `.../AGENTS.md` denies even with
  * a live approval, regardless of match direction. */
 export function isProtectedResource(
@@ -473,6 +476,9 @@ export function evaluateAuthority(
   if (!GATED_ACTIONS.includes(action)) {
     return { effect: "allow", reason: "G3-PASS-NON-GATED" };
   }
+  // Defense-in-depth pre-filter (dispatch-npj Part 1): raw delivered
+  // resources resolve against the workspace root. Relative deliveries must
+  // also pass the resolved-absolute scope check below; both bind.
   for (const resource of query.resources) {
     if (isOutOfScope(normalizeResourcePath(resource), workspaceRoot)) {
       return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
@@ -484,9 +490,11 @@ export function evaluateAuthority(
     }
   }
   // Single-base resolution (revision round 3, HIGH-1): the host delivers
-  // edit resources relative to the evaluating session's project directory
-  // (`info.location.directory`), so resolve relative wanted against exactly
-  // that base, then exact-match. Absolute delivered resources are used
+  // edit resources relative to the evaluating session's session location
+  // directory (`info.location.directory` — the host working-directory base,
+  // distinct from `info.location.project.directory`), so resolve relative
+  // wanted against exactly that base, then exact-match. Absolute delivered
+  // resources are used
   // as-is post-normalization. Legacy relative-stored records never match:
   // resolved wanted is always absolute, and a relative stored string can
   // never equal a resolved absolute. Fail closed (G3-NO-APPROVAL) when a
@@ -510,6 +518,23 @@ export function evaluateAuthority(
       );
     } catch {
       return { effect: "deny", reason: "G3-NO-APPROVAL" };
+    }
+  }
+  // Scope + floor on the resolved absolute form (dispatch-npj Part 1).
+  // Interaction (documented semantics): the workspace-root resolution check
+  // above stays as defense in depth AND the resolved-absolute check below
+  // governs the match path — relative deliveries must pass BOTH. The
+  // resolved absolute (resolve(session location directory, delivered) for
+  // relative deliveries; as-is for absolute deliveries) must pass the scope
+  // check before the approval match consumes it. This closes the false-allow
+  // when P sits outside WS (raw WS-resolution passes inside WS while the
+  // P-resolution lands on an out-of-WS approval). The retained WS check
+  // keeps the false-deny direction fail-closed: a `../`-form target whose
+  // WS-resolution escapes WS still denies G3-SCOPE-BLOCK even when the
+  // P-resolution would keep it inside WS (over-deny is the safe direction).
+  for (const resource of resolved) {
+    if (isOutOfScope(resource, workspaceRoot)) {
+      return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
     }
   }
   // Floor on the resolved absolute form as well (relative-delivered

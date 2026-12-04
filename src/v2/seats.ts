@@ -22,7 +22,12 @@ export interface SeatConfig {
   readonly role: string;
   /** Shell surface for this seat (Q38 per-seat policy). */
   readonly shellPolicy: SeatShellPolicy;
-  /** Whether the seat may edit project artifacts (Writer only). */
+  /** Whether the seat may edit project artifacts (Writer only).
+   * Descriptive source of truth (dispatch-npj Part 2): this flag enforces
+   * nothing by itself. Enforcement lives in agents.ts `SEAT_PERMISSIONS`
+   * (the edit deny derives from this flag via `editDenyFor`) and in the
+   * plugin `permission.evaluate` gate (authority-gate.ts shell policy via
+   * `shellPolicyForAgent`, which reads the same seat table). */
   readonly editsProjectArtifacts: boolean;
   /** Beads lifecycle mutation authority (Dispatcher only, typed tools). */
   readonly beadsLifecycleMutation: boolean;

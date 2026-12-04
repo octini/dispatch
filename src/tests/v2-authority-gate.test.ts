@@ -655,7 +655,7 @@ describe("dispatch-90x APPROVAL MATCH: single project base (revision round 3)", 
     assert.equal(event.message, "G3-PROTECTED-FLOOR");
   });
 
-  it("permission.evaluate wiring passes the project directory from getSession end to end", async () => {
+  it("permission.evaluate wiring passes the session location directory from getSession end to end", async () => {
     const host = fakeHost();
     host.getSession = async () => ({ sessionID: "ses_test", directory: P, projectDirectory: P });
     const registry = registryWith([ABS]);
@@ -672,5 +672,68 @@ describe("dispatch-90x APPROVAL MATCH: single project base (revision round 3)", 
     await host.permissionListeners[0]?.(event);
     assert.equal(event.effect, "allow");
     assert.equal(event.message, "G3-APPROVED");
+  });
+});
+
+describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)", () => {
+  // The workspace-root resolution pre-filter stays as defense in depth AND
+  // the resolved-absolute check below governs the match path: relative
+  // deliveries must pass BOTH. Documented semantics — over-deny is the safe
+  // direction (false-deny preserved, false-allow closed).
+  const P = "/Users/ryan/opencode/dispatch-live-244";
+  const WS = "/Users/ryan/opencode";
+
+  function registryWith(resources: readonly string[]): MemoryGrantRegistry {
+    const registry = new MemoryGrantRegistry();
+    registry.issue("edit", resources, "dispatcher");
+    return registry;
+  }
+
+  it("npj-a false-allow closed: out-of-WS approval, P outside WS, relative delivery denies on scope", () => {
+    // P sits outside WS: raw WS-resolution of "file.txt" lands inside WS
+    // (pre-filter passes), but the P-resolution lands on the out-of-WS
+    // approval. Pre-npj the approval match would consume it (false-allow);
+    // the resolved-absolute scope check denies first and leaves the record live.
+    const OUT_WS = "/work";
+    const OUT_P = "/outside/session";
+    const OUT_ABS = `${OUT_P}/file.txt`;
+    const registry = registryWith([OUT_ABS]);
+    const d = evaluateAuthority(
+      query({ resources: ["file.txt"], projectDirectory: OUT_P }),
+      registry,
+      OUT_WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-SCOPE-BLOCK");
+    assert.notEqual(registry.findLiveApproval("edit", [OUT_ABS]), undefined);
+  });
+
+  it("npj-b false-deny direction documented: WS-escaping ../ denies even when P keeps it inside", () => {
+    // In-WS target whose WS-resolution escapes WS but whose P-resolution
+    // stays inside: the retained WS pre-filter denies before the match path.
+    // resolve(WS, "../file.txt") escapes; resolve(P, "../file.txt") lands on
+    // the live approval — verdict stays DENY G3-SCOPE-BLOCK (fail-closed).
+    const WS2 = "/work";
+    const P2 = "/work/a/b";
+    const ABS2 = "/work/a/file.txt";
+    const registry = registryWith([ABS2]);
+    const d = evaluateAuthority(
+      query({ resources: ["../file.txt"], projectDirectory: P2 }),
+      registry,
+      WS2,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-SCOPE-BLOCK");
+  });
+
+  it("npj-c sanity: live P-inside-WS shape still allows (no regression)", () => {
+    const ABS = `${P}/tmp/fresh-dir/approved-hello.txt`;
+    const d = evaluateAuthority(
+      query({ resources: ["tmp/fresh-dir/approved-hello.txt"], projectDirectory: P }),
+      registryWith([ABS]),
+      WS,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
   });
 });
