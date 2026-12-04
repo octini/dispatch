@@ -292,3 +292,47 @@ describe("UYU SINGLE-AMPERSAND: read-only seats keep per-segment verdicts", () =
     assertDenies("seeker", "ls & rm -rf /tmp/x", "G3-SHELL-DENY-UNCLASSIFIABLE");
   });
 });
+
+describe("24H CASE-INSENSITIVE: protected operands deny in any case", () => {
+  // On a case-insensitive FS `.GIT` IS `.git`; the floor must agree.
+  for (const command of ["rm -rf .GIT", "rm -rf .Git/hooks", "rm -rf Agents.md", "rm -rf AGENTS.MD", "rmdir .AGENTS"]) {
+    it(`denies ${command}`, () => assertDenies("writer", command, DESTRUCTIVE));
+  }
+});
+
+describe("H08 NESTED: arm 7 matches protected paths at any depth", () => {
+  // Any-depth suffix/containment reuse of the edit gate's candidate
+  // semantics (minus the node_modules exemption pinned below).
+  for (const command of [
+    "rm -rf packages/foo/.git",
+    "rm -rf src/.git/hooks",
+    "rm -rf sub/AGENTS.md",
+    "rm -rf deep/nested/.agents/policy.md",
+    "rm -rf sub/.opencode/plugins/dropin.js",
+  ]) {
+    it(`denies ${command}`, () => assertDenies("writer", command, DESTRUCTIVE));
+  }
+});
+
+describe("H08 COMPOSE: nested mixed-case denies via both fixes", () => {
+  for (const command of ["rm -rf Packages/Foo/.GIT", "rm -rf Sub/Agents.md"]) {
+    it(`denies ${command}`, () => assertDenies("writer", command, DESTRUCTIVE));
+  }
+});
+
+describe("H08 CREDENTIAL-PRECEDENCE: credentials operands deny (credential rule fires first)", () => {
+  // `src/credentials` trips SHELL_CREDENTIAL_RE (`credential` substring)
+  // before any segment verdict, so the observable reason is CREDENTIAL —
+  // pre-existing load-bearing order, unchanged by this bead. Arm 7
+  // independently matches the same token (shared predicate; the edit-gate
+  // rows pin the candidate side), so the deny holds twice over.
+  for (const command of ["rm -rf src/credentials", "rm -rf src/Credentials"]) {
+    it(`denies ${command}`, () => assertDenies("writer", command, "G3-SHELL-DENY-CREDENTIAL"));
+  }
+});
+
+describe("H08 EXEMPT: node_modules stays ALLOW at any depth", () => {
+  for (const command of ["rm -rf node_modules", "rm -rf src/node_modules", "rm -rf packages/foo/node_modules"]) {
+    it(`allows ${command}`, () => assertAllows("writer", command));
+  }
+});

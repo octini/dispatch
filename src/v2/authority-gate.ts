@@ -252,9 +252,13 @@ function shellHead(argv: readonly string[]): string {
  * `rm -rf /usr`, `/etc`, `/tmp/x`, consistent with the runner allowance's
  * relative-only posture); (5) contains `$` or a backtick; (6) exactly `*`
  * (kept: `rm *` wipes the cwd, same destructive class — rationale in the
- * test file); (7) equals or sits under a protected path from
- * PROTECTED_PATH_DEFAULTS minus `node_modules/` (closes `rm -rf .git`;
- * excluding `node_modules` preserves the named `rm -rf node_modules` flow).
+ * test file); (7) matches a protected path from PROTECTED_PATH_DEFAULTS
+ * minus `node_modules/` at any depth via the shared candidate predicate
+ * (dispatch-h08: `rm -rf src/credentials`, `packages/foo/.git`,
+ * `sub/AGENTS.md` deny like the edit gate; dispatch-24h: the compare
+ * lowercases, so `rm -rf .GIT` denies on case-insensitive macOS;
+ * excluding `node_modules` preserves the named `rm -rf node_modules`
+ * flow at any depth).
  * Placement is load-bearing: called from shellSegmentVerdict AFTER the
  * class regexes (shellPolicyVerdict, which runs before any segment verdict)
  * and AFTER the per-seat head verdict (interpreter / typed-only /
@@ -264,11 +268,14 @@ function shellHead(argv: readonly string[]): string {
  * — only the writer verdict changes.
  */
 const SHELL_DESTRUCTIVE_REASON = "G3-SHELL-DENY-DESTRUCTIVE";
-/** Protected defaults minus `node_modules/`, trailing slashes stripped for
- * exact/prefix compare (`rm -rf node_modules` must stay ALLOW). */
+/** Protected defaults minus `node_modules/`, slash forms kept
+ * (`rm -rf node_modules` must stay ALLOW, at any depth). Arm 7 runs the
+ * shared case-insensitive candidate predicate over this list
+ * (dispatch-h08 any-depth suffix/containment reuse; dispatch-24h
+ * lowercase compare for the case-insensitive macOS FS). */
 const SHELL_DESTRUCTIVE_PROTECTED: readonly string[] = PROTECTED_PATH_DEFAULTS.filter(
   (p) => p !== "node_modules/",
-).map((p) => p.replace(/\/+$/, ""));
+);
 function isDestructiveOperand(token: string): boolean {
   if (token === "/" || token === "/*") return true;
   if (token.startsWith("~")) return true;
@@ -280,9 +287,10 @@ function isDestructiveOperand(token: string): boolean {
   // policy question, not a defect.
   if (token === "*") return true;
   const trimmed = token.length > 1 ? token.replace(/\/+$/, "") : token;
-  for (const p of SHELL_DESTRUCTIVE_PROTECTED) {
-    if (trimmed === p || trimmed.startsWith(`${p}/`)) return true;
-  }
+  // Dispatch-24h + dispatch-h08: case-insensitive any-depth protected match —
+  // the edit gate's candidate semantics over the node_modules-exempt list,
+  // so `rm` can never delete what `edit` cannot touch.
+  if (isProtectedCandidateForList(trimmed, SHELL_DESTRUCTIVE_PROTECTED)) return true;
   return false;
 }
 /** Strip paired outer quotes, repeatably: `'"x"'` -> `"x"` -> `x`.
@@ -523,29 +531,66 @@ export function isOutOfScope(resource: string, workspaceRoot: string): boolean {
 }
 
 export function isProtectedPath(workspaceRelativePath: string): boolean {
-  return PROTECTED_PATH_DEFAULTS.some(
-    (p) => workspaceRelativePath === p || workspaceRelativePath.startsWith(p),
-  );
+  // Dispatch-24h: lowercase compare — on a case-insensitive FS `.GIT/HEAD`
+  // IS `.git/HEAD`, so the floor must reach the same verdict.
+  const lowered = workspaceRelativePath.toLowerCase();
+  return PROTECTED_PATH_DEFAULTS.some((p) => {
+    const pl = p.toLowerCase();
+    return lowered === pl || lowered.startsWith(pl);
+  });
+}
+
+/**
+ * Shared case-insensitive protected-candidate predicate over an explicit
+ * list (dispatch-24h: every path-string compare lowercases, so mixed-case
+ * forms hit the floor on case-insensitive macOS; dispatch-h08: the
+ * destructive rule's arm 7 reuses these any-depth suffix/containment
+ * semantics over the node_modules-exempt list, so `rm` denies wherever
+ * `edit` denies). Lists keep their original slash forms: slash-terminated
+ * entries enforce the segment boundary in the prefix check while the loop
+ * strips internally for the suffix/containment checks.
+ */
+function isProtectedCandidateForList(
+  workspaceRelative: string,
+  list: readonly string[],
+): boolean {
+  const rawLower = workspaceRelative.toLowerCase();
+  const trimmedLower = (
+    workspaceRelative.length > 1 ? workspaceRelative.replace(/\/+$/, "") : workspaceRelative
+  ).toLowerCase();
+  for (const p of list) {
+    const pl = p.toLowerCase();
+    if (
+      rawLower === pl ||
+      rawLower.startsWith(pl) ||
+      trimmedLower === pl ||
+      trimmedLower.startsWith(pl)
+    ) {
+      return true;
+    }
+  }
+  if (trimmedLower === "agents.md" || trimmedLower.endsWith("/agents.md")) return true;
+  for (const p of list) {
+    const pt = (p.length > 1 ? p.replace(/\/+$/, "") : p).toLowerCase();
+    const psl = p.toLowerCase();
+    if (trimmedLower === pt) return true;
+    if (trimmedLower.endsWith(`/${pt}`)) return true;
+    if (pt.length > 0 && trimmedLower.includes(`/${psl}`)) return true;
+    if (pt === "credentials") {
+      if (trimmedLower.endsWith("/credentials") || trimmedLower.includes("/credentials/")) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /** Workspace-relative candidate check: exact/prefix (existing) plus
  * any-depth suffix for the AGENTS.md chain and directory protections.
- * Deny-more is the safe direction (fail-closed floor). */
+ * Deny-more is the safe direction (fail-closed floor). Case-insensitive
+ * per dispatch-24h. */
 function isProtectedCandidate(workspaceRelative: string): boolean {
-  const trimmed =
-    workspaceRelative.length > 1 ? workspaceRelative.replace(/\/+$/, "") : workspaceRelative;
-  if (isProtectedPath(workspaceRelative) || isProtectedPath(trimmed)) return true;
-  if (trimmed === "AGENTS.md" || trimmed.endsWith("/AGENTS.md")) return true;
-  for (const p of PROTECTED_PATH_DEFAULTS) {
-    const pt = p.length > 1 ? p.replace(/\/+$/, "") : p;
-    if (trimmed === pt) return true;
-    if (trimmed.endsWith(`/${pt}`)) return true;
-    if (pt.length > 0 && trimmed.includes(`/${p}`)) return true;
-    if (pt === "credentials") {
-      if (trimmed.endsWith("/credentials") || trimmed.includes("/credentials/")) return true;
-    }
-  }
-  return false;
+  return isProtectedCandidateForList(workspaceRelative, PROTECTED_PATH_DEFAULTS);
 }
 
 /** Absolute-path floor check independent of the workspace root
@@ -553,8 +598,11 @@ function isProtectedCandidate(workspaceRelative: string): boolean {
 function isProtectedAbsolute(absolutePath: string): boolean {
   const segs = absolutePath.split("/").filter((s) => s.length > 0);
   for (let i = 0; i < segs.length; i++) {
-    const rest = segs.slice(i).join("/");
-    if (rest === "AGENTS.md") return true;
+    // Dispatch-24h: lowercase the suffix — `/x/.GIT/HEAD` IS `/x/.git/HEAD`.
+    // Over-deny on a case-sensitive FS (lowercase `agents.md` ≠ `AGENTS.md`
+    // there) is the fail-closed direction.
+    const rest = segs.slice(i).join("/").toLowerCase();
+    if (rest === "agents.md") return true;
     if (rest === ".git" || rest.startsWith(".git/")) return true;
     if (rest === ".opencode/plugins" || rest.startsWith(".opencode/plugins/")) return true;
     if (rest === ".agents" || rest.startsWith(".agents/")) return true;

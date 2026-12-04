@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   evaluateAuthority,
   isProtectedPath,
+  isProtectedResource,
   normalizeAction,
   type AuthorityQuery,
 } from "../v2/authority-gate.js";
@@ -735,5 +736,38 @@ describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)"
     );
     assert.equal(d.effect, "allow");
     assert.equal(d.reason, "G3-APPROVED");
+  });
+});
+
+describe("dispatch-24h CASE-INSENSITIVE: protected floor hits any case", () => {
+  // On a case-insensitive FS `agents.md` IS `AGENTS.md`; the floor denies
+  // despite a live approval (no allow-side change — lowercase IS the file).
+  it("mixed-case edit operands deny on the floor despite a live approval", () => {
+    assert.equal(isProtectedPath(".GIT/HEAD"), true);
+    assert.equal(isProtectedPath("agents.md"), true);
+    for (const target of [
+      "agents.md",
+      "AGENTS.MD",
+      ".GIT/HEAD",
+      ".Git/hooks/config",
+      "Credentials/api.key",
+      "SRC/Credentials/token",
+      ".AGENTS/policy.md",
+      "/workspace/.GIT/HEAD",
+    ]) {
+      const registry = approvedRegistry("edit", [target]);
+      const d = evaluateAuthority(query({ resources: [target] }), registry, ROOT);
+      assert.equal(d.effect, "deny", `should deny: ${target}`);
+      assert.equal(d.reason, "G3-PROTECTED-FLOOR", `floor reason for: ${target}`);
+    }
+  });
+
+  // F1 pin: the absolute-path floor net matches a final-segment AGENTS.md
+  // outside the root for direct isProtectedResource callers (out-of-root
+  // absolutes otherwise deny via G3-SCOPE-BLOCK, so the suite could not see
+  // the drift). Canonical + lowercase both deny (fail-closed direction).
+  it("absolute floor matches final-segment AGENTS.md outside the root", () => {
+    assert.equal(isProtectedResource("/elsewhere/AGENTS.md", ROOT), true);
+    assert.equal(isProtectedResource("/elsewhere/agents.md", ROOT), true);
   });
 });
