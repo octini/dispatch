@@ -80,8 +80,18 @@ const SHELL_NET_TOOL_RE = /\b(curl|wget|nc)\b/i;
 const SHELL_LOOPBACK_RE = /127\.0\.0\.1|localhost|::1/;
 const SHELL_CREDENTIAL_RE = /password|passwd|secret|token|credential|api[_-]?key/i;
 
-/** Compound separators: every segment must independently pass (Q38). */
-const SHELL_COMPOUND_SPLIT_RE = /\r?\n|&&|\|\||;/;
+/** Compound separators: every segment must independently pass (Q38).
+ * Single `&` is a bash list terminator (background + run next) and splits
+ * like `&&`/`;` (dispatch-ftl: `echo hi & rm -rf /` executed the `rm`
+ * segment pre-fix). Alternation order is load-bearing: `&&` matches before
+ * `&` so `&&` splits as one separator. `|&` is deliberately NOT a split
+ * separator: SHELL_PIPE_RE (`/\|/`) already covers the `|` in `|&`, and
+ * splitting on `&` leaves the `|` in the left segment so the per-segment
+ * pipe deny still fires — consuming `|&` whole would erase the pipe signal.
+ * Empty segments are skipped (trailing `&` backgrounds a benign command ->
+ * allow; doubled `& &` leaves an empty middle); all-empty input (bare
+ * `&`/`&&`/`;`) still denies UNCLASSIFIABLE fail-closed. */
+const SHELL_COMPOUND_SPLIT_RE = /\r?\n|&&|\|\||&|;/;
 /** Pipes, redirects, and command substitution always deny (F2 §2.5 Never). */
 const SHELL_PIPE_RE = /\|/;
 const SHELL_REDIRECT_RE = /[<>]/;
@@ -472,9 +482,15 @@ export function shellPolicyVerdict(
   }
   const segments = lexed.split(SHELL_COMPOUND_SPLIT_RE);
   if (segments.length > 1) {
+    let sawCommand = false;
     for (const segment of segments) {
+      if (segment.trim().length === 0) continue;
+      sawCommand = true;
       const verdict = shellPolicyVerdict(segment, shellPolicy);
       if (verdict !== null) return verdict;
+    }
+    if (!sawCommand) {
+      return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
     }
     return null;
   }

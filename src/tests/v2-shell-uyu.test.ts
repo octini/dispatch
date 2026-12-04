@@ -232,3 +232,63 @@ describe("UYU BACKSLASH-NEWLINE: odd double-continuation denies, benign even-cou
     assertAllows("writer", "echo \\\\\necho hi");
   });
 });
+
+describe("UYU SINGLE-AMPERSAND: & is a bash list terminator (dispatch-ftl Horowitz uyu round-five)", () => {
+  // Pre-fix the split RE had no single `&`: `echo hi & rm -rf /` ran as one
+  // segment with head `echo`, so the destructive rule never armed and the
+  // writer fell through to ALLOW while bash backgrounds echo and runs rm.
+  it("denies echo hi & rm -rf / (segment 2 head rm)", () => {
+    assertDenies("writer", "echo hi & rm -rf /", DESTRUCTIVE);
+  });
+  it("denies ls & rm -rf .git (arm 7 via segment 2)", () => {
+    assertDenies("writer", "ls & rm -rf .git", DESTRUCTIVE);
+  });
+  it("denies echo hi; rm -rf / (; still splits)", () => {
+    assertDenies("writer", "echo hi; rm -rf /", DESTRUCTIVE);
+  });
+});
+
+describe("UYU SINGLE-AMPERSAND: benign background forms allow", () => {
+  it("allows echo hi & ls (both segments benign)", () => {
+    assertAllows("writer", "echo hi & ls");
+  });
+  it("allows trailing background: echo hi &", () => {
+    assertAllows("writer", "echo hi &");
+  });
+});
+
+describe("UYU SINGLE-AMPERSAND: && unchanged (single split, no double-split)", () => {
+  it("denies echo hi && rm -rf /", () => {
+    assertDenies("writer", "echo hi && rm -rf /", DESTRUCTIVE);
+  });
+  it("allows echo hi && ls", () => {
+    assertAllows("writer", "echo hi && ls");
+  });
+});
+
+describe("UYU SINGLE-AMPERSAND: |& stays a pipe deny (not a split separator)", () => {
+  // SHELL_PIPE_RE (`/\\|/`) already matches the `|` in `|&`; the split on
+  // `&` leaves `|` in the left segment so the per-segment pipe deny fires.
+  // Consuming `|&` whole in the split would erase the pipe signal.
+  it("denies echo hi |& ls as PIPE", () => {
+    assertDenies("writer", "echo hi |& ls", "G3-SHELL-DENY-PIPE");
+  });
+});
+
+describe("UYU SINGLE-AMPERSAND: empty-segment robustness", () => {
+  it("allows echo hi & & ls (empty middle skipped, no crash)", () => {
+    assertAllows("writer", "echo hi & & ls");
+  });
+  it("denies echo hi & & rm -rf / (destructive still caught past the empty)", () => {
+    assertDenies("writer", "echo hi & & rm -rf /", DESTRUCTIVE);
+  });
+  it("denies bare & fail-closed (no command segment)", () => {
+    assertDenies("writer", "&", "G3-SHELL-DENY-UNCLASSIFIABLE");
+  });
+});
+
+describe("UYU SINGLE-AMPERSAND: read-only seats keep per-segment verdicts", () => {
+  it("seeker ls & rm still denies UNCLASSIFIABLE (no reason drift)", () => {
+    assertDenies("seeker", "ls & rm -rf /tmp/x", "G3-SHELL-DENY-UNCLASSIFIABLE");
+  });
+});
