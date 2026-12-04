@@ -114,7 +114,11 @@ export const DELEGATION_TOKEN_PREFIX = "DISPATCH-DELEGATION";
 
 const DELEGATION_TOKEN_RE = /DISPATCH-DELEGATION\s+([A-Za-z0-9_-]+)/;
 
-/** Parse the delegation token from a subagent prompt; undefined when absent. */
+/** Parse the delegation token from a subagent prompt; undefined when absent.
+ * No-authority extractor (dispatch-aim): parsing never authorizes. The token
+ * is a fast-fail pre-check input to `DelegationRegistry.authorizeSubagentLaunch`
+ * (the single envelope gate), which re-validates the stored envelope, seat,
+ * terminal state, and parent binding on every launch. */
 export function parseDelegationToken(prompt: unknown): string | undefined {
   if (typeof prompt !== "string") return undefined;
   const match = DELEGATION_TOKEN_RE.exec(prompt);

@@ -22,7 +22,6 @@ import {
 } from "./authority-gate.js";
 import { issueApproval, type ApprovalRecord, type GrantRegistry } from "./task-registry.js";
 import {
-  isIntentTerminal,
   validateEnvelope,
   type DelegationEnvelope,
   type DelegationRegistry,
@@ -568,13 +567,20 @@ function stringData(data: Record<string, unknown>, ...keys: string[]): string | 
 }
 
 /**
- * Fail-closed seat identity for subagent calls: when the target agent is a
- * Dispatch seat, the prompt must carry `DISPATCH-DELEGATION <id>` naming a
- * stored intent for that seat. Missing/invalid/seat-mismatched tokens THROW
- * `DELEG-NO-IDENTITY`; a token bound to a different parent session THROWS
- * `DELEG-PARENT-MISMATCH`; a terminal (completed/crashed/cancelled) token
- * THROWS `DELEG-TERMINAL` — only pending/active tokens launch. A valid
- * token links the parent session. Non-seat agents are logged and allowed.
+ * Fail-closed seat identity for subagent calls (dispatch-aim single gate):
+ * when the target agent is a Dispatch seat, the prompt must carry
+ * `DISPATCH-DELEGATION <id>` naming a stored intent for that seat. The
+ * marker parse is a fast-fail pre-check with NO authority — extraction only
+ * (see parseDelegationToken). All authority lives in
+ * `DelegationRegistry.authorizeSubagentLaunch`, which re-validates the
+ * stored envelope on every launch and then checks seat, terminal state, and
+ * parent binding. Refusals THROW (missing/unknown/mismatched token:
+ * `DELEG-NO-IDENTITY`; corrupt stored envelope: `DELEG-BAD-ENVELOPE`;
+ * parent mismatch: `DELEG-PARENT-MISMATCH`; terminal intent:
+ * `DELEG-TERMINAL`) — only pending/active tokens launch. Non-seat agents
+ * are logged and allowed. Choice rationale: fold INTO the envelope gate
+ * (not a parallel marker gate) so token checks and envelope checks cannot
+ * drift apart; the hook stays a thin throw/log adapter over the one gate.
  */
 function enforceSubagentIdentity(
   event: ToolExecuteEvent,
@@ -598,32 +604,38 @@ function enforceSubagentIdentity(
     log("host.capability.missing", { capability: "delegation" });
     return;
   }
-  const intent = delegation.getIntent(token);
-  if (intent === undefined) {
-    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
+  const parentSessionID =
+    typeof event.sessionID === "string" && event.sessionID.length > 0 ? event.sessionID : undefined;
+  const verdict = delegation.authorizeSubagentLaunch(
+    parentSessionID === undefined ? { token, agent } : { token, agent, parentSessionID },
+  );
+  if (!verdict.allowed) {
+    log("tool.execute.before.deny", { tool: event.tool, reason: verdict.reason });
+    if (verdict.reason === "DELEG-PARENT-MISMATCH") {
+      throw new Error(`DELEG-PARENT-MISMATCH: delegation "${token}" is bound to another parent session`);
+    }
+    if (verdict.reason === "DELEG-TERMINAL") {
+      throw new Error(`DELEG-TERMINAL: delegation "${token}" is ${verdict.state}`);
+    }
+    if (verdict.reason === "DELEG-BAD-ENVELOPE") {
+      throw new Error(
+        `DELEG-BAD-ENVELOPE: delegation "${token}" stored envelope fails re-validation (${(verdict.errors ?? []).join(", ")}). ` +
+          `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
+      );
+    }
+    if (verdict.seat !== undefined) {
+      throw new Error(
+        `DELEG-NO-IDENTITY: delegation "${token}" targets seat "${verdict.seat}", not "${agent}". ` +
+          `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
+      );
+    }
     throw new Error(
       `DELEG-NO-IDENTITY: unknown delegation "${token}". ` +
         `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
     );
   }
-  if (intent.seat !== agent) {
-    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-NO-IDENTITY" });
-    throw new Error(
-      `DELEG-NO-IDENTITY: delegation "${token}" targets seat "${intent.seat}", not "${agent}". ` +
-        `Recovery: call dispatch_delegate first and start the child prompt with the returned promptPrefix verbatim.`,
-    );
-  }
-  if (isIntentTerminal(intent.state)) {
-    log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-TERMINAL" });
-    throw new Error(`DELEG-TERMINAL: delegation "${token}" is ${intent.state}`);
-  }
-  if (typeof event.sessionID === "string" && event.sessionID.length > 0) {
-    const linked = delegation.linkParent(token, event.sessionID);
-    if (!linked.linked && linked.reason === "DELEG-PARENT-MISMATCH") {
-      log("tool.execute.before.deny", { tool: event.tool, reason: "DELEG-PARENT-MISMATCH" });
-      throw new Error(`DELEG-PARENT-MISMATCH: delegation "${token}" is bound to another parent session`);
-    }
-    log("delegation.before.linked", { delegationId: token, seat: agent, ...linked });
+  if (verdict.parentLink !== undefined) {
+    log("delegation.before.linked", { delegationId: token, seat: agent, ...verdict.parentLink });
   } else {
     log("delegation.before.validated", { delegationId: token, seat: agent });
   }

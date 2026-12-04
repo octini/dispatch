@@ -18,14 +18,19 @@
 // EXPOSURE BOUND (band re-check, unanimous) PINNED (user-worded 2026-09-28): The exposure budget (the lazy skill bodies + tool schemas + injected policy + handoff material per F8-PS-09) is a CONFIGURABLE BOUND — the default is 2000 tokens (DEFAULT_EXPOSURE_BOUND); warnings at 75%; the breach path is enforced now: the F8-Q9 trim order (evidence, then skill-meta) then park/escalate — never unbounded, never silent.
 
 import type { PresetPath, SeatId } from "./config.js";
+import { PROMPT_HARD_CAP_TOKENS, PROMPT_TARGET_TOKENS } from "./v2/skills.js";
 import { seatIdentityLine } from "./seat-models.js";
 import * as dispatcher from "./seats/dispatcher.js";
 import * as writer from "./seats/writer.js";
 import * as seeker from "./seats/seeker.js";
 import * as expert from "./seats/expert.js";
 
-export const PROMPT_CORE_TARGET = 500;
-export const PROMPT_CORE_HARD_CAP = 1000;
+// Single invariant (dispatch-3yd): the assembly cap derives from the
+// F8-PS-02 authoritative pair in v2/skills.ts — one literal home, no drift.
+// The exposure ledger bound below stays strictly above this cap (asserted in
+// dispatch-3yd-cap-invariant.test.ts): core-fitting prompts never park on exposure.
+export const PROMPT_CORE_TARGET: 500 = PROMPT_TARGET_TOKENS;
+export const PROMPT_CORE_HARD_CAP: 1000 = PROMPT_HARD_CAP_TOKENS;
 /** Slice-4 exposure ledger bound PINNED (user-worded 2026-09-28): default 2000 tokens, configurable; warnings at 75%; breach = the F8-Q9 trim/park path. */
 export const DEFAULT_EXPOSURE_BOUND = 2000 as const;
 export const EXPOSURE_WARN_FRACTION = 0.75 as const;

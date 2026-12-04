@@ -122,6 +122,11 @@ export function admitRosterSkill(skill: string, verdict: LicenseVerdict): Admiss
 // the PROMPT CORE ONLY (seat instructions + thin always-on layer + F12
 // three-item re-injection set). Skill bodies sit on the separate DISCLOSED
 // EXPOSURE BUDGET where the F8-Q9 trim order applies.
+//
+// AUTHORITATIVE SOURCE (dispatch-3yd): this pair is the single literal home
+// of the 500/1000 prompt-core cap. The assembly copy in src/prompt.ts
+// (PROMPT_CORE_TARGET / PROMPT_CORE_HARD_CAP) derives from these — never the
+// reverse — so the two count sites cannot drift.
 export const PROMPT_TARGET_TOKENS = 500 as const;
 export const PROMPT_HARD_CAP_TOKENS = 1000 as const;
 

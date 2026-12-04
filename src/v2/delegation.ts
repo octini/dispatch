@@ -176,6 +176,36 @@ export function isIntentTerminal(state: DelegationIntentState): boolean {
   return state === "completed" || state === "cancelled" || state === "crashed";
 }
 
+/** Single-gate subagent launch authorization (dispatch-aim): the envelope
+ * gate owns marker authority. The DISPATCH-DELEGATION token arrives as a
+ * fast-fail pre-check input with no independent authority — this gate
+ * re-validates the stored envelope on every launch, then seat, terminal
+ * state, and parent binding, in that order. */
+export interface SubagentLaunchRequest {
+  /** Extracted DISPATCH-DELEGATION token; undefined = marker absent. */
+  readonly token: string | undefined;
+  readonly agent: string;
+  readonly parentSessionID?: string;
+}
+
+export interface SubagentLaunchVerdict {
+  readonly allowed: boolean;
+  readonly reason:
+    | "DELEG-LAUNCH-OK"
+    | "DELEG-NO-IDENTITY"
+    | "DELEG-BAD-ENVELOPE"
+    | "DELEG-TERMINAL"
+    | "DELEG-PARENT-MISMATCH";
+  /** Intent seat when the token resolved to a stored intent (refusal disclosure). */
+  readonly seat?: SeatId | undefined;
+  /** Intent state when the token resolved to a stored intent (refusal disclosure). */
+  readonly state?: DelegationIntentState | undefined;
+  /** Stored-envelope validation errors, present only on DELEG-BAD-ENVELOPE. */
+  readonly errors?: readonly string[] | undefined;
+  /** Parent-link outcome, present only on allowed launches with a parent session. */
+  readonly parentLink?: { readonly linked: boolean; readonly reason: string } | undefined;
+}
+
 /** Dispatch-owned delegation registry: host session handles bound to
  * seat/task/envelope/lineage before any mutating tool can run. Completed,
  * cancelled, and rolled-over sessions are preserved as evidence but never
@@ -375,6 +405,60 @@ export class DelegationRegistry {
     }
     if (intent.parentSessionID === parentSessionID) return { linked: true, reason: "DELEG-PARENT-KNOWN" };
     return { linked: false, reason: "DELEG-PARENT-MISMATCH" };
+  }
+
+  /** Authorize one subagent launch through the envelope gate (dispatch-aim
+   * single gate). Fail-closed throughout: a missing/unknown token, a
+   * seat-mismatched token, a stored envelope that fails re-validation, a
+   * terminal intent, or a parent-bound token from another parent all refuse
+   * — only a pending/active intent for this seat (and parent) launches. The
+   * marker parse stays outside as a no-authority extractor; every refusal
+   * and the launch itself is decided here. */
+  authorizeSubagentLaunch(request: SubagentLaunchRequest): SubagentLaunchVerdict {
+    const token = request.token;
+    if (token === undefined || token.length === 0) {
+      return { allowed: false, reason: "DELEG-NO-IDENTITY" };
+    }
+    const intent = this.intents.get(token);
+    if (intent === undefined) {
+      return { allowed: false, reason: "DELEG-NO-IDENTITY" };
+    }
+    const errors = validateEnvelope(intent.envelope);
+    if (errors.length > 0) {
+      return {
+        allowed: false,
+        reason: "DELEG-BAD-ENVELOPE",
+        seat: intent.seat,
+        state: intent.state,
+        errors,
+      };
+    }
+    if (intent.seat !== request.agent) {
+      return { allowed: false, reason: "DELEG-NO-IDENTITY", seat: intent.seat, state: intent.state };
+    }
+    if (isIntentTerminal(intent.state)) {
+      return { allowed: false, reason: "DELEG-TERMINAL", seat: intent.seat, state: intent.state };
+    }
+    const parent = request.parentSessionID;
+    if (typeof parent === "string" && parent.length > 0) {
+      const linked = this.linkParent(token, parent);
+      if (!linked.linked) {
+        return {
+          allowed: false,
+          reason: "DELEG-PARENT-MISMATCH",
+          seat: intent.seat,
+          state: intent.state,
+        };
+      }
+      return {
+        allowed: true,
+        reason: "DELEG-LAUNCH-OK",
+        seat: intent.seat,
+        state: intent.state,
+        parentLink: { linked: linked.linked, reason: linked.reason },
+      };
+    }
+    return { allowed: true, reason: "DELEG-LAUNCH-OK", seat: intent.seat, state: intent.state };
   }
 
   /** Link the host child session. Pending becomes active; the child map

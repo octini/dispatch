@@ -28,7 +28,7 @@ import {
 import { checkStandardRecord, checkHeavyRecord, checkCompactRecord } from "../workflow/records.js";
 import { buildCouncilSink } from "../council/sink.js";
 import { createDelegateLedger, runDelegate, buildDispatchTaskTool, probeGitReversible, type SpawnRunner } from "../pi-delegate.js";
-import { buildPromptCore } from "../prompt.js";
+import { PROMPT_CORE_HARD_CAP, buildPromptCore } from "../prompt.js";
 import * as dispatcher from "../seats/dispatcher.js";
 
 function tinyEvidence() {
@@ -108,7 +108,7 @@ describe("F3 classification: every task classified before dispatch (F3-SD-05)", 
     const result = buildPromptCore({ seat: "dispatcher", livingSpecPointer: "dispatch-spec rev test-1" });
     assert.equal(result.refused, false);
     assert.ok(result.prompt.includes(dispatcher.classificationGuide), "prompt core misses the full guide");
-    assert.ok(result.coreTokens <= 1000, `dispatcher core ${result.coreTokens} exceeds the hard cap`);
+    assert.ok(result.coreTokens <= PROMPT_CORE_HARD_CAP, `dispatcher core ${result.coreTokens} exceeds the hard cap`);
   });
 });
 
