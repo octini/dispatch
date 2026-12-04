@@ -93,6 +93,8 @@ diff -q dist/bootstrap/index.js deps/bootstrap/index.js
 node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
 ```
 
+Live-root symlink (dispatch-3yd repair): `deps/v2` is a symlink to `dispatch-dist` (`ln -s dispatch-dist deps/v2`, relative link mirroring the dist layout; verify with `readlink deps/v2` plus `diff -q deps/v2/skills.js dist/v2/skills.js`). Any dist-root file importing `./v2/*` needs it — today only `prompt.js` (`./v2/skills.js`, which resolves in-repo at `dist/v2/skills.js` but strands the two-target copy without the link, the exact fracture the 3yd deploy hit). The postbuild resolve-check (dispatch-jkl) models this layout and fails the build if any deployed relative import stops resolving.
+
 No manual closure step: the nine files above are exactly the postbuild
 closure set — if the build passes, the copy list is complete. Never copy
 `dist/v2` alone; the adapter fails to load (97/1) without the deps-root
