@@ -124,11 +124,17 @@ const SHELL_ENV_TRICK_RE = /\b(PAGER|EDITOR|VISUAL|GIT_[A-Z][A-Z0-9_]*)\b/;
  * destructive-file-op heads `shred`/`truncate`/`unlink` (no writer need:
  * the writer has `rm` for deliberate deletions; these bypass that rule's
  * allow legs) plus `dd` (disk destroyer; `of=` writes raw — whole-head
- * deny, no writer need). */
+ * deny, no writer need).
+ * Dispatch-jij: shell-internal prefix class `command`/`time`/`builtin`
+ * (same family as the listed `exec`/`eval`/`source` — `command git-clean
+ * -fdx` executed while the head gate saw only `command`). Decision:
+ * deny-list the prefix head, not the next token as effective head —
+ * simpler, fail-closed (`time ls` over-denies, F-4 precedent). */
 const SHELL_INTERPRETER_HEADS: readonly string[] = [
   "sh", "bash", "zsh", "fish", "dash", "ksh", "python", "python3",
   "node", "deno", "bun", "perl", "ruby", "php", "lua", "env",
-  "xargs", "eval", "exec", "source", "sudo", "su", "doas",
+  "xargs", "eval", "exec", "source", "command", "time", "builtin",
+  "sudo", "su", "doas",
   "cmd", "powershell", "pwsh", "wmic", "cscript",
   "uv", "uvx", "r", "rscript", "julia", "rake", "csh", "tcsh",
   "awk", "gawk", "mawk", "nawk", "osascript", "expect",
@@ -359,6 +365,19 @@ function shellHead(argv: readonly string[]): string {
  * — only the writer verdict changes.
  */
 const SHELL_DESTRUCTIVE_REASON = "G3-SHELL-DENY-DESTRUCTIVE";
+/** Git subcommands denied wholesale for the writer (dispatch-5wk `clean`;
+ * dispatch-jij `daemon` + spaced `receive-pack`/`upload-pack`/
+ * `upload-archive`). One token set, one any-token scan, one reason: the tag
+ * is the established "dangerous git subcommand" channel. Known over-deny
+ * (fail-closed, F-4 precedent): a path operand literally carrying one of
+ * these names (`git add clean`, `git add daemon`) denies too. */
+const SHELL_DENIED_GIT_SUBCOMMANDS: readonly string[] = [
+  "clean",
+  "daemon",
+  "receive-pack",
+  "upload-pack",
+  "upload-archive",
+];
 /** Protected defaults minus `node_modules/`, slash forms kept
  * (`rm -rf node_modules` must stay ALLOW, at any depth). Arm 7 runs the
  * shared case-insensitive candidate predicate over this list
@@ -543,12 +562,44 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   // exactly `clean` instead of testing argv[1]. Known over-deny
   // (fail-closed, F-4 precedent): a path operand literally named `clean`
   // (`git add clean`) denies too: documented, not a defect.
+  // Dispatch-jij (Horowitz 5wk re-review): the same one-rule shape covers
+  // the git-network forms — `daemon` (listener serving the workspace repo)
+  // plus spaced `receive-pack`/`upload-pack`/`upload-archive` (dashed forms
+  // already deny interpreter-tier via isDashedGitHead). Token-set extension,
+  // not a second rule: one scan, one reason, one over-deny class
+  // (`git add daemon` denies like `git add clean`).
   // Seeker/expert already deny UNCLASSIFIABLE
-  // (`clean` is not an allowlisted git subcommand), dispatcher TYPED-ONLY,
+  // (none of these are allowlisted git subcommands), dispatcher TYPED-ONLY,
   // so this writer-reached-only check causes no seat drift. Basename leg
   // per the 7xo deny-side convention (`/usr/bin/git clean -fdx` denies).
+  // Dispatch-jij F1 (Horowitz focused review): also test the fully-unsquashed
+  // form (strip ALL quote chars + backslashes — same mechanism as the rm rule).
+  // stripOuterQuotes-only misses adjacent-quote concat (`"da"emon` ->
+  // `daemon`, `"cle"an` -> `clean`) which lexes to the denied name in real
+  // bash — those denies are correct. Deny on either stripped or unsquashed
+  // hit. Dispatch-jij re-review correction: the unsquash-exact over-deny
+  // families are (a) tokenizer fragments of quoted multi-word operands —
+  // tokenizeSegment (above) splits on whitespace with no quote awareness, so
+  // `git commit -m "clean up"` yields fragment `"clean`, which unsquashes
+  // to `clean` (real bash lexes the word as `clean up`); a widening of the
+  // pre-existing standalone-fragment artifact (`git commit -m "the clean
+  // build"` already denied pre-F1 via the strip arm) — and (b) escaped
+  // quote/backslash operands (`git add da\'emon` lexes to `da'emon` but
+  // unsquashes to `daemon`; `git add cl\\ean` likewise). No local scoping
+  // is possible: `git d"aemon` / `git da\emon` lex to the denied name with
+  // an unpaired quote/backslash, per-fragment indistinguishable from the
+  // artifact shapes without quote-aware tokenization — fail-closed stands,
+  // writer workaround is rephrasing/rename.
   if (head === "git" || base === "git") {
-    if (argv.slice(1).some((token) => stripOuterQuotes(token) === "clean")) {
+    if (
+      argv
+        .slice(1)
+        .some(
+          (token) =>
+            SHELL_DENIED_GIT_SUBCOMMANDS.includes(stripOuterQuotes(token)) ||
+            SHELL_DENIED_GIT_SUBCOMMANDS.includes(unsquashQuotesBackslashes(token)),
+        )
+    ) {
       return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
     }
   }
