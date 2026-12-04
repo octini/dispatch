@@ -109,7 +109,7 @@ const SHELL_INTERPRETER_HEADS: readonly string[] = [
 const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!null)/i;
 /** Flags that smuggle execution or config into read-only git forms. */
 const SHELL_DANGEROUS_FLAG_RE =
-  /^--?(upload-pack|receive-pack|execdir|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok)(=|$)/;
+  /^--?(upload-pack|receive-pack|execdir|exec|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok|no-preserve-root)(=|$)/;
 
 /**
  * Read-only allowlist heads (permissions.md §2.5 gap-shell): git metadata
@@ -231,6 +231,105 @@ function shellHead(argv: readonly string[]): string {
   return (argv[0] ?? "").trim().toLowerCase();
 }
 
+/**
+ * Destructive-operand rule (dispatch-uyu, Horowitz 7xo Q4 recommendation (b)):
+ * `rm`/`rmdir` deny on any destructive operand token. Binds every segment
+ * whose head (full or basename, per the 7xo deny-side convention via
+ * shellHeadBasename) is `rm` or `rmdir`. Deny reason is the distinct tag
+ * G3-SHELL-DENY-DESTRUCTIVE, in the existing G3-SHELL-DENY-* family.
+ * Arms: (1) exactly `/` or `/*`; (2) any `~`-leading token (covers `~`, `~/x`, `~+`, `~-`, `~<user>` — leading-tilde always expands; mid-token `~` stays literal); (3) `.`/`..` or
+ * `./`/`../`-prefixed; (4) any absolute operand (starts with `/` — closes
+ * `rm -rf /usr`, `/etc`, `/tmp/x`, consistent with the runner allowance's
+ * relative-only posture); (5) contains `$` or a backtick; (6) exactly `*`
+ * (kept: `rm *` wipes the cwd, same destructive class — rationale in the
+ * test file); (7) equals or sits under a protected path from
+ * PROTECTED_PATH_DEFAULTS minus `node_modules/` (closes `rm -rf .git`;
+ * excluding `node_modules` preserves the named `rm -rf node_modules` flow).
+ * Placement is load-bearing: called from shellSegmentVerdict AFTER the
+ * class regexes (shellPolicyVerdict, which runs before any segment verdict)
+ * and AFTER the per-seat head verdict (interpreter / typed-only /
+ * read-only-allowlist), BEFORE the writer fall-through allow. Order effect:
+ * seeker/expert `rm` still denies G3-SHELL-DENY-UNCLASSIFIABLE via the
+ * allowlist block above, dispatcher `rm` still denies G3-SHELL-DENY-TYPED-ONLY
+ * — only the writer verdict changes.
+ */
+const SHELL_DESTRUCTIVE_REASON = "G3-SHELL-DENY-DESTRUCTIVE";
+/** Protected defaults minus `node_modules/`, trailing slashes stripped for
+ * exact/prefix compare (`rm -rf node_modules` must stay ALLOW). */
+const SHELL_DESTRUCTIVE_PROTECTED: readonly string[] = PROTECTED_PATH_DEFAULTS.filter(
+  (p) => p !== "node_modules/",
+).map((p) => p.replace(/\/+$/, ""));
+function isDestructiveOperand(token: string): boolean {
+  if (token === "/" || token === "/*") return true;
+  if (token.startsWith("~")) return true;
+  if (token === "." || token === ".." || token.startsWith("./") || token.startsWith("../")) return true;
+  if (token.startsWith("/")) return true;
+  if (token.includes("$") || token.includes("`")) return true;
+  // Accepted policy (NOT a defect): `*/*`-family compounds (`*/*`, `*/x`) stay
+  // ALLOW -- pre-7xo arm-6 exact-`*` shape; widening arm 6 is a maintainer
+  // policy question, not a defect.
+  if (token === "*") return true;
+  const trimmed = token.length > 1 ? token.replace(/\/+$/, "") : token;
+  for (const p of SHELL_DESTRUCTIVE_PROTECTED) {
+    if (trimmed === p || trimmed.startsWith(`${p}/`)) return true;
+  }
+  return false;
+}
+/** Strip paired outer quotes, repeatably: `'"x"'` -> `"x"` -> `x`.
+ * The tokenizer never strips quotes, and quoting preserves `/`, `.`, and
+ * path names (not shell metacharacters), so `rm -rf "/"` would otherwise
+ * bypass the rule. Callers run isDestructiveOperand on BOTH raw and
+ * stripped tokens and deny on either hit.
+ * Note: stripped-form arm 2/6 hits (`rm -rf "~"`, `rm -rf "*"`) over-deny
+ * benign literal deletions — fail-closed, consistent with the rule's
+ * documented false-deny posture (`./build` precedent). */
+/** Fully-unsquashed form: strip ALL quote chars and backslashes.
+ * Closes partial-quote/backslash evasion the paired-outer strip misses:
+ * adjacent-quote concat (`'/'x` -> `/x`, `'/'*` -> `/*`) and backslash
+ * escapes (`\\/` -> `/`) lex into destructive operands in real shell but
+ * pass both raw and outer-stripped checks unchanged. Callers run
+ * isDestructiveOperand on the unsquashed form too and deny on hit.
+ * Note: this over-denies exotic literal names (`\\*`, `'~x'` deny benign
+ * literals) — fail-closed, consistent with the rule's documented
+ * false-deny posture (`./build`, `"~"`/`"*"` precedent). */
+function unsquashQuotesBackslashes(token: string): string {
+  return token.replace(/['"\\]/g, "");
+}
+function stripOuterQuotes(token: string): string {
+  let s = token;
+  while (s.length >= 2) {
+    const first = s[0];
+    const last = s[s.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      s = s.slice(1, -1);
+    } else {
+      break;
+    }
+  }
+  return s;
+}
+function shellDestructiveVerdict(argv: readonly string[]): AuthorityDecision | null {
+  const head = shellHead(argv);
+  const base = shellHeadBasename(head);
+  if (head !== "rm" && head !== "rmdir" && base !== "rm" && base !== "rmdir") return null;
+  for (const token of argv.slice(1)) {
+    if (isDestructiveOperand(token)) {
+      return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
+    }
+    const stripped = stripOuterQuotes(token);
+    if (stripped !== token && isDestructiveOperand(stripped)) {
+      return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
+    }
+    if (token.includes("'") || token.includes('"') || token.includes("\\")) {
+      const unsquashed = unsquashQuotesBackslashes(token);
+      if (unsquashed !== token && unsquashed !== stripped && isDestructiveOperand(unsquashed)) {
+        return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
+      }
+    }
+  }
+  return null;
+}
+
 /** Basename of a normalized head (`/bin/sh` -> `sh`, `sh` -> `sh`).
  * Dispatch-7xo: absolute-path invocation (`/bin/sh evil.sh`) must hit the
  * same deny lists as the bare head. Checked ONLY against the deny lists
@@ -310,6 +409,12 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
     }
     return null;
   }
+  // Dispatch-uyu: destructive-operand rule — after the per-seat head verdict
+  // above (interpreter / typed-only / read-only-allowlist), before the
+  // writer fall-through below. Only the writer reaches here for rm/rmdir:
+  // seeker/expert already denied UNCLASSIFIABLE, dispatcher TYPED-ONLY.
+  const destructive = shellDestructiveVerdict(argv);
+  if (destructive !== null) return destructive;
   for (const token of argv.slice(1)) {
     if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
       return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
@@ -331,29 +436,41 @@ export function shellPolicyVerdict(
   command: string,
   shellPolicy: SeatShellPolicy = "broader-shell",
 ): AuthorityDecision | null {
-  if (command.trim().length === 0) {
+  // Dispatch-uyu round-three/four: join backslash-newline continuations BEFORE
+  // anything else for ODD backslash runs only: bash lexes `\\` as one literal
+  // backslash (the pair is consumed by the escape), so the newline after an
+  // even run TERMINATES instead of continuing. The odd-run join consumes
+  // backslash-pairs plus one more backslash and the newline; even runs leave
+  // the newline for the compound split, restoring the round-three per-segment
+  // deny. The preceding space is preserved, so `rm -rf \` + newline + `/`
+  // lexes as `rm -rf /`. Order is join -> class regexes -> compound split ->
+  // segment verdicts (recursion re-applies the join idempotently).
+  // JS lookbehind is supported in the Node >=22 / bun runtimes (green suite
+  // below), so no scanner fallback was needed.
+  const lexed = command.replace(/(?<!\\)(?:\\\\)*\\\r?\n/g, "");
+  if (lexed.trim().length === 0) {
     return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
   }
   // F-4 disclosure: the class regexes below match the whole command string,
   // so they over-deny fail-closed (the safe direction). Known over-denies:
   // `rg -n "GIT_PAGER" src` (ENV-TRICK) and `git log --grep curl` (NET-TOOL)
   // are denied.
-  if (SHELL_NET_TOOL_RE.test(command)) {
+  if (SHELL_NET_TOOL_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-NET-TOOL" };
   }
-  if (SHELL_LOOPBACK_RE.test(command)) {
+  if (SHELL_LOOPBACK_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-LOOPBACK-PORT" };
   }
-  if (SHELL_CREDENTIAL_RE.test(command)) {
+  if (SHELL_CREDENTIAL_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-CREDENTIAL" };
   }
-  if (SHELL_ENV_PREFIX_RE.test(command) || SHELL_ENV_TRICK_RE.test(command)) {
+  if (SHELL_ENV_PREFIX_RE.test(lexed) || SHELL_ENV_TRICK_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-ENV" };
   }
-  if (SHELL_REDIRECT_RE.test(command)) {
+  if (SHELL_REDIRECT_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-REDIRECT" };
   }
-  const segments = command.split(SHELL_COMPOUND_SPLIT_RE);
+  const segments = lexed.split(SHELL_COMPOUND_SPLIT_RE);
   if (segments.length > 1) {
     for (const segment of segments) {
       const verdict = shellPolicyVerdict(segment, shellPolicy);
@@ -361,13 +478,13 @@ export function shellPolicyVerdict(
     }
     return null;
   }
-  if (SHELL_PIPE_RE.test(command) || SHELL_SUBSTITUTION_RE.test(command)) {
+  if (SHELL_PIPE_RE.test(lexed) || SHELL_SUBSTITUTION_RE.test(lexed)) {
     return { effect: "deny", reason: "G3-SHELL-DENY-PIPE" };
   }
   if (shellPolicy !== "typed-tools-only" && shellPolicy !== "read-only-allowlist" && shellPolicy !== "broader-shell") {
     return { effect: "deny", reason: "G3-SHELL-DENY-UNCLASSIFIABLE" };
   }
-  return shellSegmentVerdict(command, shellPolicy);
+  return shellSegmentVerdict(lexed, shellPolicy);
 }
 
 /** Seat lookup for shell queries: unknown agents fail closed at the call site. */
