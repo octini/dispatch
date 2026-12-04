@@ -249,7 +249,13 @@ function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | n
       return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
     }
     for (const token of argv.slice(2)) {
-      if (token.startsWith("-") || SHELL_DANGEROUS_FLAG_RE.test(token)) {
+      // Dispatch-t73: deny-side flag unsquash (same family as the segment
+      // flag loops below).
+      if (
+        token.startsWith("-") ||
+        SHELL_DANGEROUS_FLAG_RE.test(token) ||
+        SHELL_DANGEROUS_FLAG_RE.test(unsquashQuotesBackslashes(token))
+      ) {
         return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
       }
       if (
@@ -439,7 +445,10 @@ function stripOuterQuotes(token: string): string {
 function shellDestructiveVerdict(argv: readonly string[]): AuthorityDecision | null {
   const head = shellHead(argv);
   const base = shellHeadBasename(head);
-  if (head !== "rm" && head !== "rmdir" && base !== "rm" && base !== "rmdir") return null;
+  // Dispatch-t73: deny-side unsquash — `r"m"`, `R"M"`, `/bin/r"m"` bind the
+  // rm/rmdir rule via the unsquashed form (lowercase-first composes).
+  const denyForms = [...shellHeadDenyForms(head), ...shellHeadDenyForms(base)];
+  if (!denyForms.includes("rm") && !denyForms.includes("rmdir")) return null;
   for (const token of argv.slice(1)) {
     if (isDestructiveOperand(token)) {
       return { effect: "deny", reason: SHELL_DESTRUCTIVE_REASON };
@@ -472,6 +481,28 @@ function shellHeadBasename(head: string): string {
   return slash >= 0 ? head.slice(slash + 1) : head;
 }
 
+/**
+ * Dispatch-t73 (Horowitz jij review F2, systemic): head-level
+ * quote/backslash concat bypasses every head rule — `r"m"`, `com"mand"`,
+ * `gi"t-dae"mon` lex to deny-listed heads in real bash while the gate saw
+ * only the quoted raw token. Deny-side matching evaluates BOTH the raw
+ * lowercased head AND the fully-unsquashed form (strip ALL quote chars +
+ * backslashes; already lowercase — shellHead lowercased first) against every
+ * deny list (interpreter, writer extra-denied, versioned-python, dashed-git,
+ * destructive rm/rmdir bind, writer git-head gate). Returns the deduped form
+ * list. The allowlist and the runner allowance stay exact-full-head (no
+ * expansion — the fail-open direction): a quoted `b"un" test` falls through
+ * to the deny-side checks and denies interpreter-tier via unsquashed `bun`
+ * (fail-closed; the writer runs plain `bun test`). Asymmetry rationale:
+ * deny-side unsquash can only over-deny (fail-closed, F-4 precedent);
+ * allow-side unsquash would widen the allow surface (fail-open) — never
+ * expand allows.
+ */
+function shellHeadDenyForms(head: string): readonly string[] {
+  const unsquashed = unsquashQuotesBackslashes(head);
+  return unsquashed === head ? [head] : [head, unsquashed];
+}
+
 function tokenizeSegment(segment: string): readonly string[] {
   return segment.trim().split(/\s+/).filter((t) => t.length > 0);
 }
@@ -498,22 +529,37 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   // while the runner allowance above and the allowlist below stay full-head
   // exact (rationale on shellHeadBasename).
   const base = shellHeadBasename(head);
+  // Dispatch-t73: deny-side unsquash forms (raw + unsquashed, head + basename).
+  const denyForms = [...shellHeadDenyForms(head), ...shellHeadDenyForms(base)];
   if (shellPolicy === "broader-shell") {
     const runnerVerdict = writerTestRunnerVerdict(argv);
     if (runnerVerdict !== undefined) return runnerVerdict;
-    if (WRITER_EXTRA_DENIED_HEADS.includes(head) || WRITER_EXTRA_DENIED_HEADS.includes(base)) {
+    // Dispatch-t73: deny-side unsquash — `w"get"` denies via unsquashed `wget`.
+    if (denyForms.some((form) => WRITER_EXTRA_DENIED_HEADS.includes(form))) {
       return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
     }
   }
+  // Dispatch-t73: deny-side unsquash — `com"mand"`, `gi"t-dae"mon`,
+  // `pytho"n"3.11`, `b"un"` deny via the unsquashed form (binds every seat).
   if (
-    SHELL_INTERPRETER_HEADS.includes(head) ||
-    SHELL_INTERPRETER_HEADS.includes(base) ||
-    isVersionedPythonHead(head) ||
-    isVersionedPythonHead(base) ||
-    isDashedGitHead(head) ||
-    isDashedGitHead(base)
+    denyForms.some(
+      (form) =>
+        SHELL_INTERPRETER_HEADS.includes(form) ||
+        isVersionedPythonHead(form) ||
+        isDashedGitHead(form),
+    )
   ) {
     return { effect: "deny", reason: "G3-SHELL-DENY-INTERPRETER" };
+  }
+  // Dispatch-t73: deny-side unsquash for the net-fetch tier. `wget`/`curl`/
+  // `nc` live in the SHELL_NET_TOOL_RE class tier (NOT in
+  // WRITER_EXTRA_DENIED_HEADS — packet correction), and a quoted `w"get"`
+  // breaks the regex word-boundary, so the deny forms are tested against the
+  // bare tool names here, reusing the NET-TOOL channel. No reason drift: raw
+  // `wget` never reaches this line (the class regex fires first), so this
+  // block fires on quoted forms only. Binds every seat.
+  if (denyForms.some((form) => /^(curl|wget|nc)$/.test(form))) {
+    return { effect: "deny", reason: "G3-SHELL-DENY-NET-TOOL" };
   }
   if (shellPolicy === "typed-tools-only") {
     return { effect: "deny", reason: "G3-SHELL-DENY-TYPED-ONLY" };
@@ -532,7 +578,13 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
       operands = operands.slice(1);
     }
     for (const token of operands) {
-      if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
+      // Dispatch-t73: deny-side flag unsquash — a quoted dangerous flag
+      // denies via the unsquashed form; benign quoted flags (`"--grep=x"`)
+      // are not in the dangerous set and stay unaffected.
+      if (
+        SHELL_DANGEROUS_FLAG_RE.test(token) ||
+        SHELL_DANGEROUS_FLAG_RE.test(unsquashQuotesBackslashes(token))
+      ) {
         return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
       }
       if (token.startsWith("-") && !isSafeDashToken(head, token)) {
@@ -590,7 +642,10 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
   // an unpaired quote/backslash, per-fragment indistinguishable from the
   // artifact shapes without quote-aware tokenization — fail-closed stands,
   // writer workaround is rephrasing/rename.
-  if (head === "git" || base === "git") {
+  // Dispatch-t73: deny-side unsquash — `g"it" clean` binds the
+  // denied-git-subcommand rule via the unsquashed form (writer-reached-only;
+  // read-only seats already returned above, so no allowlist drift).
+  if (denyForms.includes("git")) {
     if (
       argv
         .slice(1)
@@ -604,7 +659,13 @@ function shellSegmentVerdict(segment: string, shellPolicy: SeatShellPolicy): Aut
     }
   }
   for (const token of argv.slice(1)) {
-    if (SHELL_DANGEROUS_FLAG_RE.test(token)) {
+    // Dispatch-t73: deny-side flag unsquash — `git shell "-c" x` denies via
+    // unsquashed `-c` (benign quoted flags stay unaffected — same rationale
+    // as the allowlist loop above).
+    if (
+      SHELL_DANGEROUS_FLAG_RE.test(token) ||
+      SHELL_DANGEROUS_FLAG_RE.test(unsquashQuotesBackslashes(token))
+    ) {
       return { effect: "deny", reason: "G3-SHELL-DENY-OPTION" };
     }
     if (SHELL_TRAVERSAL_RE.test(token)) {
