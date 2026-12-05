@@ -291,6 +291,8 @@ function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | n
 }
 
 /** Package-runner heads with no read-only leg: never shell (writer included).
+ * Dispatch-aoc extension: file-creating/moving/overwriting heads join the
+ * same writer-reached-only list (G3 probe P10 tee/pipe bypass).
  * Dispatch-5wk sweep (Horowitz uw1 Q4 + uyu residuals, fail-closed — no
  * writer need found for any of these; the writer edits code and runs
  * project tests): execution wrappers `nohup`/`timeout`/`nice`/`setsid`/
@@ -339,6 +341,50 @@ const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "pip",
   "pip3",
   "cargo",
+  // Dispatch-aoc (G3 probe P10 finding, dispatch-4mw.8): file-creating /
+  // moving / overwriting heads the writer must never reach by shell — file
+  // mutations go through the approval-gated edit tool. Writer-reached-only:
+  // seeker/expert already deny UNCLASSIFIABLE and dispatcher TYPED-ONLY
+  // before this check (pinned, no drift). Reason reuses the established
+  // extra-denied G3-SHELL-DENY-INTERPRETER channel (no new tag).
+  // P10 fallback: `tee` (incl. `-a`), `cp`, `mv`, `install(1)` (distinct
+  // from the `npm install` verbs, which deny on the package-manager heads
+  // above), `sponge` (moreutils).
+  "tee",
+  "cp",
+  "mv",
+  "install",
+  "sponge",
+  // Empty-file creation (`touch`) is a file write without approval.
+  // Link creation (`ln`, hardlink sibling `link`) is a symlink-spoof vector.
+  // `patch` applies diffs = file edits without approval.
+  "touch",
+  "ln",
+  "link",
+  "patch",
+  // Fail-closed sweep (default deny: no writer need found for any of these;
+  // the writer edits code and runs project tests, nothing else): archive
+  // create/extract (`tar`, `zip`, `unzip`, `ar`, `cpio`) both write files;
+  // node creation (`mknod`, `mkfifo`); output-file writers by design with no
+  // read-only leg (`split`, `csplit`); scripted in-place editors (`ed`,
+  // `ex`) plus interactive editors with no non-interactive writer use
+  // (`vi`, `vim`, `nvim`, `nano`, `emacs`).
+  "tar",
+  "zip",
+  "unzip",
+  "ar",
+  "cpio",
+  "mknod",
+  "mkfifo",
+  "split",
+  "csplit",
+  "ed",
+  "ex",
+  "vi",
+  "vim",
+  "nvim",
+  "nano",
+  "emacs",
 ];
 
 /** Head comparison normalizes to lowercase (dispatch-uw1): on
