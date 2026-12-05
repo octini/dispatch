@@ -103,13 +103,13 @@ export interface AgentsConfigSignals {
   readonly agentsConfigParseable: boolean;
 }
 
-export function agentsSignalsForLoad(load: AgentsConfigLoad): AgentsConfigSignals {
+export function agentsSignalsForLoad(load: AgentsConfigLoad, preset: ModelPresetId = "none"): AgentsConfigSignals {
   if (load.status === "absent") return { agentsEntry: "absent", agentsConfigPresent: false, agentsConfigParseable: true };
   if (load.status === "unparseable") {
     return { agentsEntry: "modified", agentsConfigPresent: true, agentsConfigParseable: false };
   }
   return {
-    agentsEntry: assessAgentsEntry(load.parsed),
+    agentsEntry: assessAgentsEntry(load.parsed, preset),
     agentsConfigPresent: true,
     agentsConfigParseable: true,
   };
@@ -124,7 +124,7 @@ export interface AgentsConfigBinding extends AgentsConfigSignals {
   readonly disclosures: readonly string[];
 }
 
-export function bindAgentsConfig(resolved: ResolvedConfig): AgentsConfigBinding {
+export function bindAgentsConfig(resolved: ResolvedConfig, preset: ModelPresetId = "none"): AgentsConfigBinding {
   if (resolved.jsoncOnly) {
     return {
       configPath: resolved.configPath,
@@ -138,7 +138,7 @@ export function bindAgentsConfig(resolved: ResolvedConfig): AgentsConfigBinding 
     };
   }
   const load = loadAgentsEntry(resolved.configPath);
-  const signals = agentsSignalsForLoad(load);
+  const signals = agentsSignalsForLoad(load, preset);
   return {
     configPath: resolved.configPath,
     jsoncOnly: false,
@@ -287,11 +287,12 @@ export function makeMergeAgentsConfigEffect(binding: {
   readonly configPath: string;
   readonly jsoncOnly: boolean;
   readonly disclose: (message: string) => void;
+  readonly preset?: ModelPresetId;
 }): () => SurfaceResult {
   return () => {
     let outcome: InstallAgentsConfigOutcome;
     try {
-      outcome = installAgentsConfig({ configPath: binding.configPath, authorized: true, jsoncOnly: binding.jsoncOnly });
+      outcome = installAgentsConfig({ configPath: binding.configPath, authorized: true, jsoncOnly: binding.jsoncOnly, preset: binding.preset ?? "none" });
     } catch (err) {
       binding.disclose(`agents config install threw (${String(err)}): previous content intact`);
       return "failed";
@@ -311,6 +312,12 @@ export interface AgentsSetupInput {
   readonly baseSignals: BaseProjectSignals;
   readonly baseEffects: BaseBootstrapEffects;
   readonly env?: ConfigEnv;
+  /** F7 model preset threaded to BOTH bootstrap sites from this one source
+   * (dispatch-8iv): the signals read (`bindAgentsConfig` →
+   * `agentsSignalsForLoad` → `assessAgentsEntry`) and the merge effect
+   * (`makeMergeAgentsConfigEffect` → `installAgentsConfig`). `none`
+   * (default) writes no `model` keys — current behavior, unchanged. */
+  readonly preset?: ModelPresetId;
   readonly firstPass: boolean;
   /** Caller-persisted across re-checks; mutated in place (runner contract). */
   readonly failures: Record<StepId, number>;
@@ -345,8 +352,9 @@ export interface AgentsSetupResult {
  * at via `env` — never the developer's real home).
  */
 export function runBootstrapWithAgentsConfig(input: AgentsSetupInput): AgentsSetupResult {
+  const preset = input.preset ?? "none";
   const resolved = resolveConfigPath(input.env);
-  const binding = bindAgentsConfig(resolved);
+  const binding = bindAgentsConfig(resolved, preset);
   const signals: ProjectSignals = {
     ...input.baseSignals,
     agentsEntry: binding.agentsEntry,
@@ -359,6 +367,7 @@ export function runBootstrapWithAgentsConfig(input: AgentsSetupInput): AgentsSet
       configPath: binding.configPath,
       jsoncOnly: binding.jsoncOnly,
       disclose: input.baseEffects.disclose,
+      preset,
     }),
   };
   const report = runBootstrap({

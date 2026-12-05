@@ -19,9 +19,11 @@ import {
   type StepId,
 } from "../v2/bootstrap.js";
 import {
+  agentsSignalsForLoad,
   bindAgentsConfig,
   installAgentsConfig,
   loadAgentsEntry,
+  makeMergeAgentsConfigEffect,
   resolveConfigPath,
   runBootstrapWithAgentsConfig,
   type BaseBootstrapEffects,
@@ -570,6 +572,116 @@ describe("config-install PRESET (dispatch-hmq): installer-applied model pins", (
       assert.ok(!out.skipped.includes("agents.dispatcher"));
       assert.ok(!out.skipped.includes("agents.dispatcher.model"));
       assert.ok(!out.disclosures.some((d) => d.includes("agents.dispatcher.model")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("config-install PRESET THREADING (dispatch-8iv): one source, both consumers", () => {
+  it("same preset on both sites agrees: a personal-pinned config assesses present and the effect is a no-op", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(seed.wrote, true);
+      // Signals site sees the same preset: fully merged reads as present.
+      const signals = agentsSignalsForLoad(loadAgentsEntry(path), "personal");
+      assert.equal(signals.agentsEntry, "present");
+      assert.equal(signals.agentsConfigPresent, true);
+      assert.equal(signals.agentsConfigParseable, true);
+      // Effect site sees the same preset: idempotent, no write, no skip.
+      const second = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(second.result, "ok");
+      assert.equal(second.wrote, false);
+      assert.deepEqual(second.skipped, []);
+      // The effect constructor threads the same preset: no-op ok, no disclosures of divergence.
+      const disclosures: string[] = [];
+      const effect = makeMergeAgentsConfigEffect({
+        configPath: path,
+        jsoncOnly: false,
+        disclose: (m: string) => { disclosures.push(m); },
+        preset: "personal",
+      });
+      assert.equal(effect(), "ok");
+      assert.ok(!disclosures.some((d) => d.includes("agents.dispatcher")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("mismatched preset diverges: the same pinned config assesses modified under the default preset", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(seed.wrote, true);
+      // Default (none) read of a pinned config: model pins look like divergence.
+      const signals = agentsSignalsForLoad(loadAgentsEntry(path));
+      assert.equal(signals.agentsEntry, "modified");
+      // Explicit none matches the omitted default.
+      const explicit = agentsSignalsForLoad(loadAgentsEntry(path), "none");
+      assert.deepEqual(explicit, signals);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runBootstrapWithAgentsConfig threads one preset to both sites: pinned rerun skips, default rerun prompts", () => {
+    const { dir, env } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(seed.wrote, true);
+      // Same preset on the entry: signals agree with the effect, nothing to do.
+      const effects = entryStub(true);
+      const res = runBootstrapWithAgentsConfig({ ...entryInput(env, effects, true), preset: "personal" });
+      assert.equal(res.report.steps.find((s) => s.step === "step4-agents")?.status, "skipped-setup");
+      assert.deepEqual(effects.calls, []);
+      // No preset on the entry: the pinned config reads as modified, so the
+      // runner takes the merge leg and discloses user-edit-wins instead of
+      // skipping — the avoidable prompt this threading removes.
+      const effects2 = entryStub(true);
+      const res2 = runBootstrapWithAgentsConfig(entryInput(env, effects2, true));
+      assert.equal(res2.report.steps.find((s) => s.step === "step4-agents")?.status, "skipped-user-edit");
+      assert.ok(effects2.disclosures.some((d) => d.includes("agents.dispatcher")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("default path unchanged: omitted preset binds and merges exactly like explicit none", () => {
+    const { dir, env } = scratchHome();
+    try {
+      const resolved = resolveConfigPath(env);
+      assert.deepEqual(bindAgentsConfig(resolved), bindAgentsConfig(resolved, "none"));
+      const path = configPathFor(dir);
+      const out = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(out.wrote, true);
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      for (const seat of ["dispatcher", "writer", "seeker", "expert"]) {
+        assert.equal("model" in agents[seat], false);
+      }
+      // Default effect writes no pins either.
+      const { dir: d2 } = scratchHome();
+      try {
+        const path2 = configPathFor(d2);
+        const disclosures: string[] = [];
+        const effect = makeMergeAgentsConfigEffect({
+          configPath: path2,
+          jsoncOnly: false,
+          disclose: (m: string) => { disclosures.push(m); },
+        });
+        assert.equal(effect(), "ok");
+        const parsed2 = JSON.parse(readFileSync(path2, "utf8")) as Record<string, unknown>;
+        const agents2 = parsed2["agents"] as Record<string, Record<string, unknown>>;
+        for (const seat of ["dispatcher", "writer", "seeker", "expert"]) {
+          assert.equal("model" in agents2[seat], false);
+        }
+      } finally {
+        rmSync(d2, { recursive: true, force: true });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
