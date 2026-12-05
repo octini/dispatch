@@ -1,9 +1,8 @@
 # Feature F7 — Models and presets (Dispatch)
 
-Status: user-approved 2026-09-21 (final: Expert Go backup = Qwen 3.8 Flash restored per user cost correction; Kimi-K3 disqualified on cost); runtime unverified; scenarios FUTURE. Requirements
-F7Q1–F7Q5 settled as directed 2026-09-21, runtime unverified; issue OPEN. No implementation, installs,
-code, commits, or pushes. Seventh Stage B feature spec; remaining 6 areas stay stubs (see `README.md`).
-All scenarios FUTURE, not executed. Historical Q1–Q51 and prior amendments are subordinate to settled
+Status: user-approved 2026-09-21 (final: Expert Go backup = Qwen 3.8 Flash restored per user cost correction; Kimi-K3 disqualified on cost); assignment-table slice IMPLEMENTED 2026-12-05 (installer-applied via the `personal`/`work` preset tables in `src/v2/agents.ts`, user-editable per F7-MP-09; personal expert now DeepSeek V4.1 Flash per the 2026-12-05 user decision, body table pending revision); backup-dispatch machinery, disclosure surface, and probes remain FUTURE. The agent pin is a host per-agent default; an explicit user `--model` overrides per session; hard per-seat enforcement stays the F7 probe (modelScope enforce/strict). Requirements
+F7Q1–F7Q5 settled as directed 2026-09-21, runtime unverified; issue OPEN. Seventh Stage B feature spec; remaining 6 areas stay stubs (see `README.md`).
+All section-4 scenarios FUTURE, not executed (the installer asserts the assignment values only; seat→model resolution at runtime stays unverified). Historical Q1–Q51 and prior amendments are subordinate to settled
 F7Q1–F7Q5 where they conflict for this scope. Approved F1/F2/F3/F4/F5/F6 requirements stand untouched.
 
 ## 0. Objective
@@ -60,7 +59,7 @@ Not in this feature:
 - F7-MP-01 — Work-path FIXED assignment (Copilot Business). Dispatcher = Astra
   (xhigh); Expert = Astra (xhigh); Writer = Luna (max); Seeker = Luna
   (max). One fixed model plus variant per seat for v1; no per-task, per-tier, or
-  load-based switching logic is defined here (Q10 tiers deferred). The
+  load-based switching logic is defined here (Q10 tiers deferred). The Copilot strings are recorded verbatim as unpinned data pending a catalog check (F7-MP-10). The
   implementation seat runs a lighter model (Luna) while plans come from a
   stronger model (Astra Dispatcher) and pass Expert review, per the
   user-validated operating assumption in F7-MP-12. (F7Q1; Q10 single fixed

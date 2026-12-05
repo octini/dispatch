@@ -19,7 +19,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { assessAgentsEntry, mergeAgentsIntoConfig } from "./agents.js";
+import { assessAgentsEntry, mergeAgentsIntoConfig, type ModelPresetId } from "./agents.js";
 import {
   runBootstrap,
   type BootstrapEffects,
@@ -149,6 +149,12 @@ export function bindAgentsConfig(resolved: ResolvedConfig): AgentsConfigBinding 
 
 export interface InstallAgentsConfigInput {
   readonly configPath: string;
+  /** Model preset applied to the generated agents (F7 assignment slice,
+   * user decision 2026-12-05). `none` (default) writes no `model` keys —
+   * current behavior, graceful for non-Go users. `personal`/`work` write
+   * the preset `model` field per agent; a pre-existing user `model` key is
+   * user-owned and preserved (F7-MP-09). */
+  readonly preset?: ModelPresetId;
   /** Fail-closed second check: the step4 runner is the authorization gate
    * (first pass, or disclose-and-ask yes on a later pass) and always binds
    * `authorized: true`. `false` assesses nothing and writes nothing. */
@@ -175,9 +181,12 @@ export interface InstallAgentsConfigOutcome {
  * the runner only invokes this effect on the authorized pass). Unparseable
  * content, a `.jsonc`-only home, and a non-object root refuse with
  * user-edit-wins; the existing file stays byte-identical. Conflicting
- * user-owned `dispatcher`/`default_agent`/`build` keys are disclosed and
+ * user-owned `dispatcher`/`default_agent`/`build` keys (and, under a
+ * preset, a pre-existing user `model` key per F7-MP-09) are disclosed and
  * skipped inside the merge (F9-BS-10) while missing Dispatch keys still
- * merge. Filesystem failures return `failed` (single failure-accounting
+ * merge. Model pins land only via the caller-supplied `preset` (`none`
+ * default = no `model` keys); the binding never invents a pin.
+ * Filesystem failures return `failed` (single failure-accounting
  * point in the runner parks at 3) and never leave a half-written config:
  * the write goes to a same-directory tmp file + rename, with best-effort
  * tmp cleanup on failure.
@@ -205,7 +214,7 @@ export function installAgentsConfig(input: InstallAgentsConfigInput): InstallAge
   }
   const existed = load.status === "parsed";
   const existing: unknown = load.status === "parsed" ? load.parsed : undefined;
-  const out = mergeAgentsIntoConfig(existing);
+  const out = mergeAgentsIntoConfig(existing, input.preset ?? "none");
   if (!out.changed) {
     if (out.skipped.length > 0) {
       return {

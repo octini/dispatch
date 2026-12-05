@@ -38,8 +38,67 @@ export interface DispatchAgentDefinition {
   /** Agent prompt (V2 `prompt`; replaces the provider base prompt). */
   readonly prompt: string;
   readonly permissions: readonly DispatchAgentPermission[];
-  /** Model pins are intentionally absent: F7-MP-10 (re-pin at build). */
+  /** Model pin, present only when generated with a preset (F7 assignment
+   * slice, user decision 2026-12-05). Absent under `none` (F7-MP-10:
+   * re-pin at build stays the default). */
+  readonly model?: string;
 }
+
+/** Model preset id: `personal` (OpenCode Go string form
+ * `provider/model#variant`), `work` (Copilot Business names, data only),
+ * or `none` (no pins - the default, current behavior). */
+export type ModelPresetId = "personal" | "work" | "none";
+
+/** Per-seat model assignment plus one named backup per seat (F7-MP-01/02
+ * + F7-MP-04/05). Backups are documented data only: the backup-dispatch
+ * machinery is a follow-up, so backups are never applied to agents. */
+export interface ModelPreset {
+  readonly assignment: Readonly<Record<SeatId, string>>;
+  readonly backups: Readonly<Record<SeatId, string>>;
+}
+
+/** Personal-path FIXED assignment (F7-MP-02, user decision 2026-12-05):
+ * host-confirmed OpenCode Go string form `provider/model#variant`. The
+ * only change vs the F7 September table is expert -> DeepSeek V4.1 Flash. */
+export const PERSONAL_MODEL_PRESET: ModelPreset = {
+  assignment: {
+    dispatcher: "opencode-go/glm-5.3-flash#max",
+    writer: "opencode-go/muse-spark-1.3-contributor#xhigh",
+    seeker: "opencode-go/muse-spark-1.3-contributor#xhigh",
+    expert: "opencode-go/deepseek-v4.1-flash#max",
+  },
+  backups: {
+    dispatcher: "opencode-go/deepseek-v4.1-flash",
+    writer: "opencode-go/mimo-v2.6-flash",
+    seeker: "opencode-go/mimo-v2.6-flash",
+    expert: "opencode-go/qwen3.8-flash",
+  },
+};
+
+/** Work-path FIXED assignment (F7-MP-01) + named backups (F7-MP-04).
+ * SKU strings are Copilot Business names verbatim from the F7 spec -
+ * recorded as data, UNPINNED pending a Copilot catalog check (F7-MP-10).
+ * Never applied by default; ships as data only. */
+export const WORK_MODEL_PRESET: ModelPreset = {
+  assignment: {
+    dispatcher: "Astra (xhigh)",
+    writer: "Luna (max)",
+    seeker: "Luna (max)",
+    expert: "Astra (xhigh)",
+  },
+  backups: {
+    dispatcher: "Sol",
+    writer: "Terra",
+    seeker: "Terra",
+    expert: "Sol",
+  },
+};
+
+/** Preset tables by id (no `none`: `none` carries no table). */
+export const MODEL_PRESETS: Readonly<Record<"personal" | "work", ModelPreset>> = {
+  personal: PERSONAL_MODEL_PRESET,
+  work: WORK_MODEL_PRESET,
+};
 
 /** Seat brief per agent prompt (F1 role + authority, paraphrased). */
 const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
@@ -119,25 +178,29 @@ export function seatSystemPrompt(seat: SeatId): string {
   return `${STYLE_CORE} ${SEAT_OVERLAYS[seat]} ${SEAT_BRIEF[seat]}`;
 }
 
-/** Agent definition for one seat, generated from seats.ts + style. */
-export function agentForSeat(seat: SeatId): DispatchAgentDefinition {
+/** Agent definition for one seat, generated from seats.ts + style.
+ * `preset` attaches the preset `model` pin when `personal`/`work`;
+ * `none` (default) generates no `model` key (current behavior). */
+export function agentForSeat(seat: SeatId, preset: ModelPresetId = "none"): DispatchAgentDefinition {
   const found = DISPATCH_SEATS.find((s) => s.id === seat);
   if (found === undefined) throw new Error(`unknown seat: ${seat}`);
-  return {
+  const base: DispatchAgentDefinition = {
     description: found.role,
     mode: SEAT_MODE[seat] as DispatchAgentMode,
     prompt: seatSystemPrompt(seat),
     permissions: SEAT_PERMISSIONS[seat],
   };
+  if (preset === "none") return base;
+  return { ...base, model: MODEL_PRESETS[preset].assignment[seat] };
 }
 
 /** All four Dispatch agent definitions, keyed by seat id. */
-export function dispatchAgents(): Record<SeatId, DispatchAgentDefinition> {
+export function dispatchAgents(preset: ModelPresetId = "none"): Record<SeatId, DispatchAgentDefinition> {
   return {
-    dispatcher: agentForSeat("dispatcher"),
-    writer: agentForSeat("writer"),
-    seeker: agentForSeat("seeker"),
-    expert: agentForSeat("expert"),
+    dispatcher: agentForSeat("dispatcher", preset),
+    writer: agentForSeat("writer", preset),
+    seeker: agentForSeat("seeker", preset),
+    expert: agentForSeat("expert", preset),
   };
 }
 
@@ -153,8 +216,8 @@ export interface DispatchAgentsConfig {
   readonly agents: Readonly<Record<string, DispatchAgentDefinition | { readonly disabled: true }>>;
 }
 
-export function dispatchAgentsConfig(): DispatchAgentsConfig {
-  const agents = dispatchAgents();
+export function dispatchAgentsConfig(preset: ModelPresetId = "none"): DispatchAgentsConfig {
+  const agents = dispatchAgents(preset);
   return {
     default_agent: "dispatcher",
     agents: {
@@ -230,22 +293,27 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Merge `dispatchAgentsConfig()` into a parsed `opencode.json` value with
- * per-key no-clobber semantics (F9-BS-10): absent Dispatch keys are added,
- * matching keys are left alone, and conflicting user-owned keys are
+ * Merge `dispatchAgentsConfig(preset)` into a parsed `opencode.json` value
+ * with per-key no-clobber semantics (F9-BS-10): absent Dispatch keys are
+ * added, matching keys are left alone, and conflicting user-owned keys are
  * disclosed and SKIPPED (user edit wins) — never overwritten. Every
  * existing top-level key and every non-Dispatch agent (including native
- * `plan`) passes through untouched. No model pins are ever written
- * (F7-MP-10: re-pin at build; the generator carries no `model` key).
+ * `plan`) passes through untouched. Under `none` (default) no model pins
+ * are ever written (F7-MP-10: re-pin at build; the generator carries no
+ * `model` key) — current behavior, unchanged. Under `personal`/`work` the
+ * preset `model` field merges per agent: an absent `model` key on an
+ * otherwise-matching agent is added; a pre-existing `model` key is
+ * user-owned by construction (F7-MP-09) and is preserved with
+ * skip-with-disclosure, never overwritten.
  *
  * `null`/`undefined` input reads as a missing file (merge onto `{}` — the
  * caller gates creation on setup authorization per the F9 step rules). A
  * non-object root cannot be merged without destroying user content, so it
  * is returned unchanged with a refusal disclosure.
  */
-export function mergeAgentsIntoConfig(existing: unknown): AgentsMergeOutcome {
+export function mergeAgentsIntoConfig(existing: unknown, preset: ModelPresetId = "none"): AgentsMergeOutcome {
   if (existing === null || existing === undefined) {
-    const fresh = mergeAgentsIntoConfig({});
+    const fresh = mergeAgentsIntoConfig({}, preset);
     return {
       merged: fresh.merged,
       applied: fresh.applied,
@@ -259,7 +327,7 @@ export function mergeAgentsIntoConfig(existing: unknown): AgentsMergeOutcome {
       "opencode.json root is not an object: agents merge refused; user content never overwritten";
     return { merged: existing as Record<string, unknown>, applied: [], skipped: ["<config-root>"], disclosures: [disclosure], changed: false };
   }
-  const generated = dispatchAgentsConfig();
+  const generated = dispatchAgentsConfig(preset);
   const applied: string[] = [];
   const skipped: string[] = [];
   const disclosures: string[] = [];
@@ -293,6 +361,25 @@ export function mergeAgentsIntoConfig(existing: unknown): AgentsMergeOutcome {
       agentsMap[key] = generatedAgents[key];
       applied.push(path);
     } else if (!jsonEqual(agentsMap[key], generatedAgents[key])) {
+      // Preset model-field pass (F7-MP-09): when the non-model content
+      // matches, the `model` field merges independently — an absent key is
+      // added, a present key is user-owned and preserved. Any other
+      // divergence keeps the whole-key user-edit-wins skip below.
+      if (preset !== "none" && key !== "build" && isPlainRecord(agentsMap[key])) {
+        const { model: existingModel, ...existingRest } = agentsMap[key] as Record<string, unknown>;
+        const { model: generatedModel, ...generatedRest } = generatedAgents[key] as Record<string, unknown>;
+        if (jsonEqual(existingRest, generatedRest)) {
+          const modelPath = `${path}.model`;
+          if (!Object.prototype.hasOwnProperty.call(agentsMap[key] as Record<string, unknown>, "model")) {
+            agentsMap[key] = { ...(agentsMap[key] as Record<string, unknown>), model: generatedModel };
+            applied.push(modelPath);
+          } else if (!jsonEqual(existingModel, generatedModel)) {
+            skipped.push(modelPath);
+            disclosures.push(`${modelPath} differs from the generated Dispatch definition; user edit wins, kept`);
+          }
+          continue;
+        }
+      }
       // Conflicting user-owned key (F9-BS-10): disclose and skip the key —
       // the user's edit wins; every other key still merges.
       skipped.push(path);
@@ -313,10 +400,11 @@ export function mergeAgentsIntoConfig(existing: unknown): AgentsMergeOutcome {
  */
 export function assessAgentsEntry(
   existing: unknown,
+  preset: ModelPresetId = "none",
 ): "absent" | "present" | "modified" | "deleted" {
   if (existing === null || existing === undefined) return "absent";
   if (!isPlainRecord(existing)) return "modified";
-  const out = mergeAgentsIntoConfig(existing);
+  const out = mergeAgentsIntoConfig(existing, preset);
   if (!out.changed && out.skipped.length === 0) return "present";
   if (out.skipped.length > 0) return "modified";
   return "absent";

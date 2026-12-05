@@ -406,3 +406,172 @@ describe("config-install DEDUPE (Horowitz finding 2): create disclosure appears 
     assert.equal(out.disclosures.filter((d) => d === target).length, 1);
   });
 });
+
+describe("config-install PRESET (dispatch-hmq): installer-applied model pins", () => {
+  it("preset personal creates the config with the exact four model fields", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(out.result, "ok");
+      assert.equal(out.wrote, true);
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      assert.equal(agents["dispatcher"]["model"], "opencode-go/glm-5.3-flash#max");
+      assert.equal(agents["writer"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+      assert.equal(agents["seeker"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+      assert.equal(agents["expert"]["model"], "opencode-go/deepseek-v4.1-flash#max");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset none (default) writes zero model keys — current behavior unchanged", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const out = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(out.result, "ok");
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      for (const seat of ["dispatcher", "writer", "seeker", "expert"]) {
+        assert.equal("model" in agents[seat], false);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset work writes the Copilot strings per agent", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "work" });
+      assert.equal(out.result, "ok");
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      assert.equal(agents["dispatcher"]["model"], "Astra (xhigh)");
+      assert.equal(agents["expert"]["model"], "Astra (xhigh)");
+      assert.equal(agents["writer"]["model"], "Luna (max)");
+      assert.equal(agents["seeker"]["model"], "Luna (max)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a pre-existing user model key survives the preset merge untouched", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(seed.wrote, true);
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      agents["dispatcher"]["model"] = "user/pinned-model";
+      writeFileSync(path, JSON.stringify(parsed));
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(out.wrote, true);
+      const after = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const afterAgents = after["agents"] as Record<string, Record<string, unknown>>;
+      assert.equal(afterAgents["dispatcher"]["model"], "user/pinned-model");
+      assert.equal(afterAgents["writer"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+      assert.equal(afterAgents["seeker"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+      assert.equal(afterAgents["expert"]["model"], "opencode-go/deepseek-v4.1-flash#max");
+      assert.ok(out.skipped.includes("agents.dispatcher.model"));
+      assert.ok(out.disclosures.some((d) => d.includes("agents.dispatcher.model")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset merge adds models to a live-shaped config without touching other keys", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(seed.wrote, true);
+      const before = readFileSync(path, "utf8");
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(out.wrote, true);
+      const parsedBefore = JSON.parse(before) as Record<string, unknown>;
+      const parsedAfter = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const beforeAgents = parsedBefore["agents"] as Record<string, Record<string, unknown>>;
+      const afterAgents = parsedAfter["agents"] as Record<string, Record<string, unknown>>;
+      for (const seat of ["dispatcher", "writer", "seeker", "expert"]) {
+        const { model: _b, ...restBefore } = beforeAgents[seat];
+        const { model: _a, ...restAfter } = afterAgents[seat];
+        assert.deepEqual(restAfter, restBefore);
+        void _a;
+        void _b;
+      }
+      assert.deepEqual(afterAgents["build"], beforeAgents["build"]);
+      assert.equal(parsedAfter["default_agent"], parsedBefore["default_agent"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset personal rerun is idempotent: no write, no new backup", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const first = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(first.wrote, true);
+      const bytes = readFileSync(path, "utf8");
+      const second = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(second.result, "ok");
+      assert.equal(second.wrote, false);
+      assert.equal(second.backupPath, null);
+      assert.equal(readFileSync(path, "utf8"), bytes);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset personal skips the whole key when non-model content diverges (user prompt edit wins, model NOT injected)", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(seed.wrote, true);
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      agents["writer"]["prompt"] = "user-edited prompt";
+      writeFileSync(path, JSON.stringify(parsed));
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(out.result, "ok");
+      const after = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const afterAgents = after["agents"] as Record<string, Record<string, unknown>>;
+      assert.equal(afterAgents["writer"]["prompt"], "user-edited prompt");
+      assert.equal("model" in afterAgents["writer"], false);
+      assert.equal(afterAgents["dispatcher"]["model"], "opencode-go/glm-5.3-flash#max");
+      assert.ok(out.skipped.includes("agents.writer"));
+      assert.ok(out.disclosures.some((d) => d.includes("agents.writer")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preset personal keeps a user model already equal to the preset value: present, no skip, no duplicate write", () => {
+    const { dir } = scratchHome();
+    try {
+      const path = configPathFor(dir);
+      const seed = installAgentsConfig({ configPath: path, authorized: true });
+      assert.equal(seed.wrote, true);
+      const parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const agents = parsed["agents"] as Record<string, Record<string, unknown>>;
+      agents["dispatcher"]["model"] = "opencode-go/glm-5.3-flash#max";
+      writeFileSync(path, JSON.stringify(parsed));
+      const out = installAgentsConfig({ configPath: path, authorized: true, preset: "personal" });
+      assert.equal(out.result, "ok");
+      const after = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      const afterAgents = after["agents"] as Record<string, Record<string, unknown>>;
+      assert.equal(afterAgents["dispatcher"]["model"], "opencode-go/glm-5.3-flash#max");
+      assert.ok(!out.skipped.includes("agents.dispatcher"));
+      assert.ok(!out.skipped.includes("agents.dispatcher.model"));
+      assert.ok(!out.disclosures.some((d) => d.includes("agents.dispatcher.model")));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

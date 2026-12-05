@@ -10,6 +10,8 @@ import {
   dispatchAgents,
   dispatchAgentsConfig,
   seatSystemPrompt,
+  PERSONAL_MODEL_PRESET,
+  WORK_MODEL_PRESET,
 } from "../v2/agents.js";
 import { DISPATCH_SEATS } from "../v2/seats.js";
 import { SEAT_OVERLAYS, STYLE_CORE } from "../v2/style.js";
@@ -106,5 +108,83 @@ describe("dispatch-cus AGENTS: dispatcher two-step protocol sentence", () => {
     assert.match(prompt, /dispatch_delegate/, "names the delegate tool");
     assert.match(prompt, /promptPrefix/, "names the returned prefix");
     assert.match(prompt, /verbatim/, "prefix must be verbatim");
+  });
+});
+
+describe("dispatch-hmq AGENTS: F7 assignment-slice presets (user decision 2026-12-05)", () => {
+  it("personal preset carries the exact four Go strings", () => {
+    assert.deepEqual(PERSONAL_MODEL_PRESET.assignment, {
+      dispatcher: "opencode-go/glm-5.3-flash#max",
+      writer: "opencode-go/muse-spark-1.3-contributor#xhigh",
+      seeker: "opencode-go/muse-spark-1.3-contributor#xhigh",
+      expert: "opencode-go/deepseek-v4.1-flash#max",
+    });
+  });
+
+  it("work preset carries the verbatim Copilot Business names (data only, unpinned)", () => {
+    assert.deepEqual(WORK_MODEL_PRESET.assignment, {
+      dispatcher: "Astra (xhigh)",
+      writer: "Luna (max)",
+      seeker: "Luna (max)",
+      expert: "Astra (xhigh)",
+    });
+  });
+
+  it("preset none (default) produces zero model keys", () => {
+    for (const agent of Object.values(dispatchAgents())) {
+      assert.equal("model" in agent, false);
+    }
+    const config = dispatchAgentsConfig().agents as Record<string, Record<string, unknown>>;
+    for (const seat of ["dispatcher", "writer", "seeker", "expert"]) {
+      assert.equal("model" in config[seat], false);
+    }
+  });
+
+  it("preset personal writes the exact four strings per agent", () => {
+    const agents = dispatchAgents("personal");
+    for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+      assert.equal(agents[seat].model, PERSONAL_MODEL_PRESET.assignment[seat]);
+    }
+    const config = dispatchAgentsConfig("personal").agents as Record<string, Record<string, unknown>>;
+    assert.equal(config["dispatcher"]["model"], "opencode-go/glm-5.3-flash#max");
+    assert.equal(config["writer"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+    assert.equal(config["seeker"]["model"], "opencode-go/muse-spark-1.3-contributor#xhigh");
+    assert.equal(config["expert"]["model"], "opencode-go/deepseek-v4.1-flash#max");
+  });
+
+  it("preset work writes the Copilot strings per agent", () => {
+    const agents = dispatchAgents("work");
+    assert.equal(agents.dispatcher.model, "Astra (xhigh)");
+    assert.equal(agents.expert.model, "Astra (xhigh)");
+    assert.equal(agents.writer.model, "Luna (max)");
+    assert.equal(agents.seeker.model, "Luna (max)");
+  });
+
+  it("backup data is present as data, never applied to agents", () => {
+    assert.deepEqual(PERSONAL_MODEL_PRESET.backups, {
+      dispatcher: "opencode-go/deepseek-v4.1-flash",
+      writer: "opencode-go/mimo-v2.6-flash",
+      seeker: "opencode-go/mimo-v2.6-flash",
+      expert: "opencode-go/qwen3.8-flash",
+    });
+    assert.deepEqual(WORK_MODEL_PRESET.backups, {
+      dispatcher: "Sol",
+      writer: "Terra",
+      seeker: "Terra",
+      expert: "Sol",
+    });
+    for (const preset of ["none", "personal", "work"] as const) {
+      const agents = dispatchAgents(preset);
+      for (const seat of ["dispatcher", "writer", "seeker", "expert"] as const) {
+        const table = preset === "work" ? WORK_MODEL_PRESET : PERSONAL_MODEL_PRESET;
+        if (preset === "none") {
+          assert.equal("model" in agents[seat], false);
+        } else {
+          assert.equal(agents[seat].model, table.assignment[seat]);
+          assert.notEqual(agents[seat].model, table.backups[seat]);
+        }
+      }
+      assert.equal("backups" in (dispatchAgentsConfig(preset) as unknown as Record<string, unknown>), false);
+    }
   });
 });
