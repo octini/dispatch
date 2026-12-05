@@ -145,6 +145,24 @@ const SHELL_INTERPRETER_HEADS: readonly string[] = [
   "pypy", "pypy3", "ipython", "ipython3",
   "java", "jshell",
   "shred", "truncate", "unlink", "dd",
+  // Dispatch-em4 (Horowitz aoc review round 2, class e): compiler/exec
+  // heads — exec/compile = arbitrary code/file emission. `redo` (build
+  // exec), C toolchain `gcc`/`cc`/`clang`/`g++`, `rustc`, `javac`/`kotlinc`,
+  // Haskell `ghc`. Binds every seat, same fail-closed rationale as the 5wk sweep.
+  "redo", "gcc", "cc", "clang", "g++", "rustc", "javac", "kotlinc", "ghc",
+  // Dispatch-em4 follow-up (Horowitz em4 re-review FIX 2): `sed` joins the
+  // whole-head deny — SUPERSEDES the class-c head+flag rule (removed from
+  // shellSegmentVerdict). GNU sed `e` is a `sh -c` exec wrapper
+  // (`sed 'e id' file` traced writer ALLOW) and `w`/`s///w` write files with
+  // no redirect, so no flag rule closes the leak — the awk whole-head-deny
+  // rationale (uw1: `system()` = arbitrary exec) applies verbatim. FIX 1
+  // widening verified then superseded: `/^-[a-z]*i/` catches `-i`, `-in`,
+  // `-i.bak`, `-i=SUF`, `-ni`, and no other sed short flag contains `i`
+  // (GNU shorts: n/e/f/i/l/E/r/s/b/z; `--...` longs never match a
+  // single-dash bundle) — the widening over-denied nothing real, now moot.
+  // Fail-closed over-deny: `sed -n 1p` denies too — the writer's shell is
+  // for tests/git, the edit tool handles file content.
+  "sed",
 ];
 /** Versioned-python prefix (dispatch-5wk): `python3.N` / `pypy3.N` for any N. Decision:
  * prefix match, not enumeration — future-proof (`python3.14`, `pypy3.10`, …)
@@ -179,9 +197,13 @@ const SHELL_TRAVERSAL_RE = /\.\.|\/etc\/|\/proc\/|\/sys\/|\/root\/|\/dev\/(?!nul
  * alongside `-exec`/`-execdir`; matches `-delete` and `--delete`); the
  * Horowitz re-review adds `config-env` (real git >=2.31 global option the
  * bare `config` alternative misses — `config` there is followed by `-`,
- * not `=`/end; listed before `config` so the longer form matches). */
+ * not `=`/end; listed before `config` so the longer form matches).
+ * Dispatch-em4 adds `fprintf`/`fprint`/`fls` (listed longer-first; the
+ * `(=|$)` anchor needs the full spellings — bare `fprint` alone would not
+ * match `-fprintf`): `find -fprint`/`-fprintf`/`-fls` write a file with no
+ * redirect — the file-creation class with no read-only leg. */
 const SHELL_DANGEROUS_FLAG_RE =
-  /^--?(upload-pack|receive-pack|execdir|exec|config-env|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok|no-preserve-root|delete)(=|$)/;
+  /^--?(upload-pack|receive-pack|execdir|exec|config-env|config|c|ssh-command|askpass|editor|pager|output|o|ext-diff|textconv|no-index|update-head-ok|no-preserve-root|delete|fprintf|fprint|fls)(=|$)/;
 
 /**
  * Read-only allowlist heads (permissions.md §2.5 gap-shell): git metadata
@@ -385,6 +407,18 @@ const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "nvim",
   "nano",
   "emacs",
+  // Dispatch-em4 (Horowitz aoc review round 2, class b + class e):
+  // in-place formatters `prettier`/`eslint`/`biome` — whole-head deny,
+  // simpler and tighter than flag-scoping --write/--fix (the writer formats
+  // via the edit tool or not at all); `sqlite3` (creates+opens a DB, then
+  // arbitrary SQL writes); `mktemp` (creates files); `gh` (network + file
+  // ops — the transport tier, consistent with the ssh/scp/rsync denies above).
+  "prettier",
+  "eslint",
+  "biome",
+  "sqlite3",
+  "mktemp",
+  "gh",
 ];
 
 /** Head comparison normalizes to lowercase (dispatch-uw1): on
@@ -426,16 +460,51 @@ function shellHead(argv: readonly string[]): string {
 const SHELL_DESTRUCTIVE_REASON = "G3-SHELL-DENY-DESTRUCTIVE";
 /** Git subcommands denied wholesale for the writer (dispatch-5wk `clean`;
  * dispatch-jij `daemon` + spaced `receive-pack`/`upload-pack`/
- * `upload-archive`). One token set, one any-token scan, one reason: the tag
+ * `upload-archive`; dispatch-em4 `apply`/`mv`/`checkout`/`restore`/`stash`/
+ * `clone`). One token set, one any-token scan, one reason: the tag
  * is the established "dangerous git subcommand" channel. Known over-deny
  * (fail-closed, F-4 precedent): a path operand literally carrying one of
- * these names (`git add clean`, `git add daemon`) denies too. */
+ * these names (`git add clean`, `git add daemon`, `git add apply`) denies too.
+ * Pinned allows (NOT in this list — the pilot flow): `init` (the pilot
+ * bootstrap depends on it), `add`/`commit`/`push`/`pull`/`fetch`. */
 const SHELL_DENIED_GIT_SUBCOMMANDS: readonly string[] = [
   "clean",
   "daemon",
   "receive-pack",
   "upload-pack",
   "upload-archive",
+  // Dispatch-em4 (Horowitz aoc review round 2, class a + class d): `apply`
+  // (applies diffs to the worktree = the denied-patch class via a git head);
+  // `mv` (moves files = the aoc class); `clone` (creates arbitrary directory
+  // trees = file creation without approval); `checkout`/`restore`/`stash`
+  // denied WHOLE (overwrite worktree files / mutate the worktree — simplest
+  // fail-closed: `checkout` has non-mutating forms like `git checkout -b x`
+  // and `stash` has the read-only `git stash list`, but branch ops are rare
+  // writer flows — the dispatcher plans, the writer edits — so whole-deny
+  // stands, F-4 precedent).
+  "apply",
+  "mv",
+  "checkout",
+  "restore",
+  "stash",
+  "clone",
+  // Dispatch-em4 follow-up (Horowitz em4 re-review FIX 3): eight
+  // worktree-mutating subcommands join the deny set — `reset` (even soft
+  // reset moves HEAD; `--hard` discards worktree changes: deny whole),
+  // `switch` (the `checkout` twin, incl. `-c`), `merge`, `rebase`,
+  // `cherry-pick`, `revert` (all advance/rewrite the worktree), `am`
+  // (apply's sibling — the denied-patch class), `worktree` (add/remove
+  // mutate). Same fail-closed whole-deny posture as class d (the em4
+  // class-d rationale applies verbatim) and the same over-deny class
+  // (`git add reset` denies like `git add clean` — documented, not a defect).
+  "reset",
+  "switch",
+  "merge",
+  "rebase",
+  "cherry-pick",
+  "revert",
+  "am",
+  "worktree",
 ];
 /** Protected defaults minus `node_modules/`, slash forms kept
  * (`rm -rf node_modules` must stay ALLOW, at any depth). Arm 7 runs the
