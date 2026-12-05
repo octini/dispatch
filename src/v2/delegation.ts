@@ -374,11 +374,26 @@ export class DelegationRegistry {
     return this.intents.get(delegationId);
   }
 
+  /** Child lookup with non-terminal preference (dispatch-fe2): duplicate
+   * child claims are unreachable under unique per-launch child ids
+   * (same-token redelivery is idempotent DELEG-CHILD-KNOWN), but if two
+   * intents ever hold the same child, the first-inserted match may be
+   * terminal — recordRound would then refuse (rounds silently lost) and
+   * noteOutcomeByChild would overwrite the terminal intent's lastOutcome,
+   * the one piece of terminal evidence the invariant promises to protect.
+   * Prefer a non-terminal (pending/active) holder when one exists; when
+   * all holders are terminal, return the first-inserted match (current
+   * behavior preserved). No behavior change in reachable states: a
+   * unique child still resolves to its sole holder. */
   getIntentByChild(childSessionID: string): DelegationIntent | undefined {
+    let first: DelegationIntent | undefined;
     for (const intent of this.intents.values()) {
-      if (intent.childSessionID === childSessionID) return intent;
+      if (intent.childSessionID === childSessionID) {
+        if (first === undefined) first = intent;
+        if (!isIntentTerminal(intent.state)) return intent;
+      }
     }
-    return undefined;
+    return first;
   }
 
   /** Oldest pending intent for a parent session plus seat (insertion
@@ -463,7 +478,7 @@ export class DelegationRegistry {
     return { allowed: true, reason: "DELEG-LAUNCH-OK", seat: intent.seat, state: intent.state };
   }
 
-  /** Exact post-launch correlation (dispatch-jp2): the subagent after-hook
+  /** Exact post-launch correlation (dispatch-jp2, disclosure: dispatch-fe2): the subagent after-hook
    * carries the delegationId parsed from the launch token plus the child
    * sessionID returned by the tool call, so this links THAT pair directly
    * — never the oldest-pending FIFO guess. Takes precedence over FIFO in
@@ -483,6 +498,12 @@ export class DelegationRegistry {
     corrected: boolean;
     previousChildSessionID?: string | undefined;
     displacedDelegationId?: string | undefined;
+    /** Terminal holder already bound to this child (dispatch-fe2): the
+     * holder is preserved as terminal evidence and the duplicate is
+     * disclosed to the caller for logging — reads still prefer the
+     * non-terminal holder via getIntentByChild. Absent when no terminal
+     * claimant exists. */
+    preservedTerminalDelegationId?: string | undefined;
   } {
     const intent = this.intents.get(delegationId);
     if (intent === undefined) return { linked: false, reason: "DELEG-NO-RECORD", corrected: false };
@@ -491,12 +512,10 @@ export class DelegationRegistry {
       return { linked: true, reason: "DELEG-CHILD-KNOWN", corrected: false };
     const previousChildSessionID = intent.childSessionID;
     let displacedDelegationId: string | undefined;
+    let preservedTerminalDelegationId: string | undefined;
     for (const other of this.intents.values()) {
-      if (
-        other.delegationId !== delegationId &&
-        other.childSessionID === childSessionID &&
-        !isIntentTerminal(other.state)
-      ) {
+      if (other.delegationId === delegationId || other.childSessionID !== childSessionID) continue;
+      if (!isIntentTerminal(other.state)) {
         displacedDelegationId = other.delegationId;
         this.intents.set(other.delegationId, {
           ...other,
@@ -504,6 +523,13 @@ export class DelegationRegistry {
           state: other.state === "active" ? "pending" : other.state,
         });
         break;
+      }
+      // Terminal claimant (dispatch-fe2): never disturbed — terminal
+      // evidence is preserved. Remember the first one so the caller can
+      // disclose the duplicate; keep scanning in case a non-terminal
+      // claimant further along still needs displacement.
+      if (preservedTerminalDelegationId === undefined) {
+        preservedTerminalDelegationId = other.delegationId;
       }
     }
     this.intents.set(delegationId, { ...intent, childSessionID, state: "active" });
@@ -514,6 +540,7 @@ export class DelegationRegistry {
       corrected,
       ...(previousChildSessionID !== undefined ? { previousChildSessionID } : {}),
       ...(displacedDelegationId !== undefined ? { displacedDelegationId } : {}),
+      ...(preservedTerminalDelegationId !== undefined ? { preservedTerminalDelegationId } : {}),
     };
   }
 

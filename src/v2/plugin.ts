@@ -714,7 +714,9 @@ function childSessionIDFromResult(result: unknown): string | undefined {
  * launch returned to THAT delegation id (dispatch-jp2). The exact link
  * takes precedence over the `session.created` FIFO fallback in both
  * arrival orders; a FIFO bind it conflicts with is corrected here and
- * logged as `delegation.after.corrected`. Best-effort; never throws. */
+ * logged as `delegation.after.corrected`. A terminal holder already
+ * bound to the child is preserved and disclosed as
+ * `delegation.after.duplicate` (dispatch-fe2). Best-effort; never throws. */
 function linkSubagentResult(
   event: ToolExecuteAfterEvent,
   delegation: DelegationRegistry | undefined,
@@ -747,6 +749,17 @@ function linkSubagentResult(
       ...(linked.displacedDelegationId !== undefined
         ? { displacedDelegationId: linked.displacedDelegationId }
         : {}),
+    });
+  }
+  // dispatch-fe2: a terminal intent already held this child (unreachable
+  // under unique per-launch child ids). Terminal evidence is preserved;
+  // reads prefer the non-terminal holder via getIntentByChild. Disclose
+  // the duplicate so the unreachable stays visible if it ever fires.
+  if (linked.linked && linked.preservedTerminalDelegationId !== undefined) {
+    log("delegation.after.duplicate", {
+      delegationId: token,
+      childSessionID,
+      preservedTerminalDelegationId: linked.preservedTerminalDelegationId,
     });
   }
 }
