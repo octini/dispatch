@@ -382,15 +382,24 @@ function routeServiceToolCall(
     {
       const council = services?.council;
       if (council !== undefined) {
-        const trigger = input["councilTrigger"] as TriggerInput | undefined;
+        // Live path uses the reviewTool's actual input keys ({trigger,run});
+        // the prefixed spellings (councilTrigger/councilRun) are the
+        // pre-existing binding-test keys. Accept both so the decision-log
+        // evidence path fires on the live dispatch_review call (dispatch-6si).
+        const trigger = (input["councilTrigger"] ?? input["trigger"]) as TriggerInput | undefined;
         if (trigger !== undefined) {
           const decision = decideTrigger(trigger);
           log("council.trigger", { ...decision });
         }
-        const run = input["councilRun"] as CouncilRunRecord | undefined;
+        const run = (input["councilRun"] ?? input["run"]) as CouncilRunRecord | undefined;
         if (run !== undefined) {
           attempt("council.recorded.refused", () => {
-            const recorded = council.recordRun(run);
+            // Live dispatch_review runs omit recordedBy (the reviewTool
+            // handler forces dispatcher identity); default an absent
+            // recordedBy to dispatcher so the live key path records.
+            // An explicit recordedBy is preserved, so the registry's
+            // specialist refusal (COUNCIL-RECORD-DENIED) still holds.
+            const recorded = council.recordRun({ ...run, recordedBy: run.recordedBy ?? "dispatcher" });
             log("council.recorded", { caseId: run.caseId, ...recorded });
             if (recorded.recorded) log("council.snapshot", { snapshot: council.snapshot() });
           });

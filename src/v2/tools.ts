@@ -467,7 +467,15 @@ function isCouncilRunRecord(value: unknown): value is Parameters<CouncilRegistry
 function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinition {
   return {
     name: "review",
-    description: "Decide a council trigger and/or record a council run through the review kernel.",
+    description:
+      "Decide a council trigger and/or record a council run through the review kernel. " +
+      "trigger: {designatedClass:boolean, onDemandRequested:boolean}. " +
+      "run: {caseId:string, artifactRevision:string, trigger:designated/on-demand/routine, " +
+      "packet:{caseId:string, artifactRevision:string, frozen:true, hasRawTranscript:false, truncated:boolean}, " +
+      "returns:[{lens:risk/quality/structure, vote:pass/block/insufficient-evidence, " +
+      "dissent?:string, findings:[{id:string, severity:info/concern/safety, text:string}]}], " +
+      "verdict:{verdict:pass/block/no-verdict, reason:string, dissent?:string, findings:[...]}} " +
+      "(recordedBy is forced to dispatcher; omit it). Empty calls refuse COUNCIL-BAD-REQUEST.",
     input: {
       type: "object",
       properties: {
@@ -479,7 +487,51 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
             onDemandRequested: { type: "boolean" },
           },
         },
-        run: { type: "object" },
+        run: {
+          type: "object",
+          required: ["caseId", "artifactRevision", "trigger", "packet", "returns", "verdict"],
+          properties: {
+            caseId: { type: "string" },
+            artifactRevision: { type: "string" },
+            trigger: { type: "string", enum: ["designated", "on-demand", "routine"] },
+            packet: {
+              type: "object",
+              required: ["caseId", "artifactRevision", "frozen", "hasRawTranscript", "truncated"],
+              properties: {
+                caseId: { type: "string" },
+                artifactRevision: { type: "string" },
+                frozen: { type: "boolean" },
+                hasRawTranscript: { type: "boolean" },
+                truncated: { type: "boolean" },
+              },
+            },
+            returns: {
+              type: "array",
+              minItems: 3,
+              maxItems: 3,
+              items: {
+                type: "object",
+                required: ["lens", "vote", "findings"],
+                properties: {
+                  lens: { type: "string", enum: ["risk", "quality", "structure"] },
+                  vote: { type: "string", enum: ["pass", "block", "insufficient-evidence"] },
+                  dissent: { type: "string" },
+                  findings: { type: "array" },
+                },
+              },
+            },
+            verdict: {
+              type: "object",
+              required: ["verdict", "reason"],
+              properties: {
+                verdict: { type: "string", enum: ["pass", "block", "no-verdict"] },
+                reason: { type: "string" },
+                dissent: { type: "string" },
+                findings: { type: "array" },
+              },
+            },
+          },
+        },
       },
     },
     options: { namespace: "dispatch", codemode: false },
