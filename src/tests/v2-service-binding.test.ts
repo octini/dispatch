@@ -243,8 +243,16 @@ describe("Phase-4 BINDING beads: typed mutations through the tool path", () => {
 describe("Phase-4 BINDING review: triggers and verdict registry", () => {
   it("designated work convenes, routine work skips", async () => {
     const h = await harness();
-    call(h.tool, { councilTrigger: { designatedClass: true, onDemandRequested: false } });
-    call(h.tool, { councilTrigger: { designatedClass: false, onDemandRequested: false } });
+    h.tool({
+      tool: "dispatch_review",
+      input: { trigger: { designatedClass: true, onDemandRequested: false } },
+      agent: "dispatcher",
+    });
+    h.tool({
+      tool: "dispatch_review",
+      input: { trigger: { designatedClass: false, onDemandRequested: false } },
+      agent: "dispatcher",
+    });
     const triggers = h.data("council.trigger");
     assert.equal(triggers[0]?.["reason"], "COUNCIL-AUTO-DESIGNATED");
     assert.equal(triggers[1]?.["reason"], "COUNCIL-ROUTINE-SKIP");
@@ -252,14 +260,18 @@ describe("Phase-4 BINDING review: triggers and verdict registry", () => {
 
   it("dispatcher run records with a restorable snapshot; specialist refused", async () => {
     const h = await harness();
-    call(h.tool, { councilRun: councilRun() });
+    h.tool({ tool: "dispatch_review", input: { run: councilRun() }, agent: "dispatcher" });
     assert.equal(h.data("council.recorded")[0]?.["reason"], "COUNCIL-RECORDED");
     const snaps = h.data("council.snapshot");
     assert.equal(snaps.length, 1);
     const fresh = new CouncilRegistry();
     fresh.restore(snaps[0]?.["snapshot"] as never);
     assert.equal(fresh.authorityFor("c1", "r1")?.verdict, "pass");
-    call(h.tool, { councilRun: { ...councilRun(), recordedBy: "writer" } });
+    h.tool({
+      tool: "dispatch_review",
+      input: { run: { ...councilRun(), recordedBy: "writer" } },
+      agent: "dispatcher",
+    });
     const recorded = h.data("council.recorded");
     assert.equal(recorded[recorded.length - 1]?.["reason"], "COUNCIL-RECORD-DENIED");
   });

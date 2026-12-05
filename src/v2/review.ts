@@ -269,6 +269,22 @@ export class CouncilRegistry {
 
   recordRun(run: CouncilRunRecord): { recorded: boolean; reason: string } {
     if (run.recordedBy !== "dispatcher") return { recorded: false, reason: "COUNCIL-RECORD-DENIED" };
+    // Freeze + count live here, not only in the host-enforced JSON
+    // schema (dispatch-607B): a host that skips schema enforcement must
+    // still not record a 2-lens run or an unfrozen/transcript-bearing
+    // packet. Findings shape stays schema-only — the record carries
+    // findings verbatim (RECORD-NEVER-JUDGE), so content policing at
+    // record time would judge what the registry must only carry.
+    if (!run.packet.frozen || run.packet.hasRawTranscript) {
+      return { recorded: false, reason: "COUNCIL-PACKET-REFUSED" };
+    }
+    if (run.returns.length !== 3) return { recorded: false, reason: "COUNCIL-LENS-MISSING" };
+    // Duplicate-lens re-check (dispatch-607 follow-up): the tally invariant
+    // completes at the registry — the returns must be 3 DISTINCT lenses,
+    // mirroring synthesizeCouncil, so [risk, risk, structure] refuses here
+    // even when the length is 3.
+    const recordLenses = new Set(run.returns.map((r) => r.lens));
+    if (recordLenses.size !== 3) return { recorded: false, reason: "COUNCIL-LENS-MISSING" };
     if (run.verdict.verdict === "no-verdict") return { recorded: false, reason: "COUNCIL-NO-VERDICT" };
     const key = `${run.caseId}@${run.artifactRevision}`;
     if (this.verdicts.has(key)) return { recorded: false, reason: "COUNCIL-DUPLICATE" };

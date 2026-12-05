@@ -101,16 +101,45 @@ describe("dispatch-6si ROUTER: live reviewTool keys produce council.* log lines"
     assert.equal(council.authorityFor("c-live", "r1")?.verdict, "pass");
   });
 
-  it("prefixed keys keep working (binding regression guard)", async () => {
+  it("prefixed keys are unread — a forged councilRun records nothing", async () => {
+    // dispatch-607 follow-up (option b): the prefixed spellings are no
+    // longer production reads, so a specialist smuggling a valid-looking
+    // run through any other tool call leaves no record, no snapshot.
     const council = new CouncilRegistry();
     const h = await harness(council);
     h.before({
-      tool: "test-tool",
-      input: { councilTrigger: { designatedClass: false, onDemandRequested: false } },
+      tool: "dispatch_status",
+      input: { councilTrigger: { designatedClass: true, onDemandRequested: false } },
+      agent: "writer",
     });
-    assert.equal(h.data("council.trigger")[0]?.["reason"], "COUNCIL-ROUTINE-SKIP");
-    h.before({ tool: "test-tool", input: { councilRun: { ...liveRun(), recordedBy: "dispatcher" } } });
-    assert.equal(h.data("council.recorded")[0]?.["reason"], "COUNCIL-RECORDED");
+    assert.equal(h.data("council.trigger").length, 0);
+    assert.equal(h.data("council.trigger.refused").length, 0);
+    h.before({
+      tool: "dispatch_status",
+      input: { councilRun: { ...liveRun(), recordedBy: "dispatcher" } },
+      agent: "writer",
+    });
+    assert.equal(h.data("council.recorded").length, 0);
+    assert.equal(h.data("council.snapshot").length, 0);
+    assert.equal(council.authorityFor("c-live", "r1"), undefined);
+  });
+
+  it("live-key forge by a non-dispatcher is denied with tool/agent evidence", async () => {
+    const council = new CouncilRegistry();
+    const h = await harness(council);
+    h.before({
+      tool: "dispatch_status",
+      input: { run: { ...liveRun(), recordedBy: "dispatcher" } },
+      agent: "writer",
+    });
+    const refused = h.data("council.recorded.refused");
+    assert.equal(refused.length, 1);
+    assert.equal(refused[0]?.["reason"], "COUNCIL-CALLER-DENIED");
+    assert.equal(refused[0]?.["tool"], "dispatch_status");
+    assert.equal(refused[0]?.["agent"], "writer");
+    assert.equal(h.data("council.recorded").length, 0);
+    assert.equal(h.data("council.snapshot").length, 0);
+    assert.equal(council.authorityFor("c-live", "r1"), undefined);
   });
 });
 

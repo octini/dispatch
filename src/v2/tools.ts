@@ -457,12 +457,31 @@ function isCouncilRunRecord(value: unknown): value is Parameters<CouncilRegistry
   if (typeof packet !== "object" || packet === null) return false;
   const returns = run["returns"];
   if (!Array.isArray(returns)) return false;
+  // Exactly-3 at the tool boundary (dispatch-607B): the schema's
+  // min/maxItems is host-dependent, so the shape check re-pins it and
+  // the registry re-checks it — a 2-lens run refuses as BAD-REQUEST here.
+  if (returns.length !== 3) return false;
   const verdict = run["verdict"];
   if (typeof verdict !== "object" || verdict === null) return false;
   const outcome = (verdict as Record<string, unknown>)["verdict"];
   if (outcome !== "pass" && outcome !== "block" && outcome !== "no-verdict") return false;
   return true;
 }
+
+/** LensFinding item shape for the findings arrays (dispatch-607B):
+ * the description already promises {id, severity, text} — the schema now
+ * pins it instead of a bare {type:"array"}. Host-enforced where the host
+ * enforces schemas; the registry deliberately does NOT re-police finding
+ * content at record time (RECORD-NEVER-JUDGE carries findings verbatim). */
+const LENS_FINDING_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["id", "severity", "text"],
+  properties: {
+    id: { type: "string" },
+    severity: { type: "string", enum: ["info", "concern", "safety"] },
+    text: { type: "string" },
+  },
+};
 
 function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinition {
   return {
@@ -500,8 +519,8 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
               properties: {
                 caseId: { type: "string" },
                 artifactRevision: { type: "string" },
-                frozen: { type: "boolean" },
-                hasRawTranscript: { type: "boolean" },
+                frozen: { type: "boolean", enum: [true] },
+                hasRawTranscript: { type: "boolean", enum: [false] },
                 truncated: { type: "boolean" },
               },
             },
@@ -516,7 +535,7 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
                   lens: { type: "string", enum: ["risk", "quality", "structure"] },
                   vote: { type: "string", enum: ["pass", "block", "insufficient-evidence"] },
                   dissent: { type: "string" },
-                  findings: { type: "array" },
+                  findings: { type: "array", items: LENS_FINDING_SCHEMA },
                 },
               },
             },
@@ -527,7 +546,7 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
                 verdict: { type: "string", enum: ["pass", "block", "no-verdict"] },
                 reason: { type: "string" },
                 dissent: { type: "string" },
-                findings: { type: "array" },
+                findings: { type: "array", items: LENS_FINDING_SCHEMA },
               },
             },
           },

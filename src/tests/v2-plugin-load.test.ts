@@ -128,7 +128,8 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
     const f = await fixture();
     const at = new Date().toISOString();
     f.tool({
-      tool: "fixture-tool",
+      tool: "dispatch_review",
+      agent: "dispatcher",
       input: {
         delegationEnvelope: {
           delegationId: "d1",
@@ -178,8 +179,8 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
           tracker: "reachable",
         },
         beadOperationId: "op-1",
-        councilTrigger: { designatedClass: true, onDemandRequested: false },
-        councilRun: {
+        trigger: { designatedClass: true, onDemandRequested: false },
+        run: {
           caseId: "c1",
           artifactRevision: "r1",
           trigger: "designated",

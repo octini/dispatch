@@ -382,27 +382,67 @@ function routeServiceToolCall(
     {
       const council = services?.council;
       if (council !== undefined) {
-        // Live path uses the reviewTool's actual input keys ({trigger,run});
-        // the prefixed spellings (councilTrigger/councilRun) are the
-        // pre-existing binding-test keys. Accept both so the decision-log
-        // evidence path fires on the live dispatch_review call (dispatch-6si).
-        const trigger = (input["councilTrigger"] ?? input["trigger"]) as TriggerInput | undefined;
-        if (trigger !== undefined) {
-          const decision = decideTrigger(trigger);
-          log("council.trigger", { ...decision });
+        // Live keys ({trigger,run}) are the reviewTool's actual input keys —
+        // the ONLY production reads (dispatch-607 follow-up, option b). The
+        // prefixed spellings (councilTrigger/councilRun) are no longer read:
+        // a forged council verdict smuggled through any other tool call is
+        // unread, never recorded. The identity gate below then covers the
+        // single remaining path.
+        //
+        // Caller gate (dispatch-607A): only the dispatcher's dispatch_review
+        // call feeds the registry — any other seat's tool call carrying a
+        // run-shaped payload must not record as dispatcher. Rationale for
+        // the gate over bare attempt()-wrap: attempt only converts a throw
+        // into a log line; it does not stop a cross-seat record. The
+        // identity gate closes the impersonation path; attempt still wraps
+        // each block so a malformed payload never aborts the routing blocks
+        // after it (dispatch-607D).
+        const isLiveCaller = event.tool === dispatchToolId("review") && event.agent === "dispatcher";
+        const agentLabel = typeof event.agent === "string" ? event.agent : typeof event.agent;
+        const liveTrigger = input["trigger"] as TriggerInput | undefined;
+        if (liveTrigger !== undefined) {
+          if (!isLiveCaller) {
+            log("council.trigger.refused", {
+              reason: "COUNCIL-CALLER-DENIED",
+              tool: event.tool,
+              agent: agentLabel,
+            });
+          } else {
+            attempt("council.trigger.refused", () => {
+              const decision = decideTrigger(liveTrigger);
+              log("council.trigger", { ...decision });
+            });
+          }
         }
-        const run = (input["councilRun"] ?? input["run"]) as CouncilRunRecord | undefined;
-        if (run !== undefined) {
+        const recordLiveRun = (run: CouncilRunRecord): void => {
           attempt("council.recorded.refused", () => {
-            // Live dispatch_review runs omit recordedBy (the reviewTool
-            // handler forces dispatcher identity); default an absent
-            // recordedBy to dispatcher so the live key path records.
-            // An explicit recordedBy is preserved, so the registry's
-            // specialist refusal (COUNCIL-RECORD-DENIED) still holds.
+            // Default-and-deny (dispatch-607C): an absent recordedBy
+            // defaults to dispatcher so the live key path (the reviewTool
+            // omits it; identity is forced at the tool layer) records. An
+            // explicit non-dispatcher recordedBy is preserved, so the
+            // registry refuses it (COUNCIL-RECORD-DENIED) — the payload's
+            // recordedBy claim is untrusted, and a forgery claim surfaces
+            // as denial evidence rather than a silent force. The schema
+            // stays silent on recordedBy (the tool description tells the
+            // model to omit it); the hook guards the unauthenticated-payload
+            // layer while the tool forces identity at its
+            // authenticated-caller layer.
             const recorded = council.recordRun({ ...run, recordedBy: run.recordedBy ?? "dispatcher" });
             log("council.recorded", { caseId: run.caseId, ...recorded });
             if (recorded.recorded) log("council.snapshot", { snapshot: council.snapshot() });
           });
+        };
+        const liveRun = input["run"] as CouncilRunRecord | undefined;
+        if (liveRun !== undefined) {
+          if (!isLiveCaller) {
+            log("council.recorded.refused", {
+              reason: "COUNCIL-CALLER-DENIED",
+              tool: event.tool,
+              agent: agentLabel,
+            });
+          } else {
+            recordLiveRun(liveRun);
+          }
         }
       }
     }
