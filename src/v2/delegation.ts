@@ -382,7 +382,9 @@ export class DelegationRegistry {
   }
 
   /** Oldest pending intent for a parent session plus seat (insertion
-   * order): the session.created correlation target. */
+   * order): the session.created FIFO-fallback target (dispatch-jp2).
+   * Exact after-links never consult this — already-linked children
+   * short-circuit before the fallback runs. */
   findOldestPending(parentSessionID: string, seat: SeatId): DelegationIntent | undefined {
     for (const intent of this.intents.values()) {
       if (intent.state === "pending" && intent.parentSessionID === parentSessionID && intent.seat === seat) {
@@ -459,6 +461,60 @@ export class DelegationRegistry {
       };
     }
     return { allowed: true, reason: "DELEG-LAUNCH-OK", seat: intent.seat, state: intent.state };
+  }
+
+  /** Exact post-launch correlation (dispatch-jp2): the subagent after-hook
+   * carries the delegationId parsed from the launch token plus the child
+   * sessionID returned by the tool call, so this links THAT pair directly
+   * — never the oldest-pending FIFO guess. Takes precedence over FIFO in
+   * both arrival orders: an after-hook that lands first pre-links the
+   * intent (a later `session.created` for the same child is then a
+   * known-idempotent no-op); an after-hook that lands after a wrong FIFO
+   * bind corrects the target (`DELEG-CHILD-CORRECTED`) and releases a
+   * competing non-terminal FIFO claim on the same child back to pending
+   * (terminal evidence is never disturbed). Unknown ids and terminal
+   * intents refuse exactly like `linkChild`. */
+  linkChildExact(
+    delegationId: string,
+    childSessionID: string,
+  ): {
+    linked: boolean;
+    reason: string;
+    corrected: boolean;
+    previousChildSessionID?: string | undefined;
+    displacedDelegationId?: string | undefined;
+  } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { linked: false, reason: "DELEG-NO-RECORD", corrected: false };
+    if (isIntentTerminal(intent.state)) return { linked: false, reason: "DELEG-TERMINAL", corrected: false };
+    if (intent.childSessionID === childSessionID)
+      return { linked: true, reason: "DELEG-CHILD-KNOWN", corrected: false };
+    const previousChildSessionID = intent.childSessionID;
+    let displacedDelegationId: string | undefined;
+    for (const other of this.intents.values()) {
+      if (
+        other.delegationId !== delegationId &&
+        other.childSessionID === childSessionID &&
+        !isIntentTerminal(other.state)
+      ) {
+        displacedDelegationId = other.delegationId;
+        this.intents.set(other.delegationId, {
+          ...other,
+          childSessionID: undefined,
+          state: other.state === "active" ? "pending" : other.state,
+        });
+        break;
+      }
+    }
+    this.intents.set(delegationId, { ...intent, childSessionID, state: "active" });
+    const corrected = previousChildSessionID !== undefined || displacedDelegationId !== undefined;
+    return {
+      linked: true,
+      reason: corrected ? "DELEG-CHILD-CORRECTED" : "DELEG-CHILD-LINKED",
+      corrected,
+      ...(previousChildSessionID !== undefined ? { previousChildSessionID } : {}),
+      ...(displacedDelegationId !== undefined ? { displacedDelegationId } : {}),
+    };
   }
 
   /** Link the host child session. Pending becomes active; the child map

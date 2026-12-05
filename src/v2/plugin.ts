@@ -670,8 +670,11 @@ function childSessionIDFromResult(result: unknown): string | undefined {
   return undefined;
 }
 
-/** After-hook for subagent calls: link the child session id when the
- * result exposes one. Best-effort; never throws. */
+/** After-hook for subagent calls: exact-link the child session id THAT
+ * launch returned to THAT delegation id (dispatch-jp2). The exact link
+ * takes precedence over the `session.created` FIFO fallback in both
+ * arrival orders; a FIFO bind it conflicts with is corrected here and
+ * logged as `delegation.after.corrected`. Best-effort; never throws. */
 function linkSubagentResult(
   event: ToolExecuteAfterEvent,
   delegation: DelegationRegistry | undefined,
@@ -692,8 +695,20 @@ function linkSubagentResult(
     log("delegation.after.unresolved", { delegationId: token });
     return;
   }
-  const linked = delegation.linkChild(token, childSessionID);
+  const linked = delegation.linkChildExact(token, childSessionID);
   log("delegation.after.linked", { delegationId: token, childSessionID, ...linked });
+  if (linked.linked && linked.corrected) {
+    log("delegation.after.corrected", {
+      delegationId: token,
+      childSessionID,
+      ...(linked.previousChildSessionID !== undefined
+        ? { previousChildSessionID: linked.previousChildSessionID }
+        : {}),
+      ...(linked.displacedDelegationId !== undefined
+        ? { displacedDelegationId: linked.displacedDelegationId }
+        : {}),
+    });
+  }
 }
 
 /**
@@ -741,7 +756,10 @@ async function runSessionBootstrap(
   }
 }
 
-/** Host session event handler: `session.created` correlates the oldest
+/** Host session event handler: `session.created` is the FIFO fallback
+ * (dispatch-jp2) — it binds only children with no prior exact after-link
+ * (already-linked children log `delegation.created.known` and return, so
+ * an exact link always wins regardless of arrival order) to the oldest
  * pending intent for the parent plus seat; status/idle/execution events
  * resolve the child, consult `getSession`, and record the round plus the
  * advisory outcome (failed/interrupted -> crash; succeeded or no outcome
@@ -771,6 +789,16 @@ async function handleHostSessionEvent(
           hasChild: childSessionID !== undefined,
           hasParent: parentSessionID !== undefined,
           agent: typeof agent === "string" ? agent : typeof agent,
+        });
+        return;
+      }
+      const already = delegation.getIntentByChild(childSessionID);
+      if (already !== undefined) {
+        log("delegation.created.known", {
+          delegationId: already.delegationId,
+          parentSessionID,
+          seat: agent,
+          childSessionID,
         });
         return;
       }
