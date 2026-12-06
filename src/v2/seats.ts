@@ -6,6 +6,8 @@
 // Model pins are intentionally absent: F7 Pi-era pins do not transfer to V2;
 // exact SKUs re-pin via the live picker at build (REQUIREMENTS-F10-F18 A5).
 
+import { visionCapableForAssignment, type VisionModelFlag } from "./vision-flags.js";
+
 export type SeatId = "dispatcher" | "writer" | "seeker" | "expert";
 
 /**
@@ -74,4 +76,19 @@ export function seatConfig(id: SeatId): SeatConfig {
   const found = DISPATCH_SEATS.find((s) => s.id === id);
   if (found === undefined) throw new Error(`unknown seat: ${id}`);
   return found;
+}
+
+/** F17-VL-03 Stage A (dispatch-9hw): derive a seat's vision capability
+ * from its model assignment (the F7 hmq per-agent model fields) through
+ * the flags table. Config-driven: when the seat's model changes, the
+ * capability re-derives. Fail-closed: an absent or unknown model reads
+ * NOT vision-capable (the absent flag = incapable). */
+export function seatVisionCapable(
+  seat: SeatId,
+  modelAssignments: Readonly<Record<SeatId, string>>,
+  flags?: Readonly<Record<string, VisionModelFlag>>,
+): boolean {
+  const assignment = modelAssignments[seat];
+  if (typeof assignment !== "string" || assignment.length === 0) return false;
+  return visionCapableForAssignment(assignment, flags);
 }

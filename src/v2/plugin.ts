@@ -113,10 +113,16 @@ import {
   type LintSpan,
 } from "./style.js";
 import {
+  assertVisionPin,
   buildSeekerConsult,
   stampDescription,
+  visionPinDisclosure,
   type VisionProvenance,
 } from "./vision.js";
+import {
+  resolveVisionModelFlags,
+  type VisionModelFlagOverride,
+} from "./vision-flags.js";
 import {
   buildBoard,
   buildStatusline,
@@ -135,7 +141,7 @@ import {
   noteBootstrapSeen,
   resolveBootstrapCwd,
 } from "./session-bootstrap.js";
-import { DISPATCH_SEATS, type SeatId } from "./seats.js";
+import { DISPATCH_SEATS, seatVisionCapable, type SeatId } from "./seats.js";
 import {
   MODEL_PRESETS,
   MemoryBackupNoticeLog,
@@ -419,6 +425,11 @@ export interface DispatchServiceBindings {
    * the adapter passes its configured preset; absent reads as `personal`
    * (pi-delegate precedent). */
   readonly modelPreset?: ModelPresetId;
+  /** User-level vision-flags override (F17-VL-03 Stage A, dispatch-9hw):
+   * per-model { visionCapable, verified } patches merged over the
+   * PIN-RECORD table; unknown models ADD entries. Absent the table
+   * stands. The adapter carries the user option here. */
+  readonly visionModelFlags?: Readonly<Record<string, VisionModelFlagOverride>> | undefined;
   /** Adapter-owned backup notice log (dispatch-cy0 piece 2): the adapter
    * persists it via snapshot/restore/merge; absent spins a live-only one. */
   readonly backupNotices?: MemoryBackupNoticeLog | undefined;
@@ -1539,6 +1550,65 @@ export async function setupDispatchPlugin(
   // default with the downgrade logged (never a silent swallow).
   if (services?.modelPreset !== undefined && !isModelPresetId(services.modelPreset)) {
     log("model.preset.invalid", { received: services.modelPreset, resolved: "personal" });
+  }
+
+  // F17-VL-03 Stage A (dispatch-9hw): derive the Dispatcher/Seeker vision
+  // booleans from the active preset assignments (the F7 hmq model fields)
+  // through the PIN-RECORD flags table (the user override wins), then
+  // assert the pin (≥1 of Dispatcher/Seeker vision-capable). Fail-logged,
+  // never throwing: a violation logs vision.pin.refused (the lane-refusal
+  // posture) with disclosure; exactly-one-capable logs the both-preferred
+  // note. A malformed override entry is SKIPPED (the table stands) with the
+  // skip disclosed as vision.pin.override-invalid (a posture line, never the
+  // raw JS error); the pin still asserts from the table. Under `none` (no
+  // assignments) the pin is unverified — logged as skipped, never asserted.
+  try {
+    const visionPreset = resolveModelPreset(services?.modelPreset);
+    const rawVisionOverrides = services?.visionModelFlags;
+    if (rawVisionOverrides !== null && typeof rawVisionOverrides === "object") {
+      for (const [model, override] of Object.entries(rawVisionOverrides)) {
+        const candidate = override as unknown;
+        const malformed =
+          candidate === null ||
+          typeof candidate !== "object" ||
+          Array.isArray(candidate) ||
+          ((candidate as VisionModelFlagOverride).visionCapable !== undefined &&
+            typeof (candidate as VisionModelFlagOverride).visionCapable !== "boolean") ||
+          ((candidate as VisionModelFlagOverride).verified !== undefined &&
+            typeof (candidate as VisionModelFlagOverride).verified !== "boolean");
+        if (malformed) {
+          log("vision.pin.override-invalid", {
+            key: model,
+            reason: `vision override entry for "${model}" malformed; table stands (F17-VL-03)`,
+          });
+        }
+      }
+    }
+    const visionFlags = resolveVisionModelFlags(rawVisionOverrides);
+    if (visionPreset === "none") {
+      log("vision.pin.skipped", {
+        reason: "VISION-PIN-UNPINNED: no preset assignments under `none` (F7-MP-10); lane capability unverified, never asserted",
+      });
+    } else {
+      const visionAssignments = MODEL_PRESETS[visionPreset].assignment;
+      const dispatcherCapable = seatVisionCapable("dispatcher", visionAssignments, visionFlags);
+      const seekerCapable = seatVisionCapable("seeker", visionAssignments, visionFlags);
+      try {
+        assertVisionPin(dispatcherCapable, seekerCapable);
+        log("vision.pin.ok", { preset: visionPreset, dispatcherCapable, seekerCapable });
+      } catch (err) {
+        log("vision.pin.refused", {
+          preset: visionPreset,
+          dispatcherCapable,
+          seekerCapable,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      }
+      const visionNote = visionPinDisclosure(dispatcherCapable, seekerCapable);
+      if (visionNote !== null) log("vision.pin.single", { preset: visionPreset, disclosure: visionNote });
+    }
+  } catch (err) {
+    log("vision.pin.refused", { reason: err instanceof Error ? err.message : String(err) });
   }
 
   // Piece 3: the usage store is plugin-owned memory — normalize once per

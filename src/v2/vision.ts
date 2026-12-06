@@ -49,6 +49,18 @@ export function assertVisionPin(dispatcherCapable: boolean, seekerCapable: boole
   }
 }
 
+/** Both-capable is preferred (F17-VL-03, dispatch-9hw Stage A):
+ * exactly-one-capable holds the pin but discloses the gap;
+ * both-capable and the violation path carry no note here (the
+ * violation path owns its refusal disclosure). */
+export function visionPinDisclosure(dispatcherCapable: boolean, seekerCapable: boolean): string | null {
+  if (dispatcherCapable && seekerCapable) return null;
+  if (!dispatcherCapable && !seekerCapable) return null;
+  return dispatcherCapable
+    ? "vision pin holds via Dispatcher only; both Dispatcher and Seeker vision-capable is preferred (F17-VL-03)"
+    : "vision pin holds via Seeker only; both Dispatcher and Seeker vision-capable is preferred (F17-VL-03)";
+}
+
 // -------------------------------------------------------- EYES FLOW (VL-04) --
 
 // F17-VL-04 — THE EYES FLOW: direct read when multimodal (no routing);
