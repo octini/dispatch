@@ -63,6 +63,7 @@ import { join } from "node:path";
 import {
   checkAdmissionContract,
   hardDelete,
+  recallWithSources,
   refuseDatabaseAsRecord,
   resolveRecord,
   searchRecall,
@@ -89,10 +90,17 @@ export interface VaultPaths {
   readonly machineDir?: string;
 }
 
+/** Commit outcome: the git error detail rides along for the
+ * memory.vault.commit-failed disclosure (Stage-B Gap 4). */
+export interface VaultGitCommit {
+  readonly committed: boolean;
+  readonly detail?: string;
+}
+
 /** Test/plugin seams: disclose lines, git runner, clock. */
 export interface VaultGit {
   init(root: string): boolean;
-  commit(root: string, message: string): boolean;
+  commit(root: string, message: string): VaultGitCommit;
 }
 
 export interface VaultDeps {
@@ -130,12 +138,22 @@ export function ensureVaultLayout(root: string): { root: string; created: boolea
   return { root, created };
 }
 
-function runGit(args: string[], cwd: string): boolean {
+interface GitOutcome {
+  readonly ok: boolean;
+  readonly detail: string;
+}
+
+/** Stage-B Gap 4: stderr is captured (first line, capped) so the
+ * commit-failed disclosure below carries the git error detail. */
+function runGit(args: string[], cwd: string): GitOutcome {
   try {
     const r = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: 15000 });
-    return r.status === 0;
+    if (r.status === 0) return { ok: true, detail: "" };
+    const raw = typeof r.stderr === "string" ? r.stderr.trim().split("\n")[0] ?? "" : "";
+    const detail = raw.length > 0 ? raw.slice(0, 300) : `exit ${String(r.status)}`;
+    return { ok: false, detail };
   } catch {
-    return false;
+    return { ok: false, detail: "spawn failed" };
   }
 }
 
@@ -144,22 +162,36 @@ function runGit(args: string[], cwd: string): boolean {
 export function realVaultGit(): VaultGit {
   return {
     init(root: string): boolean {
-      return runGit(["init"], root);
+      return runGit(["init"], root).ok;
     },
-    commit(root: string, message: string): boolean {
-      if (!runGit(["add", "-A"], root)) return false;
-      return runGit(
+    commit(root: string, message: string): VaultGitCommit {
+      const add = runGit(["add", "-A"], root);
+      if (!add.ok) return { committed: false, detail: add.detail };
+      const done = runGit(
         ["-c", "user.name=dispatch-vault", "-c", "user.email=dispatch-vault@local", "commit", "-m", message],
         root,
       );
+      return done.ok ? { committed: true } : { committed: false, detail: done.detail };
     },
   };
+}
+
+/** Process-local disclosed-init flags (Stage-B Gap 3):
+ * memory.vault.initialized fires ONCE per process per vault path — a git-less
+ * host no longer re-discloses on every write. The never-silent rule holds
+ * for the first init. Deliberately NOT persisted: the adapter snapshot
+ * excludes them (a fresh process re-announces its own first init). */
+const disclosedInitPaths = new Set<string>();
+
+/** Test-only reset for the process-local disclosed-init flags. */
+export function resetDisclosedInitPathsForTests(): void {
+  disclosedInitPaths.clear();
 }
 
 /** Machine lazy-init with disclosure, never silent (kernel machineVault shape). */
 export function ensureMachineRepo(root: string, deps: VaultDeps = {}): { root: string; disclosure: string | null } {
   ensureVaultLayout(root);
-  if (existsSync(join(root, ".git"))) return { root, disclosure: null };
+  if (existsSync(join(root, ".git")) || disclosedInitPaths.has(root)) return { root, disclosure: null };
   const git = deps.git ?? realVaultGit();
   try {
     void git.init(root);
@@ -167,6 +199,7 @@ export function ensureMachineRepo(root: string, deps: VaultDeps = {}): { root: s
     // Best-effort: the layout is the repo; commit-path failures disclose
     // per write below. The initialized line still fires — never silent.
   }
+  disclosedInitPaths.add(root);
   const disclosure = `memory.vault.initialized ${root}`;
   deps.disclose?.(disclosure);
   return { root, disclosure };
@@ -282,6 +315,22 @@ function indexFile(root: string, id: string): string {
   return join(root, "index", `${id}.json`);
 }
 
+/** Canonical tombstone re-delete refusal (shared by the vault delete path
+ * and the tool handler's pre-evidence tombstone check). */
+export function tombstoneRefusal(id: string, reason: string): string {
+  return `MEMORY-ENTRY-TOMBSTONED: entry "${id}" already tombstoned (${reason}) — supersede or re-stage, never re-delete (F11-DM-05)`;
+}
+
+/** No-throw index read for pre-checks (tombstone routing); undefined when
+ * no index pointer exists. Never touches raw or the mirror. */
+export function findIndexEntry(paths: VaultPaths, kind: VaultKind, id: string): VaultIndexEntry | undefined {
+  const root = resolveVaultRoot(paths, kind);
+  const file = indexFile(root, id);
+  if (!existsSync(file)) return undefined;
+  const index = JSON.parse(readFileSync(file, "utf-8")) as VaultIndexEntry;
+  return index.vault === kind ? index : undefined;
+}
+
 function rawFile(root: string, id: string): string {
   return join(root, "raw", `${id}.json`);
 }
@@ -325,17 +374,22 @@ export function readLog(root: string): VaultLogLine[] {
 }
 
 /** Machine auto-commit on write. Failure discloses (never silent) but NEVER
- * rolls back the file write: the file is the record, the commit is durability. */
+ * rolls back the file write: the file is the record, the commit is durability.
+ * The disclosure carries the git error detail (Stage-B Gap 4). */
 function autoCommitMachine(root: string, message: string, deps: VaultDeps): { committed: boolean } {
   const git = deps.git ?? realVaultGit();
   let committed = false;
+  let detail = "";
   try {
-    committed = git.commit(root, message);
+    const outcome = git.commit(root, message);
+    committed = outcome.committed;
+    detail = outcome.detail ?? "";
   } catch {
     committed = false;
   }
   if (!committed) {
-    deps.disclose?.(`memory.vault.commit-failed ${root} ${message}`);
+    const suffix = detail.length > 0 ? ` :: ${detail}` : "";
+    deps.disclose?.(`memory.vault.commit-failed ${root} ${message}${suffix}`);
   }
   return { committed };
 }
@@ -350,19 +404,21 @@ export function stageEntry(
   input: VaultStageInput,
   deps: VaultDeps = {},
 ): StageResult {
+  // Stage-B Gap 1: the null-coercion feeds the kernel gate (which already
+  // refuses null/empty links + stamps) — no second local re-check stands
+  // after the gate.
+  const sourceLink = input.sourceLink ?? "";
+  const scopeStamp = input.scopeStamp ?? "";
   const contract = checkAdmissionContract({
     content: input.content,
-    sourceLink: input.sourceLink,
-    scopeStamp: input.scopeStamp,
+    sourceLink,
+    scopeStamp,
     status: "UNVERIFIED",
   });
   if (!contract.admitted) {
     throw new Error(`admission blocked: ${contract.reasons.join("; ")}`);
   }
   assertEntryId(input.id);
-  if (input.sourceLink === null || input.sourceLink.length === 0 || input.scopeStamp === null || input.scopeStamp.length === 0) {
-    throw new Error(`admission blocked: ${contract.reasons.join("; ")}`);
-  }
   const { root, disclosure } = ensureReady(paths, kind, deps);
   const file = rawFile(root, input.id);
   if (existsSync(file)) {
@@ -372,8 +428,8 @@ export function stageEntry(
   const raw: VaultRawEntry = {
     id: input.id,
     content: input.content,
-    sourceLink: input.sourceLink,
-    scopeStamp: input.scopeStamp,
+    sourceLink,
+    scopeStamp,
     status: "staged",
     stagedAt: at,
     ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes }),
@@ -383,14 +439,14 @@ export function stageEntry(
     id: input.id,
     vault: kind,
     status: "staged",
-    sourceLink: input.sourceLink,
-    scopeStamp: input.scopeStamp,
+    sourceLink,
+    scopeStamp,
     stagedAt: at,
     updatedAt: at,
     ...(input.supersedes === undefined ? {} : { supersedes: input.supersedes }),
   };
   writeFileSync(indexFile(root, input.id), `${JSON.stringify(index, null, 2)}\n`, "utf-8");
-  appendLog(root, { at, op: "stage", id: input.id, vault: kind, detail: `staged (scope ${input.scopeStamp})` });
+  appendLog(root, { at, op: "stage", id: input.id, vault: kind, detail: `staged (scope ${scopeStamp})` });
   if (kind === "machine") autoCommitMachine(root, `memory: stage ${input.id}`, deps);
   return { id: input.id, vault: kind, file, status: "staged", disclosure };
 }
@@ -440,7 +496,14 @@ export interface SupersedeArgs {
 /** Supersede: the new entry stages (contract gate runs inside; the old chain
  * is untouched on refusal), then the old index links forward. Old raw stays
  * intact — supersession is never deletion (F11-DM-04). The wiki recompile
- * trigger is RECORDED (Stage C owns the compile). */
+ * trigger is RECORDED (Stage C owns the compile).
+ *
+ * Stage-B Gap 9 (recorded, no code change): the partial-failure window —
+ * stage-new succeeded, mark-old threw — throws, never silent. The new entry
+ * stays staged pointing at an unmarked old; the Stage-C chain lint owns the
+ * repair (the dangling supersedes link is detectable, never hidden). The
+ * order (stage-new BEFORE mark-old) is the safer pole: a stage-new refusal
+ * leaves the old chain untouched. */
 export function supersedeEntry(paths: VaultPaths, args: SupersedeArgs, deps: VaultDeps = {}): SupersedeResult {
   const oldRoot = resolveVaultRoot(paths, args.oldKind);
   const newRoot = resolveVaultRoot(paths, args.newKind);
@@ -483,7 +546,11 @@ export interface DeleteOptions {
 /** Delete under the kernel hardDelete authority matrix (F11-DM-05):
  * user → deleted; verifier + contract-failing staged in-window → deleted;
  * worthless → TOMBSTONE + reason (raw GONE, tombstone in index + log);
- * promoted + non-user → refused. Refusal writes nothing. */
+ * promoted + non-user → refused. Refusal writes nothing.
+ *
+ * Stage-B Gap 8 (recorded, no code change): the matrix is worthless-first —
+ * a worthless promoted entry tombstones under either actor (the kernel's
+ * fixed order, already settled in the digest). */
 export function deleteEntry(
   paths: VaultPaths,
   kind: VaultKind,
@@ -494,11 +561,16 @@ export function deleteEntry(
 ): DeleteResult {
   assertEntryId(id);
   const root = resolveVaultRoot(paths, kind);
-  const raw = readRaw(root, id);
+  // Stage-B Gap 5: the index leads, so a re-delete of a tombstoned entry is
+  // a tombstone-aware refusal naming the reason — not "unknown entry".
   const index = readIndex(root, id);
   if (index.vault !== kind) {
     throw new Error(`entry "${id}" lives in ${index.vault}, not ${kind} (one home per entry, F11-DM-01)`);
   }
+  if (index.tombstone !== undefined) {
+    return { deleted: false, refused: tombstoneRefusal(id, index.tombstone.reason) };
+  }
+  const raw = readRaw(root, id);
   const worthless = opts.worthless ?? false;
   if (worthless && (opts.reason === undefined || opts.reason.length === 0)) {
     throw new Error("tombstone reason required (worthless entries record a forever reason, F11-DM-05)");
@@ -668,6 +740,70 @@ export function recallEntries(paths: VaultPaths, query: string, kind?: VaultKind
     }
   }
   return searchRecall(candidates, query);
+}
+
+export interface MirrorRecallHit {
+  readonly id: string;
+  readonly vault: VaultKind;
+  readonly content: string;
+  readonly sources: readonly string[];
+}
+
+export interface MirrorRecallResult {
+  readonly hits: MirrorRecallHit[];
+  /** Mirror keys with no live file behind them (stale derivation or
+   * tombstoned content) — listed, never served. */
+  readonly stale: string[];
+}
+
+/** Canonical mirror key: the vault rides in the key (`project:<id>`) so one
+ * map spans both vaults without id collision (ids never contain `:`). */
+export function mirrorEntryKey(vault: VaultKind, id: string): string {
+  return `${vault}:${id}`;
+}
+
+function mirrorKeyVault(key: string): VaultKind | undefined {
+  const cut = key.indexOf(":");
+  if (cut < 0) return undefined;
+  const head = key.slice(0, cut);
+  return head === "project" || head === "machine" ? head : undefined;
+}
+
+/** Mirror-aware recall (Stage B): the KV mirror pre-filters candidates (the
+ * fast path), but every hit's content AND citations resolve to the FILES —
+ * mirror sources are never served. Stale keys (no live file, tombstoned
+ * content) are listed, never served. Record reads still never consult the
+ * mirror (readEntry takes none). */
+export function recallFromMirror(
+  paths: VaultPaths,
+  mirror: RecallMirror,
+  query: string,
+  kind?: VaultKind,
+): MirrorRecallResult {
+  const q = query.toLowerCase();
+  const hits: MirrorRecallHit[] = [];
+  const stale: string[] = [];
+  for (const [key, entry] of mirror) {
+    const vault = mirrorKeyVault(key);
+    if (vault === undefined) continue;
+    if (kind !== undefined && vault !== kind) continue;
+    if (!`${entry.id} ${entry.content}`.toLowerCase().includes(q)) continue;
+    try {
+      const { raw, index } = readEntry(paths, vault, entry.id);
+      if (index.tombstone !== undefined) {
+        stale.push(key);
+        continue;
+      }
+      const sources =
+        index.supersedes === undefined ? [index.sourceLink] : [index.sourceLink, `supersedes:${index.supersedes}`];
+      const cited = recallWithSources({ id: entry.id, content: raw.content, sources });
+      hits.push({ id: cited.id, vault, content: cited.content, sources: cited.sources });
+    } catch {
+      stale.push(key);
+    }
+  }
+  hits.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { hits, stale: [...stale].sort() };
 }
 
 // ------------------------------------------------- recall mirror (Stage B) --

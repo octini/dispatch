@@ -118,6 +118,11 @@ import {
   type DispatchToolServices,
   type ToolExecuteAfterEvent,
 } from "./tools.js";
+import type {
+  MemoryAdmissionRegistry,
+  MemoryVerifierBinding,
+} from "./memory-admission.js";
+import type { VaultPaths } from "./memory-vault.js";
 import type { MemoryGrantRegistry } from "./task-registry.js";
 
 /** Minimal structural surface the V2 host plugin context must provide.
@@ -307,6 +312,23 @@ export interface DispatchServiceBindings {
   readonly grants?: MemoryGrantRegistry;
   /** SDD evidence registry backing the `dispatch_sdd` tool (Stage B). */
   readonly sdd?: SddRegistry;
+  /** Memory admission registry backing the `dispatch_memory` tool (Stage B):
+   * verifier outcomes, compile queue, KV mirror. The adapter persists it via
+   * snapshot/restore (the registry pattern); absent spins a live-only one. */
+  readonly memory?: MemoryAdmissionRegistry;
+  /** Vault roots for the `dispatch_memory` tool. Absent the adapter default
+   * below (projectDir = workspace root) applies. */
+  readonly vaultPaths?: VaultPaths | undefined;
+  /** Verifier model binding for the `dispatch_memory` tool: the adapter binds
+   * the host ctx.experimental.generate.text surface here (the Stage-B probe:
+   * ctx.generate is deprecated; the experimental generate is the working
+   * shape — { model: { providerID, id }, prompt } -> text). The binding maps
+   * the resolved seeker assignment string to the host provider/id ref.
+   * Absent no pass runs (staged + disclosed, never blocking). */
+  readonly verifier?: MemoryVerifierBinding | undefined;
+  /** Never-silent disclosure sink for the memory tool. Absent the setup
+   * binds the decision log (memory.disclosure lines). */
+  readonly disclose?: ((line: string) => void) | undefined;
   /** Active model preset selecting the backup tables (F7-MP-04/05):
    * the adapter passes its configured preset; absent reads as `personal`
    * (pi-delegate precedent). */
@@ -1356,6 +1378,10 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     sdd: services?.sdd,
     modelPreset: resolveModelPreset(services?.modelPreset),
     backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
+    memory: services?.memory,
+    vaultPaths: services?.vaultPaths,
+    verifier: services?.verifier,
+    disclose: services?.disclose,
   };
 }
 
@@ -1394,16 +1420,29 @@ export async function setupDispatchPlugin(
   // Piece 3: the usage store is plugin-owned memory — normalize once per
   // setup so every handler shares one map (absent spins a live-only one,
   // same pattern as the backup notice log).
-  const bound: DispatchServiceBindings | undefined =
+  // Stage B: the vault default is the workspace root (the adapter overrides
+  // with the host project directory when it differs).
+  const withUsage: DispatchServiceBindings | undefined =
     services === undefined || services.usage !== undefined
       ? services
       : { ...services, usage: new SessionUsageStore() };
+  const bound: DispatchServiceBindings | undefined =
+    withUsage === undefined || withUsage.vaultPaths !== undefined
+      ? withUsage
+      : { ...withUsage, vaultPaths: { projectDir: workspaceRoot } };
 
   if (typeof ctx.registerTools === "function") {
     try {
       let toolIds: string[] = [];
       await ctx.registerTools((editor) => {
-        toolIds = registerDispatchTools(editor, dispatchToolServices(bound));
+        // Never-silent disclosure sink (Stage B): the adapter's own sink
+        // wins; absent the decision log carries memory.disclosure lines.
+        const disclose =
+          bound?.disclose ??
+          ((line: string): void => {
+            log("memory.disclosure", { line });
+          });
+        toolIds = registerDispatchTools(editor, { ...dispatchToolServices(bound), disclose });
       });
       log("tools.registered", { tools: toolIds });
     } catch (err) {

@@ -63,9 +63,9 @@ function fakeGit(commits: Array<{ root: string; message: string }>, inits: strin
       mkdirSync(join(root, ".git"), { recursive: true });
       return true;
     },
-    commit(root: string, message: string): boolean {
+    commit(root: string, message: string): { committed: boolean } {
       commits.push({ root, message });
-      return true;
+      return { committed: true };
     },
   };
 }
@@ -318,7 +318,7 @@ describe("VAULT STAGE-A: git split (machine auto-commit / project file-only)", (
     const disclosed: string[] = [];
     const deps: VaultDeps = {
       disclose: (line: string): void => void disclosed.push(line),
-      git: { init: (): boolean => true, commit: (): boolean => false },
+      git: { init: (): boolean => true, commit: (): { committed: boolean } => ({ committed: false }) },
       now: (): string => new Date("2026-12-06T00:00:00.000Z").toISOString(),
     };
     const out = stageEntry(paths, "machine", { id: "m1", content: "kept note", sourceLink: "s", scopeStamp: STAMP }, deps);
@@ -333,7 +333,7 @@ describe("VAULT STAGE-A: git split (machine auto-commit / project file-only)", (
       init: (): boolean => {
         throw new Error("project must be file-only (init called)");
       },
-      commit: (): boolean => {
+      commit: (): { committed: boolean } => {
         throw new Error("project must be file-only (commit called)");
       },
     };
@@ -424,5 +424,92 @@ describe("VAULT STAGE-A: recall with citations + one-home + both-vault (F11-DM-0
     assert.deepEqual(listEntries(paths, "project", { status: "promoted" }).map((e) => e.id), ["a"]);
     assert.deepEqual(listEntries(paths, "project", { textQuery: "beta" }).map((e) => e.id), ["b"]);
     assert.deepEqual(listEntries(paths, "project", { status: "staged", textQuery: "keeper" }).map((e) => e.id), ["b"]);
+  });
+});
+
+describe("VAULT STAGE-B gaps: tombstone re-delete, symmetric one-home, init-once, git detail, supersede window", () => {
+  it("Gap 5: re-delete of a tombstoned entry names the tombstone, not unknown entry", async () => {
+    const { resetDisclosedInitPathsForTests } = await import("../v2/memory-vault.js");
+    resetDisclosedInitPathsForTests();
+    const { paths } = fixture();
+    const { deps } = depsWithFakeGit();
+    stageEntry(paths, "project", { id: "t", content: "junk", sourceLink: "s", scopeStamp: STAMP }, deps);
+    const first = deleteEntry(paths, "project", "t", "user", { worthless: true, reason: "junk duplicate" }, deps);
+    assert.equal(first.deleted, true);
+    const second = deleteEntry(paths, "project", "t", "user", { worthless: true, reason: "junk duplicate" }, deps);
+    assert.equal(second.deleted, false);
+    assert.match("refused" in second ? second.refused : "", /MEMORY-ENTRY-TOMBSTONED/);
+    assert.match("refused" in second ? second.refused : "", /junk duplicate/);
+  });
+
+  it("Gap 6: machine-to-project supersede throws; both sides untouched", () => {
+    const { paths } = fixture();
+    const { deps } = depsWithFakeGit();
+    stageEntry(paths, "machine", { id: "old", content: "old claim", sourceLink: "s", scopeStamp: STAMP }, deps);
+    assert.throws(
+      () =>
+        supersedeEntry(
+          paths,
+          { oldKind: "machine", oldId: "old", newKind: "project", entry: { id: "new", content: "moved", sourceLink: "s", scopeStamp: STAMP } },
+          deps,
+        ),
+      /cross-repo supersede forbidden/,
+    );
+    assert.equal(readEntry(paths, "machine", "old").index.status, "staged");
+    assert.equal(existsSync(join(resolveVaultRoot(paths, "project"), "raw", "new.json")), false);
+  });
+
+  it("Gap 3: git-less host discloses initialized once per process per path", async () => {
+    const { ensureMachineRepo, resetDisclosedInitPathsForTests } = await import("../v2/memory-vault.js");
+    resetDisclosedInitPathsForTests();
+    const { paths } = fixture();
+    const disclosed: string[] = [];
+    const gitless: VaultGit = {
+      init: (): boolean => false,
+      commit: (): { committed: boolean } => ({ committed: false }),
+    };
+    const noGit: VaultDeps = {
+      disclose: (line: string): void => void disclosed.push(line),
+      git: gitless,
+      now: (): string => new Date("2026-12-06T00:00:00.000Z").toISOString(),
+    };
+    const root = resolveVaultRoot(paths, "machine");
+    const first = ensureMachineRepo(root, noGit);
+    assert.match(first.disclosure ?? "", /memory\.vault\.initialized/);
+    const second = ensureMachineRepo(root, noGit);
+    assert.equal(second.disclosure, null);
+    assert.equal(disclosed.filter((l) => l.includes("memory.vault.initialized")).length, 1);
+  });
+
+  it("Gap 4: commit-failed disclosure carries the git error detail", () => {
+    const { paths } = fixture();
+    const disclosed: string[] = [];
+    const deps: VaultDeps = {
+      disclose: (line: string): void => void disclosed.push(line),
+      git: { init: (): boolean => true, commit: (): { committed: boolean; detail?: string } => ({ committed: false, detail: "boom" }) },
+      now: (): string => new Date("2026-12-06T00:00:00.000Z").toISOString(),
+    };
+    stageEntry(paths, "machine", { id: "m1", content: "kept note", sourceLink: "s", scopeStamp: STAMP }, deps);
+    assert.ok(disclosed.some((l) => l.includes("memory.vault.commit-failed") && l.includes("boom")));
+    assert.equal(readEntry(paths, "machine", "m1").raw.content, "kept note");
+  });
+
+  it("Gap 9: contract-failing new entry leaves the old chain untouched", () => {
+    const { paths } = fixture();
+    const { deps } = depsWithFakeGit();
+    stageEntry(paths, "project", { id: "old", content: "old claim", sourceLink: "s", scopeStamp: STAMP }, deps);
+    assert.throws(
+      () =>
+        supersedeEntry(
+          paths,
+          { oldKind: "project", oldId: "old", newKind: "project", entry: { id: "new", content: "no link", sourceLink: null, scopeStamp: STAMP } },
+          deps,
+        ),
+      /admission blocked/,
+    );
+    const oldIndex = readEntry(paths, "project", "old").index;
+    assert.equal(oldIndex.status, "staged");
+    assert.equal(oldIndex.supersededBy, undefined);
+    assert.equal(existsSync(join(resolveVaultRoot(paths, "project"), "raw", "new.json")), false);
   });
 });

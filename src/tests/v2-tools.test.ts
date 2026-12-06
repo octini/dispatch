@@ -95,7 +95,7 @@ function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefin
 }
 
 describe("dispatch-xym TOOLS: registration surface", () => {
-  it("registers exactly seven tools under the dispatch namespace", () => {
+  it("registers exactly eight tools under the dispatch namespace", () => {
     const { defs, ids } = registered();
     assert.deepEqual([...DISPATCH_TOOL_NAMES], [
       "delegate",
@@ -105,8 +105,9 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "bead",
       "review",
       "sdd",
+      "memory",
     ]);
-    assert.equal(defs.length, 7);
+    assert.equal(defs.length, 8);
     for (const def of defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
     }
@@ -118,6 +119,7 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "dispatch_bead",
       "dispatch_review",
       "dispatch_sdd",
+      "dispatch_memory",
     ]);
     assert.equal(dispatchToolId("delegate"), "dispatch_delegate");
     assert.equal(dispatchToolId("complete"), "dispatch_complete");

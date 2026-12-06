@@ -61,6 +61,33 @@ import {
   type BackupUserDeclaration,
   type ModelPresetId,
 } from "./agents.js";
+import {
+  MEMORY_TOOL_OPERATIONS,
+  autoStamp,
+  checkUserProvenance,
+  memoryCallerRefused,
+  runAdmissionPass,
+  stampOverridePresent,
+  vaultRefusalFromError,
+  type MemoryAdmissionRegistry,
+  type MemoryToolOperation,
+  type MemoryVerifierBinding,
+} from "./memory-admission.js";
+import {
+  deleteEntry,
+  findIndexEntry,
+  listEntries,
+  promoteEntry,
+  recallEntries,
+  recallFromMirror,
+  stageEntry,
+  supersedeEntry,
+  tombstoneRefusal,
+  userDirectWriteEntry,
+  type VaultDeps,
+  type VaultPaths,
+} from "./memory-vault.js";
+import type { VaultKind } from "./memory-context.js";
 
 /** Tool namespace: every registered tool executes as `dispatch_<name>`. */
 export const DISPATCH_TOOL_NAMESPACE = "dispatch" as const;
@@ -73,6 +100,7 @@ export const DISPATCH_TOOL_NAMES = [
   "bead",
   "review",
   "sdd",
+  "memory",
 ] as const;
 
 export type DispatchToolName = (typeof DISPATCH_TOOL_NAMES)[number];
@@ -126,6 +154,19 @@ export interface DispatchToolServices {
   readonly council?: CouncilRegistry | undefined;
   /** SDD evidence registry backing the `dispatch_sdd` tool. */
   readonly sdd?: SddRegistry | undefined;
+  /** Memory admission registry backing the `dispatch_memory` tool (verifier
+   * outcomes, compile queue, KV mirror). Unbound every memory op refuses. */
+  readonly memory?: MemoryAdmissionRegistry | undefined;
+  /** Vault roots for the `dispatch_memory` tool (project dir + optional
+   * machine override). Absent every memory op refuses (MEMORY-UNBOUND). */
+  readonly vaultPaths?: VaultPaths | undefined;
+  /** Verifier model binding for the `dispatch_memory` tool (model-call seam
+   * plus optional cost/rate bounds). Absent the pass cannot run: stages
+   * still land, the verifier section reports unbound (never silent). */
+  readonly verifier?: MemoryVerifierBinding | undefined;
+  /** Never-silent disclosure sink for the `dispatch_memory` tool (the
+   * adapter binds the decision log; absent disclosures ride the content). */
+  readonly disclose?: ((line: string) => void) | undefined;
   /** Active model preset selecting the backup tables (F7-MP-04/05).
    * Defaults to `personal` when absent (pi-delegate precedent); `none`
    * carries no table, so every backup dispatch refuses. */
@@ -1742,6 +1783,398 @@ function sddTool(sdd: SddRegistry | undefined): DispatchToolDefinition {
   };
 }
 
+/** Vault field: `project` (default) or `machine`. An explicit other value
+ * refuses (MEMORY-BAD-REQUEST) — never a silent default. */
+function memoryVaultField(input: Record<string, unknown>, key = "vault"): VaultKind | { bad: true } {
+  const value = input[key];
+  if (value === undefined) return "project";
+  if (value === "project" || value === "machine") return value;
+  return { bad: true };
+}
+
+const MEMORY_INPUT_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["operation"],
+  properties: {
+    operation: { type: "string", enum: [...MEMORY_TOOL_OPERATIONS] },
+  },
+};
+
+function memoryBadRequest(detail: string): DispatchToolResult {
+  return result({ ok: false, reason: "MEMORY-BAD-REQUEST", detail });
+}
+
+export interface MemoryToolDeps {
+  readonly memory?: MemoryAdmissionRegistry | undefined;
+  readonly vaultPaths?: VaultPaths | undefined;
+  readonly verifier?: MemoryVerifierBinding | undefined;
+  readonly preset?: ModelPresetId | undefined;
+  readonly disclose?: ((line: string) => void) | undefined;
+}
+
+function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
+  const preset = resolveModelPreset(deps.preset);
+  return {
+    name: "memory",
+    description:
+      "Durable-memory admission (F11): stage (any seat; auto-stamped from the caller context, contract-gated, auto verifier pass), " +
+      "verify (dispatcher-only; manual re-run of the ephemeral verifier pass over staged entries), " +
+      "promote (dispatcher-only; gated on the recorded verifier-pass outcome or user-direct evidence), " +
+      "delete (dispatcher-only; the hardDelete authority matrix with operation evidence), " +
+      "recall (any seat; file-index floor with citations, optional mirror fast path), " +
+      "supersede (any seat; auto-stamped correction chain, one-home rule), " +
+      "user-write (dispatcher-only; verbatim instruction plus user-direct|explicit-instruction kind, direct promote), " +
+      "compile (dispatcher-only; records the wiki compile trigger for Stage C). Returns the record or the refusal tag.",
+    input: MEMORY_INPUT_SCHEMA,
+    options: { namespace: "dispatch", codemode: false },
+    execute: async (input, context) => {
+      const op = stringField(input, "operation");
+      if (!(MEMORY_TOOL_OPERATIONS as readonly string[]).includes(op)) {
+        return memoryBadRequest(`unknown memory operation: ${op}`);
+      }
+      const agent = context.agent;
+      if (memoryCallerRefused(op, agent) !== undefined) {
+        return result({ ok: false, refused: true, reason: "MEMORY-CALLER-DENIED", op, agent });
+      }
+      const memory = deps.memory;
+      if (memory === undefined) return result({ ok: false, reason: "MEMORY-UNBOUND", op });
+      const paths = deps.vaultPaths;
+      if (paths === undefined) {
+        return result({ ok: false, reason: "MEMORY-UNBOUND", op, detail: "no vault paths bound" });
+      }
+      const vaultDeps: VaultDeps = deps.disclose === undefined ? {} : { disclose: deps.disclose };
+      const at = new Date().toISOString();
+      const batchInput = input["batchId"];
+      const batchId =
+        typeof batchInput === "string" && batchInput.length > 0 ? batchInput : `vpass-${Date.now()}`;
+      const pass = (
+        entries: ReadonlyArray<{ vault: VaultKind; id: string }>,
+      ): Promise<import("./memory-admission.js").AdmissionPassResult> =>
+        runAdmissionPass({
+          registry: memory,
+          paths,
+          entries,
+          verifier: deps.verifier,
+          preset,
+          disclose: deps.disclose,
+          batchId,
+          at,
+        });
+      switch (op as MemoryToolOperation) {
+        case "stage": {
+          const id = stringField(input, "id");
+          const content = stringField(input, "content");
+          const vaultField = memoryVaultField(input);
+          if (id.length === 0 || content.length === 0 || typeof vaultField !== "string") {
+            return memoryBadRequest("stage needs id, content, and vault project|machine");
+          }
+          const vault = vaultField;
+          const sourceLink = typeof input["sourceLink"] === "string" ? input["sourceLink"] : null;
+          const task = typeof input["task"] === "string" && input["task"].length > 0 ? input["task"] : undefined;
+          let stamp: string;
+          try {
+            stamp = autoStamp({ agent, projectDir: paths.projectDir, preset, task, status: "staged" });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+          const overrodeStamp = stampOverridePresent(input);
+          try {
+            const staged = stageEntry(paths, vault, { id, content, sourceLink, scopeStamp: stamp }, vaultDeps);
+            // FIX 1 (review round 1): a re-staged id must never inherit the
+            // deleted entry's pass outcome — clear before the auto-pass so
+            // only a fresh verdict gates promotion.
+            memory.consumeOutcome(vault, id);
+            memory.mirrorSyncFromFiles(paths, vault, id);
+            const verifier = await pass([{ vault, id }]);
+            if (deps.disclose !== undefined && !verifier.ran) {
+              deps.disclose(`memory.stage.unverified ${vault}:${id} :: ${verifier.reason ?? "unknown"}`);
+            }
+            return result({
+              ok: true,
+              reason: "MEMORY-STAGED",
+              id: staged.id,
+              vault,
+              status: staged.status,
+              overrodeStamp,
+              verifier,
+            });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+        }
+        case "verify": {
+          const vaultField = input["vault"] === undefined ? undefined : memoryVaultField(input);
+          if (vaultField !== undefined && typeof vaultField !== "string") {
+            return memoryBadRequest("verify vault must be project|machine");
+          }
+          const kinds: readonly VaultKind[] =
+            vaultField === undefined || typeof vaultField !== "string" ? (["project", "machine"] as const) : [vaultField];
+          const idsRaw = input["ids"];
+          const ids =
+            Array.isArray(idsRaw) && idsRaw.every((v): v is string => typeof v === "string") ? idsRaw : undefined;
+          const staged: Array<{ vault: VaultKind; id: string }> = [];
+          for (const kind of kinds) {
+            for (const entry of listEntries(paths, kind, { status: "staged" })) {
+              if (ids !== undefined && !ids.includes(entry.id)) continue;
+              staged.push({ vault: kind, id: entry.id });
+            }
+          }
+          const verifier = await pass(staged);
+          return result({ ok: true, reason: "MEMORY-VERIFIED", verifier });
+        }
+        case "promote": {
+          const id = stringField(input, "id");
+          const vaultField = memoryVaultField(input);
+          if (id.length === 0 || typeof vaultField !== "string") {
+            return memoryBadRequest("promote needs id and vault project|machine");
+          }
+          const vault = vaultField;
+          const by = input["by"];
+          if (by === "verifier-pass") {
+            const outcome = memory.getOutcome(vault, id);
+            if (outcome?.verdict !== "promoted") {
+              return result({
+                ok: false,
+                reason: "MEMORY-PROMOTE-UNVERIFIED",
+                id,
+                vault,
+                detail: "promotion needs the recorded verifier-pass outcome (promoted) or user-direct evidence",
+              });
+            }
+            try {
+              const promoted = promoteEntry(paths, vault, id, "verifier", vaultDeps);
+              memory.mirrorSyncFromFiles(paths, vault, id);
+              memory.consumeOutcome(vault, id);
+              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted });
+            } catch (err) {
+              const refused = vaultRefusalFromError(err);
+              return result({ ok: false, ...refused });
+            }
+          }
+          if (by === "user-direct") {
+            const provenance = checkUserProvenance({
+              provenanceKind: input["provenanceKind"],
+              instruction: input["instruction"],
+            });
+            if (!provenance.ok) {
+              return result({ ok: false, reason: "MEMORY-BAD-PROVENANCE", detail: provenance.detail });
+            }
+            try {
+              const promoted = promoteEntry(paths, vault, id, "user", vaultDeps);
+              memory.mirrorSyncFromFiles(paths, vault, id);
+              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted, by: "user-direct" });
+            } catch (err) {
+              const refused = vaultRefusalFromError(err);
+              return result({ ok: false, ...refused });
+            }
+          }
+          return memoryBadRequest("promote by must be verifier-pass|user-direct");
+        }
+        case "delete": {
+          const id = stringField(input, "id");
+          const vaultField = memoryVaultField(input);
+          const actor = input["actor"];
+          if (id.length === 0 || typeof vaultField !== "string" || (actor !== "user" && actor !== "verifier")) {
+            return memoryBadRequest("delete needs id, vault project|machine, and actor user|verifier");
+          }
+          const vault = vaultField;
+          const worthless = input["worthless"] === true;
+          const reasonText = typeof input["reason"] === "string" ? input["reason"] : "";
+          // FIX 1 companion (review round 1): the outcome dies with the
+          // entry, so a re-delete carries no pass evidence — route the
+          // tombstone before the evidence gate via the canonical refusal.
+          const existing = findIndexEntry(paths, vault, id);
+          if (existing?.tombstone !== undefined) {
+            return result({
+              ok: false,
+              reason: "MEMORY-DELETE-REFUSED",
+              id,
+              vault,
+              detail: tombstoneRefusal(id, existing.tombstone.reason),
+            });
+          }
+          if (actor === "user") {
+            const provenance = checkUserProvenance({
+              provenanceKind: input["provenanceKind"],
+              instruction: input["instruction"],
+            });
+            if (!provenance.ok) {
+              return result({ ok: false, reason: "MEMORY-DELETE-UNVERIFIED", id, vault, detail: provenance.detail });
+            }
+          } else {
+            const outcome = memory.getOutcome(vault, id);
+            const needed = worthless ? ["flagged", "contract-fail"] : ["contract-fail"];
+            if (outcome === undefined || !needed.includes(outcome.verdict)) {
+              return result({
+                ok: false,
+                reason: "MEMORY-DELETE-UNVERIFIED",
+                id,
+                vault,
+                detail: `verifier delete needs the recorded pass evidence (${needed.join("|")}); got ${outcome?.verdict ?? "none"}`,
+              });
+            }
+          }
+          try {
+            const deleted = deleteEntry(
+              paths,
+              vault,
+              id,
+              actor,
+              worthless ? { worthless: true, reason: reasonText } : {},
+              vaultDeps,
+            );
+            if (!deleted.deleted) {
+              return result({ ok: false, reason: "MEMORY-DELETE-REFUSED", id, vault, detail: deleted.refused });
+            }
+            // FIX 1 (review round 1): the pass outcome dies with the
+            // entry — tombstoned or hard-deleted, no verdict survives to
+            // gate a same-id re-stage.
+            memory.consumeOutcome(vault, id);
+            memory.mirrorSyncFromFiles(paths, vault, id);
+            if (deleted.tombstone) {
+              return result({ ok: true, reason: "MEMORY-TOMBSTONED", id, vault, tombstoneReason: deleted.reason });
+            }
+            return result({ ok: true, reason: "MEMORY-DELETED", id, vault });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+        }
+        case "recall": {
+          const query = stringField(input, "query");
+          if (query.length === 0) return memoryBadRequest("recall needs a non-empty query");
+          const vaultField = input["vault"] === undefined ? undefined : memoryVaultField(input);
+          if (vaultField !== undefined && typeof vaultField !== "string") {
+            return memoryBadRequest("recall vault must be project|machine");
+          }
+          if (input["mirror"] === true) {
+            const kinds: VaultKind | undefined =
+              vaultField === undefined || typeof vaultField !== "string" ? undefined : vaultField;
+            const mirrored = recallFromMirror(paths, memory.mirrorMap(), query, kinds);
+            return result({ ok: true, reason: "MEMORY-RECALLED", mirror: true, ...mirrored });
+          }
+          const kinds: readonly VaultKind[] =
+            vaultField === undefined || typeof vaultField !== "string" ? (["project", "machine"] as const) : [vaultField];
+          const hits = kinds.flatMap((kind) =>
+            recallEntries(paths, query, kind).map((hit) => ({ vault: kind, ...hit })),
+          );
+          return result({ ok: true, reason: "MEMORY-RECALLED", mirror: false, hits });
+        }
+        case "supersede": {
+          const oldId = stringField(input, "oldId");
+          const newId = stringField(input, "newId");
+          const newContent = stringField(input, "newContent");
+          const oldVaultField = input["oldVault"] === undefined ? undefined : memoryVaultField(input, "oldVault");
+          const newVaultField = memoryVaultField(input);
+          if (
+            oldId.length === 0 ||
+            newId.length === 0 ||
+            newContent.length === 0 ||
+            (oldVaultField !== undefined && typeof oldVaultField !== "string") ||
+            typeof newVaultField !== "string"
+          ) {
+            return memoryBadRequest("supersede needs oldId, newId, newContent, and vaults project|machine");
+          }
+          const oldVault: VaultKind =
+            oldVaultField === undefined || typeof oldVaultField !== "string" ? newVaultField : oldVaultField;
+          const newVault: VaultKind = typeof newVaultField === "string" ? newVaultField : oldVault;
+          const newSourceLink = typeof input["newSourceLink"] === "string" ? input["newSourceLink"] : null;
+          const task = typeof input["task"] === "string" && input["task"].length > 0 ? input["task"] : undefined;
+          let stamp: string;
+          try {
+            stamp = autoStamp({ agent, projectDir: paths.projectDir, preset, task, status: "staged" });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+          const overrodeStamp = stampOverridePresent(input);
+          try {
+            const chained = supersedeEntry(
+              paths,
+              {
+                oldKind: oldVault,
+                oldId,
+                newKind: newVault,
+                entry: { id: newId, content: newContent, sourceLink: newSourceLink, scopeStamp: stamp },
+              },
+              vaultDeps,
+            );
+            // FIX 1 (review round 1): same staleness class as stage —
+            // the new id starts with no inherited outcome.
+            memory.consumeOutcome(newVault, newId);
+            memory.mirrorSyncFromFiles(paths, newVault, newId);
+            memory.mirrorSyncFromFiles(paths, oldVault, oldId);
+            const verifier = await pass([{ vault: newVault, id: newId }]);
+            return result({ ok: true, reason: "MEMORY-SUPERSEDED", ...chained, overrodeStamp, verifier });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+        }
+        case "user-write": {
+          const id = stringField(input, "id");
+          const vaultField = memoryVaultField(input);
+          if (id.length === 0 || typeof vaultField !== "string") {
+            return memoryBadRequest("user-write needs id and vault project|machine");
+          }
+          const vault = vaultField;
+          const provenance = checkUserProvenance({
+            provenanceKind: input["provenanceKind"],
+            instruction: input["instruction"],
+          });
+          if (!provenance.ok) {
+            return result({ ok: false, reason: "MEMORY-BAD-PROVENANCE", detail: provenance.detail });
+          }
+          const task = typeof input["task"] === "string" && input["task"].length > 0 ? input["task"] : undefined;
+          const sourceLink = typeof input["sourceLink"] === "string" ? input["sourceLink"] : null;
+          let stamp: string;
+          try {
+            stamp = autoStamp({ agent: "user", projectDir: paths.projectDir, preset, task, status: "promoted" });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+          try {
+            const written = userDirectWriteEntry(
+              paths,
+              vault,
+              { id, content: provenance.instruction, sourceLink, scopeStamp: stamp },
+              vaultDeps,
+            );
+            memory.mirrorSyncFromFiles(paths, vault, id);
+            return result({ ok: true, reason: "MEMORY-USER-WROTE", instruction: provenance.instruction, ...written });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
+        }
+        case "compile": {
+          const trigger = input["trigger"];
+          if (trigger !== "promotion" && trigger !== "supersede" && trigger !== "user-request") {
+            return memoryBadRequest("compile trigger must be promotion|supersede|user-request");
+          }
+          const vaultField = input["vault"] === undefined ? undefined : memoryVaultField(input);
+          if (vaultField !== undefined && typeof vaultField !== "string") {
+            return memoryBadRequest("compile vault must be project|machine");
+          }
+          const entryId = typeof input["entryId"] === "string" && input["entryId"].length > 0 ? input["entryId"] : undefined;
+          const queueLength = memory.queueCompile({
+            trigger,
+            ...(vaultField === undefined || typeof vaultField !== "string" ? {} : { vault: vaultField }),
+            ...(entryId === undefined ? {} : { entryId }),
+            at,
+            by: agent,
+          });
+          return result({ ok: true, reason: "MEMORY-COMPILE-QUEUED", trigger, queueLength });
+        }
+      }
+    },
+  };
+}
+
+/** Verified contest-caller seats at the tool boundary: the four seats. */
 /** Verified contest-caller seats at the tool boundary: the four seats.
  * The user flags through a seat's tool call; the registry accepts the
  * literal "user" only from direct (non-tool) kernel paths. */
@@ -1767,6 +2200,13 @@ export function registerDispatchTools(
     beadTool(services?.beads, services?.sdd),
     reviewTool(services?.council),
     sddTool(services?.sdd),
+    memoryTool({
+      memory: services?.memory,
+      vaultPaths: services?.vaultPaths,
+      verifier: services?.verifier,
+      preset: services?.modelPreset,
+      disclose: services?.disclose,
+    }),
   ];
   for (const def of defs) {
     editor.add(def);
