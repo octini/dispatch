@@ -126,8 +126,10 @@ import {
 } from "./vision-flags.js";
 import {
   carryVisionStampForEnvelope,
+  checkVisionBinding,
   completeVisionConsult,
   gateVisionReview,
+  visionBindingDisclosure,
   isVisionConsultIntent,
   MemoryLaneRetryLedger,
   parkVisionBranch,
@@ -136,9 +138,12 @@ import {
   resolveVisionRuntime,
   visionDescriptionRecordId,
   visionEvidenceView,
+  visionReviewPosture,
+  VISION_DESCRIPTION_VERDICT_WEIGHT,
   type LaneRetryLedger,
   type VisionConsultFailureKind,
 } from "./vision-flow.js";
+import { VisionRegistry } from "./vision-registry.js";
 import {
   buildBoard,
   buildStatusline,
@@ -455,6 +460,11 @@ export interface DispatchServiceBindings {
    * F5 attempt. Plugin-owned memory (the SessionUsageStore pattern);
    * absent spins a live-only one. */
   readonly visionLaneRetries?: LaneRetryLedger | undefined;
+  /** Vision record registry (F17-VL-11 Stage C, dispatch-9hw): the
+   * downstream reference for stamped descriptions, disputes, and
+   * re-reads. Plugin-owned memory (the SessionUsageStore pattern);
+   * absent spins a live-only one. */
+  readonly vision?: VisionRegistry | undefined;
   /** In-memory per-session usage map (dispatch-cy0 piece 3, F7-MP-07a):
    * fed by the session.usage.updated/recorded events; absent spins a
    * live-only one. */
@@ -865,7 +875,7 @@ function routeServiceToolCall(
             path: planned.path,
             charged: planned.charged,
             seat: "dispatcher",
-            verdictWeight: 0,
+            verdictWeight: VISION_DESCRIPTION_VERDICT_WEIGHT,
           });
           return;
         }
@@ -877,7 +887,7 @@ function routeServiceToolCall(
           artifacts: [...planned.artifacts],
           brief: planned.brief,
           returnContract: planned.returnContract,
-          verdictWeight: 0,
+          verdictWeight: VISION_DESCRIPTION_VERDICT_WEIGHT,
         });
       });
     }
@@ -922,6 +932,7 @@ function routeServiceToolCall(
       when?: unknown;
       model?: unknown;
       taskId?: unknown;
+      supersedes?: unknown;
     } | undefined;
     if (consultReturn !== undefined) {
       const delegationId =
@@ -960,19 +971,80 @@ function routeServiceToolCall(
             const stamped = completeVisionConsult(report, { consultId, when, model });
             const carried = carryVisionStampForEnvelope(stamped);
             const view = visionEvidenceView(carried);
-            log("vision.consult.return", {
-              delegationId,
-              recordId: visionDescriptionRecordId(consultId),
+            // Stage C: the draft-artifact binding check — a returned ref
+            // outside the draft's artifacts discloses (provenance-noted),
+            // never refuses; the description's authority stays
+            // evidence-only either way.
+            const binding = checkVisionBinding(
+              carried.imageRefs,
+              carried.provenance.images,
+              intent.envelope.artifacts,
+            );
+            const recordId = visionDescriptionRecordId(consultId);
+            const taskId = intent.envelope.taskId;
+            // Stage C: the consult flow writes the registry (the
+            // decision-log line keeps its copy too). A repeat completion
+            // discloses as a duplicate — the record stands, never
+            // re-stamped.
+            const stored = services?.vision?.recordConsult({
+              recordId,
               consultId,
+              taskId,
               model,
-              when,
-              description: carried.description,
-              imageRefs: [...carried.imageRefs],
-              provenance: { ...carried.provenance },
-              verdictWeight: view.verdictWeight,
-              grantsAuthority: view.grantsAuthority,
-              standing: view.standing,
+              stamped: carried,
+              at: when,
+              unboundRefs: binding.unboundRefs,
             });
+            if (stored !== undefined && !stored.recorded) {
+              if (stored.reason === "VISION-DUPLICATE") {
+                log("vision.return.duplicate", {
+                  delegationId,
+                  recordId,
+                  consultId,
+                  reason: stored.reason,
+                });
+              } else {
+                log("vision.return.refused", {
+                  delegationId,
+                  recordId,
+                  consultId,
+                  reason: stored.reason,
+                });
+              }
+            } else {
+              if (stored !== undefined) {
+                log("vision.snapshot", { snapshot: services?.vision?.snapshot() });
+              }
+              log("vision.consult.return", {
+                delegationId,
+                recordId,
+                consultId,
+                model,
+                when,
+                description: carried.description,
+                imageRefs: [...carried.imageRefs],
+                provenance: { ...carried.provenance },
+                verdictWeight: view.verdictWeight,
+                grantsAuthority: view.grantsAuthority,
+                standing: view.standing,
+                unboundRefs: [...binding.unboundRefs],
+                ...(binding.bound
+                  ? {}
+                  : { bindingDisclosure: visionBindingDisclosure(binding.unboundRefs) }),
+              });
+              // A landed re-read links back: the disputed original is
+              // preserved with status superseded, never rewritten.
+              const supersedes =
+                typeof consultReturn.supersedes === "string" ? consultReturn.supersedes : "";
+              if (supersedes.length > 0 && services?.vision !== undefined) {
+                const linked = services.vision.linkSuperseded(supersedes, recordId, when);
+                log("vision.supersede", {
+                  oldRecordId: supersedes,
+                  newRecordId: recordId,
+                  ...linked,
+                });
+              }
+            }
           } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
             log("vision.return.refused", { delegationId, reason });
@@ -1105,11 +1177,14 @@ function routeServiceToolCall(
           });
           return;
         }
+        // The evidence posture composes the kernel-derived values
+        // (verdictWeight from the no-verdict-weight rule, standing and
+        // grantsAuthority from the treatImageAsEvidence composition) —
+        // never literals, so the log cannot drift from the kernel.
         log("vision.review.evidence", {
           needsVisualEvidence: visionReview.needsVisualEvidence === true,
           eyesAvailable: visionReview.eyesAvailable === true,
-          verdictWeight: 0,
-          standing: "evidence-only",
+          ...visionReviewPosture(),
         });
       });
     }
@@ -1868,6 +1943,7 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     sdd: services?.sdd,
     modelPreset: resolveModelPreset(services?.modelPreset),
     backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
+    vision: services?.vision,
     skills: services?.skills,
     memory: services?.memory,
     vaultPaths: services?.vaultPaths,
@@ -1994,10 +2070,14 @@ export async function setupDispatchPlugin(
     withUsage === undefined || withUsage.visionLaneRetries !== undefined
       ? withUsage
       : { ...withUsage, visionLaneRetries: new MemoryLaneRetryLedger() };
-  const bound: DispatchServiceBindings | undefined =
-    withLaneRetries === undefined || withLaneRetries.vaultPaths !== undefined
+  const withVision: DispatchServiceBindings | undefined =
+    withLaneRetries === undefined || withLaneRetries.vision !== undefined
       ? withLaneRetries
-      : { ...withLaneRetries, vaultPaths: { projectDir: workspaceRoot } };
+      : { ...withLaneRetries, vision: new VisionRegistry() };
+  const bound: DispatchServiceBindings | undefined =
+    withVision === undefined || withVision.vaultPaths !== undefined
+      ? withVision
+      : { ...withVision, vaultPaths: { projectDir: workspaceRoot } };
 
   // F12-WC-01 posture-A setup assertion (dispatch-u2c Stage A): read the
   // standing Magic config through the dist's own path resolution and verify

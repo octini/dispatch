@@ -340,3 +340,184 @@ follows).
 - None. Stage C open (unchanged): the VL-11 dispute surface; the
   live legs; the draft-artifact binding check; the downstream
   record-id reference.
+
+## Stage B commit (deploy verified)
+
+- Gates: `npm test` 2630/2630 pass, 0 fail; `npx tsc --noEmit`
+  clean; `npm run build` clean (closure gate: `dist closure
+  complete (10 files)`, `deployed layout resolves`).
+- Deploy: Target 1 `dist/v2/*` -> live
+  `deps/dispatch-dist/` (64 files, incl. new vision-flow.js/.d.ts);
+  Target 2 10-file closure -> `deps/` root incl. NEW `deps/eyes/`
+  (created this deploy; consult.js + 5 sibling .js);
+  `diff -r dist/v2 deps/dispatch-dist` IDENTICAL; root-4,
+  seats, bootstrap, eyes diffs identical; `diff -r skills
+  deps/skills` identical; `node --check` adapter OK; `deps/v2 ->
+  dispatch-dist` symlink intact.
+- Service 49378 restarted (old PID 93035 -> new PID 17784 LISTEN);
+  `/tmp/pollgate.sh` POLL_PASS iter=3; `api plugin.list` 106 total /
+  0 failed, dispatch active (local path deps/dispatch-adapter).
+- 10-tool battery: TEN dispatch-namespace `tools.add` distinct in the
+  post-restart burst — approve, bead, complete, delegate, memory,
+  retrieve, review, sdd, skill, status.
+- `vision.pin.ok` setup lines observable post-restart with the personal
+  preset shape: preset personal, dispatcherCapable true,
+  seekerCapable true (4 setup lines in the burst, all true/true).
+- Commit hash: af0d4d5 ("dispatch-9hw Stage B: vision consult flow
+  (delegation-path consult, lane-once retry, structured-return
+  validation, stamps, charge accounting, no-scope refusals, no-eyes
+  park); Horowitz READY"). `git show --name-only` matches the 10-file
+  set (9 sources/tests + force-added progress.md); AGENTS.md,
+  .beads/interactions.jsonl, all other .tgo files excluded. No push.
+
+# dispatch-9hw STAGE C: the vision dispute surface + the record registry + the binding check
+
+## Objective
+
+Implement STAGE C: the VL-11 dispute surface (dispute → budgeted
+re-read → supersede, original always preserved), the VisionRegistry
+(the downstream record reference the Stage B record-id decision
+deferred), the draft-artifact binding check (the Stage B scope note:
+disclose, not refuse), and the eleventh tool (dispatch_vision).
+This completes the F17 code scope; the live legs follow as a
+separate task. Implementation + tests; no commit (Horowitz review
+follows).
+
+## Touch set
+
+- `src/v2/vision-registry.ts` (NEW) — the VL-11 record registry:
+  `recordConsult` (record id `vision-desc-<consultId>`, stamped
+  description, standing `DESCRIPTION_STANDING`, status `current`,
+  `unboundRefs`), `getRecord`, `disputeRecord` (any seat via the
+  VERIFIED caller; kernel `flagDisputed` live; duplicate/superseded
+  refuse), `rereadRecord` (disputed only, dispatcher-only, path +
+  attested budget required — the kernel `resolveDispute` live, `false`
+  → `VISION-NO-BUDGET`, never silent accept; the original stays
+  disputed), `linkSuperseded` (the landed fresh record supersedes the
+  disputed original — preserved, never rewritten), plus the
+  versioned `snapshot`/`restore` round-trip (malformed restores
+  throw, the delegation-registry pattern).
+- `src/v2/vision-flow.ts` — `checkVisionBinding` (returned
+  refs + provenance images bound to the draft's artifacts; outside
+  refs disclose via `visionBindingDisclosure`, never refuse — Stage C
+  decision: the seeker's read path may surface adjacent images, the
+  disclosure keeps the provenance honest, authority unchanged) and
+  `visionReviewPosture` (the kernel-derived evidence posture for
+  call sites with no description at hand).
+- `src/v2/tools.ts` — the eleventh tool `dispatch_vision`
+  (`dispute`/`reread`/`status`, exactly one op per call;
+  present-but-malformed carriers refuse; dispute/status any-seat
+  with non-seat callers refused; re-read dispatcher-only via the
+  existing `callerRefused` gate with forced dispatcher identity;
+  the budget never defaulted; unbound registry refuses).
+- `src/v2/plugin.ts` — `DispatchServiceBindings.vision` (plugin-owned
+  memory, live-only default; threaded to the tools): the consult
+  return writes the registry (plus the `vision.snapshot` decision-log
+  line; a repeat completion logs `vision.return.duplicate` — the
+  record stands, never re-stamped), the binding check wires into the
+  return log (`unboundRefs` always; `bindingDisclosure` when
+  unbound) and the record, the optional `supersedes` input links the
+  re-read back (`vision.supersede`); the review-evidence log composes
+  `visionReviewPosture` and the direct/consult logs compose
+  `VISION_DESCRIPTION_VERDICT_WEIGHT` (the Stage B composition nits).
+- `src/v2/vision-registry.ts` + `src/v2/tools.ts` — free-text dispute
+  reasons trim-check (the kernel park-disclosure precedent:
+  whitespace-only is no disclosure).
+- `src/v2/vision-flow.ts` — the `VISION_DESCRIPTION_VERDICT_WEIGHT`
+  comment corrected (the tripwire reading: TS2367 + the charge-label
+  test; both `? 0 : 0` arms read 0 on purpose) and the header updated
+  (the dispute surface is live here; the live legs stay separate).
+- Tests: `src/tests/dispatch-9hw-stage-c.test.ts` (NEW — 26 tests,
+  7 suites: registry/snapshot, dispute, re-read, supersede, binding,
+  tool ops, plugin wiring); the four count batteries 10→11
+  (`v2-tools` incl. the name + id lists, `v2-plugin-load`,
+  `v2-service-binding`, `skills-stage-c`).
+
+## Decisions
+
+- RECORD the binding-check decision: the disclosure, not the
+  refusal. The spec's VL-04 refs are the consulted images and the
+  draft's artifacts are the requested images; a seeker referencing
+  beyond the draft consulted something else — but its read path may
+  legitimately surface adjacent images, and a refusal would discard
+  real evidence. The provenance notes the unbound refs; the
+  description's authority is unchanged (evidence-only either way).
+- RECORD the budget decision: the re-read budget is dispatcher-attested
+  at call time (`budgetAvailable`, required boolean, never defaulted),
+  carried live through the kernel's `resolveDispute` — the same trust
+  as the dispatcher's other attestations, disclosed in the log and the
+  reread record. No budget oracle exists in-repo; inventing a
+  threshold would violate C3.
+- RECORD the caller decision: tool-level dispute/status are any-SEAT
+  (the `sdd contest` precedent — any seat, not any string; the user
+  flags through a seat session, the tool binding the verified seat).
+- The `supersedes` link is optional input on the return path: a fresh
+  consult that names no prior record simply stands as a new current
+  record; a failed link logs its refusal without failing the return.
+- The tool's `status` returns the stored record verbatim (standing,
+  dispute, rereads, links) — evidence, never a new claim.
+
+## Status
+
+- Gates: `npm test` 2656/2656 pass (baseline 2630/0 + 26 Stage C), 0
+  fail; `npx tsc --noEmit` clean; `npm run build` clean (closure
+  still 10 files — the tool is plugin-side, no new `../` imports;
+  deployed layout resolves).
+- No commit, no deploy (the Stage C deploy follows the review).
+
+## Blockers
+
+- None for F17 code scope. Follow-ups as a separate task: the live
+  legs (the Seeker's host read-tool attachment path, the serving-model
+  vision verification against live account metadata, the plugin-driven
+  image intake path, the generate.text images-parameter question).
+
+# dispatch-9hw STAGE C revision (review findings G1/G2/G3/G4/G5 + records G6/G7)
+
+## Objective
+
+Fold the seven Horowitz Stage C findings (five code/test folds,
+two records). No strategy change; the verdict stays READY.
+
+## Touch set
+
+- `src/v2/vision-registry.ts` — G1: the restore validates the full
+  lifecycle (superseded REQUIRES supersededBy AND supersededAt;
+  disputed REQUIRES the dispute object; every rereads[] entry
+  REQUIRES budgetAttested === true; current with non-empty rereads
+  refuses). G3: the re-read catch splits (the stamp-shape throw
+  reports VISION-BAD-RECORD, never VISION-NO-BUDGET). G4: the
+  self-link refuses (VISION-BAD-REQUEST); the new record must be
+  status current (else VISION-BAD-REQUEST, checked after the
+  old-status guards so VISION-NOT-DISPUTED/ALREADY-SUPERSEDED keep
+  precedence).
+- `src/v2/plugin.ts` — G2: the unrecorded-return branch keys on
+  `stored.reason === "VISION-DUPLICATE"` (the genuine duplicate
+  keeps `vision.return.duplicate`; every other refusal reasons as
+  `vision.return.refused` with its own tag).
+- `src/tests/dispatch-9hw-stage-c.test.ts` — G1: one test pins all
+  four inconsistent restore shapes (each refuses with the malformed
+  snapshot throw). G4: one test pins the self-link refusal, the
+  non-current-new refusal, and the refused link changing nothing.
+- `src/tests/skills-stage-c.test.ts` — G5: the suite label reads
+  "registration (eleventh tool)" (the count assertion already read
+  11; only the label lagged).
+
+## Decisions
+
+- RECORD G6 (cosmetic, deliberate): `validateRecordInput` keeps
+  collapsed tags (any stamp-shape problem is VISION-NO-DESCRIPTION,
+  any record-shape problem VISION-BAD-RECORD — no per-field tags)
+  and empty-string refs refuse via `nonEmpty` — the machine-readable
+  surface stays coarse on purpose; no change.
+- RECORD G7 (deliberate, per the digest): every successful consult
+  return logs the full registry snapshot as `vision.snapshot` —
+  linear growth in the decision log by design (the snapshot is the
+  audit trail, same posture as the delegation registry); no change.
+
+## Status
+
+- Gates (post-fold): `npm test` 2658/2658 pass (baseline 2656/0 + 2:
+  the G1 lifecycle test, the G4 link test), 0 fail;
+  `npx tsc --noEmit` clean.
+- No commit, no deploy (the Stage C deploy follows this fold).

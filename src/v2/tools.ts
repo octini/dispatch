@@ -34,6 +34,7 @@ import {
   type CouncilRegistry,
 } from "./review.js";
 import { validateClaimFindingsSection } from "./claims-detector.js";
+import { type VisionRegistry } from "./vision-registry.js";
 import {
   type AuthorizationProvenance,
   type AutoParkInput,
@@ -146,6 +147,7 @@ export const DISPATCH_TOOL_NAMES = [
   "memory",
   "retrieve",
   "skill",
+  "vision",
 ] as const;
 
 export type DispatchToolName = (typeof DISPATCH_TOOL_NAMES)[number];
@@ -232,6 +234,10 @@ export interface DispatchToolServices {
    * tool runs with defaults (pinned bound, attended, zero committed,
    * discovered root, table verdicts). */
   readonly skills?: SkillToolOptions | undefined;
+  /** Vision record registry (F17-VL-11 Stage C, dispatch-9hw): the
+   * downstream reference for stamped descriptions, disputes, and
+   * re-reads. Absent every vision op refuses (VISION-UNBOUND). */
+  readonly vision?: VisionRegistry | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -2663,6 +2669,122 @@ function skillTool(
   };
 }
 
+/** F17-VL-11 challenge-path tool (dispatch-9hw Stage C): dispute,
+ * re-read, or inspect a stamped vision description. One op per call —
+ * a present-but-malformed carrier or a multi-op call refuses
+ * (VISION-BAD-REQUEST, never a silent pick). Caller rules: dispute and
+ * status are any-seat (VL-11: anyone may flag; a non-seat caller is
+ * refused); re-read is dispatcher-only (the consult re-issue is the
+ * dispatcher's — the same identity as the original consult). Identity
+ * is forced from the tool context, never trusted from input. */
+function visionTool(vision: VisionRegistry | undefined): DispatchToolDefinition {
+  return {
+    name: "vision",
+    description:
+      "Dispute, re-read, or inspect a stamped vision description (F17-VL-11 challenge path). " +
+      "One op per call: dispute {recordId, reason} flags the reading DISPUTED (any seat may flag; the original is preserved, never erased); " +
+      "reread {recordId, path: fresh-consult|user-eyes, budgetAvailable} authorizes the budgeted re-read (dispatcher-only; budgetAvailable must be true — absent or false refuses per never-silent-accept); " +
+      "status {recordId} returns the standing, dispute, and re-read state (any seat). " +
+      "Unknown records refuse; multi-op or malformed calls refuse.",
+    input: {
+      type: "object",
+      properties: {
+        dispute: {
+          type: "object",
+          required: ["recordId", "reason"],
+          properties: { recordId: { type: "string" }, reason: { type: "string" } },
+        },
+        reread: {
+          type: "object",
+          required: ["recordId", "path", "budgetAvailable"],
+          properties: {
+            recordId: { type: "string" },
+            path: { type: "string", enum: ["fresh-consult", "user-eyes"] },
+            budgetAvailable: { type: "boolean" },
+          },
+        },
+        status: {
+          type: "object",
+          required: ["recordId"],
+          properties: { recordId: { type: "string" } },
+        },
+      },
+    },
+    options: { namespace: "dispatch", codemode: false },
+    execute: (input, context) => {
+      const agent = typeof context.agent === "string" ? context.agent : typeof context.agent;
+      const dispute = recordField(input, "dispute");
+      const reread = recordField(input, "reread");
+      const status = recordField(input, "status");
+      // Present-but-malformed carriers refuse (never a silent pick).
+      for (const op of ["dispute", "reread", "status"] as const) {
+        if (input[op] !== undefined && recordField(input, op) === undefined) {
+          return result({ ok: false, reason: "VISION-BAD-REQUEST", op });
+        }
+      }
+      const present = [dispute, reread, status].filter((op) => op !== undefined);
+      if (present.length !== 1) {
+        return result({ ok: false, reason: "VISION-BAD-REQUEST" });
+      }
+      if (vision === undefined) {
+        return result({ ok: false, reason: "VISION-UNBOUND" });
+      }
+      if (dispute !== undefined) {
+        if (!isSeatId(context.agent)) {
+          return result({ disputed: false, reason: "DISPATCH-CALLER-DENIED", agent });
+        }
+        const recordId = typeof dispute["recordId"] === "string" ? dispute["recordId"] : "";
+        const reason = typeof dispute["reason"] === "string" ? dispute["reason"] : "";
+        if (recordId.length === 0 || reason.trim().length === 0) {
+          return result({ disputed: false, reason: "VISION-BAD-REQUEST", recordId });
+        }
+        const verdict = vision.disputeRecord(recordId, {
+          by: context.agent,
+          reason,
+          at: new Date().toISOString(),
+        });
+        return result({ recordId, ...verdict });
+      }
+      if (reread !== undefined) {
+        const denied = callerRefused(context);
+        if (denied !== undefined) return denied;
+        const recordId = typeof reread["recordId"] === "string" ? reread["recordId"] : "";
+        const path = reread["path"];
+        const budgetAvailable = reread["budgetAvailable"];
+        if (recordId.length === 0 || (path !== "fresh-consult" && path !== "user-eyes")) {
+          return result({ authorized: false, reason: "VISION-BAD-REQUEST", recordId });
+        }
+        // The budget is never defaulted: absent/non-boolean refuses here;
+        // false rides the kernel's never-silent-accept refusal below.
+        if (typeof budgetAvailable !== "boolean") {
+          return result({ authorized: false, reason: "VISION-BAD-REQUEST", recordId });
+        }
+        const verdict = vision.rereadRecord(recordId, {
+          path,
+          requestedBy: "dispatcher",
+          budgetAvailable,
+          at: new Date().toISOString(),
+        });
+        return result({ recordId, ...verdict });
+      }
+      const recordId = typeof (status as Record<string, unknown>)["recordId"] === "string"
+        ? ((status as Record<string, unknown>)["recordId"] as string)
+        : "";
+      if (!isSeatId(context.agent)) {
+        return result({ found: false, reason: "DISPATCH-CALLER-DENIED", agent });
+      }
+      if (recordId.length === 0) {
+        return result({ found: false, reason: "VISION-BAD-REQUEST" });
+      }
+      const record = vision.getRecord(recordId);
+      if (record === undefined) {
+        return result({ found: false, reason: "VISION-NO-RECORD", recordId });
+      }
+      return result({ found: true, recordId, record });
+    },
+  };
+}
+
 export function registerDispatchTools(
   editor: DispatchToolEditor,
   services?: DispatchToolServices,
@@ -2690,6 +2812,7 @@ export function registerDispatchTools(
     }),
     retrieveTool(services?.retrieval, services?.delegation),
     skillTool(services?.skills, services?.grants),
+    visionTool(services?.vision),
   ];
   for (const def of defs) {
     editor.add(def);

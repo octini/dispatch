@@ -54,12 +54,12 @@ async function skill(
   return JSON.parse(out.content) as Record<string, unknown>;
 }
 
-describe("STAGE C dispatch_skill: registration (tenth tool)", () => {
+describe("STAGE C dispatch_skill: registration (eleventh tool)", () => {
   it("skill joins the tool names with the dispatch_skill effective id", () => {
     assert.ok((DISPATCH_TOOL_NAMES as readonly string[]).includes("skill"));
     assert.equal(dispatchToolId("skill"), "dispatch_skill");
     const defs = tools({});
-    assert.equal(defs.length, 10);
+    assert.equal(defs.length, 11);
     assert.ok(defs.some((d) => d.name === "skill"));
     assert.deepEqual(byName(defs, "skill").options, { namespace: "dispatch", codemode: false });
   });

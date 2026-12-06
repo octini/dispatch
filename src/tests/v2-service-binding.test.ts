@@ -339,10 +339,10 @@ describe("Phase-4 BINDING review: triggers and verdict registry", () => {
 describe("dispatch-xym WIRING: tools register when the host supports them", () => {
   it("registerTools receives the ten dispatch tools with effective ids", async () => {
     const h = await fullHarness();
-    assert.equal(h.defs.length, 10);
+    assert.equal(h.defs.length, 11);
     assert.deepEqual(
       h.defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory", "retrieve", "skill"],
+      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory", "retrieve", "skill", "vision"],
     );
     for (const def of h.defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });

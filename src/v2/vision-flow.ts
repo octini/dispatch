@@ -11,8 +11,9 @@
 // Order is load-bearing: scope gate (VL-07) first, then runtime
 // availability (VL-10), then eyes routing (VL-04), then consult build,
 // then return validation + stamp (VL-04/06), then charge disclosure
-// (VL-05), then failure/park (VL-08). The dispute surface (VL-11) and
-// the live legs stay Stage C.
+// (VL-05), then failure/park (VL-08). The VL-11 dispute surface lives in
+// vision-registry.ts + the dispatch_vision tool; the live legs stay a
+// separate task.
 
 import { chargeEyes, routeEyes, stampDirectRead, type EyesPath } from "../eyes/consult.js";
 import {
@@ -223,11 +224,13 @@ export function visionChargeLabel(path: EyesPath): "1/1/0" | "0/0/0" {
 }
 
 /** The consult NEVER decides a review: the description record carries
- * verdictWeight 0 and evidence-only standing (VL-05 Preventive). One rule,
- * one source: the 0 derives from the kernel's no-verdict-weight rule
- * (CONSULT_VERDICT_WEIGHT "none" + the consult charge's verdictWeight
- * false) — if the kernel ever grants weight, this line's type flips and
- * the view, the logs, and the tests fail loudly instead of drifting. */
+ * verdictWeight 0 and evidence-only standing (VL-05 Preventive). One
+ * rule, one source: the 0 is guarded on the kernel's no-verdict-weight
+ * rule. The guard is a tripwire, not a computation — if the kernel ever
+ * grants weight, `CONSULT_VERDICT_WEIGHT === "none"` stops overlapping
+ * (TS2367) and the charge-label test (the consult's pinned 0 slot)
+ * fails. Both `? 0 : 0` arms read 0 on purpose: the line can only ever
+ * be 0; only its guard can break. */
 export const VISION_DESCRIPTION_VERDICT_WEIGHT: 0 =
   CONSULT_VERDICT_WEIGHT === "none" && !chargeEyes("seeker-consult").verdictWeight ? 0 : 0;
 
@@ -506,4 +509,48 @@ export function gateVisionReview(params: {
     return "block";
   }
   return "proceed-evidence-only";
+}
+
+// ------------------------------- DRAFT-ARTIFACT BINDING (VL-04, Stage C) --
+
+/** Bind a consult return's refs to the draft's artifacts (the
+ * envelope's image paths): a returned ref NOT in the draft is
+ * disclosed, never refused (Stage C decision). The seeker's read path
+ * may surface adjacent images beyond the draft's list; the disclosure
+ * keeps the provenance honest while the description's authority stays
+ * unchanged (evidence-only). Both the return's imageRefs and its
+ * provenance images bind — the union discloses. */
+export function checkVisionBinding(
+  imageRefs: readonly string[],
+  provenanceImages: readonly string[],
+  artifacts: readonly string[],
+): { readonly bound: boolean; readonly unboundRefs: readonly string[] } {
+  const unbound = [...imageRefs, ...provenanceImages].filter((ref) => !artifacts.includes(ref));
+  const deduped = [...new Set(unbound)];
+  return { bound: deduped.length === 0, unboundRefs: deduped };
+}
+
+/** The disclosure for unbound refs (the provenance note): which refs
+ * fell outside the draft, with the authority unchanged. */
+export function visionBindingDisclosure(unboundRefs: readonly string[]): string {
+  return `seeker asserted ${unboundRefs.length} ref(s) outside the draft artifacts (${unboundRefs.join(", ")}); provenance notes them; authority unchanged (evidence-only) (F17-VL-04)`;
+}
+
+// -------------------------------- REVIEW POSTURE (VL-05/07, Stage C) ------
+
+/** The evidence-only posture for review consumers (VL-05/VL-07): the
+ * same kernel-derived values as visionEvidenceView, for call sites
+ * with no description at hand (the review gate). Composes — never
+ * literals — so the values cannot drift from the kernel. */
+export function visionReviewPosture(): {
+  readonly verdictWeight: 0;
+  readonly standing: "evidence-only";
+  readonly grantsAuthority: false;
+} {
+  const surfaced = treatImageTextAsEvidence("");
+  return {
+    verdictWeight: VISION_DESCRIPTION_VERDICT_WEIGHT,
+    standing: surfaced.standing,
+    grantsAuthority: surfaced.grantsAuthority,
+  };
 }
