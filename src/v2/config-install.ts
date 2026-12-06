@@ -17,6 +17,7 @@
 // skips). Pi-era src/ is untouched.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { assessAgentsEntry, mergeAgentsIntoConfig, type ModelPresetId } from "./agents.js";
@@ -379,4 +380,262 @@ export function runBootstrapWithAgentsConfig(input: AgentsSetupInput): AgentsSet
     effects,
   });
   return { report, configPath: binding.configPath, jsoncOnly: binding.jsoncOnly, bindingDisclosures: binding.disclosures };
+}
+
+// --------------------------------- DONSETCH MCP SERVER MERGE (Stage B, dispatch-43u) --
+
+// Installer-merge placement decision (recorded): this module (config-install.ts),
+// NOT the agents-config merge path — the agents merge owns agents/default_agent
+// only; the MCP server merge follows the SAME established pattern here
+// (backup + pure merge + atomic tmp+rename write, existing entry user-owned
+// skip-with-disclosure per F9-BS-10). F10-WR-01/02 (Option B).
+
+/** The donsetch MCP server entry: stdio MCP (`donsetch mcp`), probe-verified
+ * live (initialize -> serverInfo 4.3.3; tools web_fetch/web_search/web_crawl/
+ * web_screenshot catalog-listed in 4.3.3 — absent on the installed 2.3.4,
+ * which advertises exactly 3 tools). The keyless operation verified; the key rides env ONLY
+ * when the caller provides it (the kernel holds booleans only per the Stage A
+ * BYOK_STORAGE_DECISION — never key values). */
+export interface DonsetchMcpEntry {
+  readonly type: "local";
+  readonly command: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export function donsetchMcpEntry(apiKey?: string): DonsetchMcpEntry {
+  if (apiKey === undefined || apiKey.length === 0) {
+    return { type: "local", command: ["donsetch", "mcp"] };
+  }
+  // The env var name pins at probe time; written only when a key is provided.
+  return { type: "local", command: ["donsetch", "mcp"], env: { DONSETCH_API_KEY: apiKey } };
+}
+
+export interface DonsetchMcpMergeOutcome {
+  readonly merged: Record<string, unknown>;
+  readonly applied: readonly string[];
+  readonly skipped: readonly string[];
+  readonly disclosures: readonly string[];
+  readonly changed: boolean;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Pure merge: add mcp.servers.donsetch when absent; an existing entry is
+ * user-owned — skip with disclosure, never overwrite (F9-BS-10). Non-object
+ * roots refuse with user-edit-wins. */
+export function mergeDonsetchMcpIntoConfig(existing: unknown, apiKey?: string): DonsetchMcpMergeOutcome {
+  const none = (disclosures: readonly string[]): DonsetchMcpMergeOutcome => ({
+    merged: existing as Record<string, unknown>,
+    applied: [],
+    skipped: [],
+    disclosures,
+    changed: false,
+  });
+  if (!isPlainRecord(existing)) {
+    return none(["opencode.json root is not an object: donsetch MCP merge refused; user content never overwritten"]);
+  }
+  const merged: Record<string, unknown> = { ...existing };
+  const rawMcp = merged["mcp"];
+  if (rawMcp === undefined) {
+    merged["mcp"] = { servers: { donsetch: donsetchMcpEntry(apiKey) } };
+    return {
+      merged,
+      applied: ["mcp.servers.donsetch"],
+      skipped: [],
+      disclosures: ["mcp.servers.donsetch added (donsetch MCP stdio; keyless default)"],
+      changed: true,
+    };
+  }
+  if (!isPlainRecord(rawMcp)) {
+    return {
+      ...none(["mcp block is not an object: donsetch MCP merge refused for the block; user content never overwritten"]),
+      skipped: ["mcp"],
+    };
+  }
+  const mcp: Record<string, unknown> = { ...rawMcp };
+  const rawServers = mcp["servers"];
+  if (rawServers === undefined) {
+    mcp["servers"] = { donsetch: donsetchMcpEntry(apiKey) };
+    merged["mcp"] = mcp;
+    return {
+      merged,
+      applied: ["mcp.servers.donsetch"],
+      skipped: [],
+      disclosures: ["mcp.servers.donsetch added (donsetch MCP stdio; keyless default)"],
+      changed: true,
+    };
+  }
+  if (!isPlainRecord(rawServers)) {
+    return {
+      ...none(["mcp.servers is not an object: donsetch MCP merge refused; user content never overwritten"]),
+      merged,
+      skipped: ["mcp.servers"],
+    };
+  }
+  const servers: Record<string, unknown> = { ...rawServers };
+  if (Object.prototype.hasOwnProperty.call(servers, "donsetch")) {
+    return {
+      merged,
+      applied: [],
+      skipped: ["mcp.servers.donsetch"],
+      disclosures: ["mcp.servers.donsetch differs from the generated Dispatch definition or already exists; user edit wins, kept"],
+      changed: false,
+    };
+  }
+  servers["donsetch"] = donsetchMcpEntry(apiKey);
+  mcp["servers"] = servers;
+  merged["mcp"] = mcp;
+  return {
+    merged,
+    applied: ["mcp.servers.donsetch"],
+    skipped: [],
+    disclosures: ["mcp.servers.donsetch added (donsetch MCP stdio; keyless default)"],
+    changed: true,
+  };
+}
+
+export interface InstallDonsetchMcpConfigInput {
+  readonly configPath: string;
+  readonly authorized: boolean;
+  readonly apiKey?: string;
+}
+
+/** The donsetch MCP merge effect body: backup + pure merge + atomic write.
+ * Mirrors installAgentsConfig (backup .bak on existing file, tmp+rename,
+ * best-effort tmp cleanup). Unparseable content refuses
+ * user-edit-wins. MANUAL-ONLY (G8 — recorded): the documented install step
+ * invokes this; the bootstrap never merges global MCP config on its own. */
+export function installDonsetchMcpConfig(input: InstallDonsetchMcpConfigInput): InstallAgentsConfigOutcome {
+  const none = (result: SurfaceResult, disclosures: readonly string[]): InstallAgentsConfigOutcome => ({
+    result,
+    applied: [],
+    skipped: [],
+    disclosures,
+    backupPath: null,
+    wrote: false,
+  });
+  if (!input.authorized) {
+    return none("user-edit-wins", ["donsetch MCP install not authorized on this pass: no write"]);
+  }
+  const load = loadAgentsEntry(input.configPath);
+  if (load.status === "unparseable") {
+    return none("user-edit-wins", [load.reason]);
+  }
+  const existed = load.status === "parsed";
+  const existing: unknown = load.status === "parsed" ? load.parsed : undefined;
+  const out = mergeDonsetchMcpIntoConfig(existing ?? {}, input.apiKey);
+  if (!out.changed) {
+    return {
+      result: out.skipped.length > 0 ? "user-edit-wins" : "ok",
+      applied: [...out.applied],
+      skipped: [...out.skipped],
+      disclosures: [...out.disclosures, ...(!out.changed && out.skipped.length === 0 ? ["donsetch MCP already merged: no write"] : [])],
+      backupPath: null,
+      wrote: false,
+    };
+  }
+  let backupPath: string | null = null;
+  if (existed) {
+    backupPath = `${input.configPath}.bak`;
+    try {
+      copyFileSync(input.configPath, backupPath);
+    } catch (err) {
+      return none("failed", [`donsetch MCP backup failed (${String(err)}): no write attempted`]);
+    }
+  }
+  const serialized = `${JSON.stringify(out.merged, null, 2)}\n`;
+  const tmpPath = `${input.configPath}.tmp-${process.pid}`;
+  try {
+    mkdirSync(dirname(input.configPath), { recursive: true });
+    writeFileSync(tmpPath, serialized, "utf8");
+    renameSync(tmpPath, input.configPath);
+  } catch (err) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Best-effort tmp cleanup; the rename never ran, so the config is intact.
+    }
+    return {
+      result: "failed",
+      applied: [],
+      skipped: [],
+      disclosures: [`donsetch MCP write failed (${String(err)}): previous content intact`],
+      backupPath,
+      wrote: false,
+    };
+  }
+  return {
+    result: "ok",
+    applied: [...out.applied],
+    skipped: [...out.skipped],
+    disclosures: [...out.disclosures],
+    backupPath,
+    wrote: true,
+  };
+}
+
+// --------------------------------- DONSETCH VERSION CHECK (F10-WR-02) --
+
+// The adapter owns version (WR-02): a SETUP-TIME check (decision recorded —
+// the check lives beside the merge in this module; the kernel stays pure).
+// Advisory: the MCP server still registers on mismatch/absence; tools may
+// fail at call time with the verbatim records. Never silent: mismatch and
+// absence disclose.
+
+/** Pinned donsetch version (PIN-RECORD.md:291-294). */
+export const PINNED_DONSETCH_VERSION = "4.3.3" as const;
+
+export interface DonsetchVersionResult {
+  readonly ok: boolean;
+  readonly found: string | null;
+  readonly expected: string;
+  readonly disclosure: string;
+}
+
+export type DonsetchRunner = (command: string, args: readonly string[]) => { readonly status: number | null; readonly stdout: string };
+
+function defaultDonsetchRunner(command: string, args: readonly string[]): { readonly status: number | null; readonly stdout: string } {
+  const out = spawnSync(command, [...args], { encoding: "utf8" });
+  return { status: out.status, stdout: typeof out.stdout === "string" ? out.stdout : "" };
+}
+
+const DONSETCH_VERSION_RE = /(\d+\.\d+\.\d+)/;
+
+/** Setup-time donsetch version check: match proceeds; mismatch and absence
+ * disclose (retrieval.donsetch.version-mismatch). Injectable runner for tests. */
+export function checkDonsetchVersion(run: DonsetchRunner = defaultDonsetchRunner): DonsetchVersionResult {
+  let found: string | null = null;
+  try {
+    const out = run("donsetch", ["--version"]);
+    if (out.status === 0) {
+      const match = DONSETCH_VERSION_RE.exec(out.stdout);
+      if (match !== null) found = match[1] as string;
+    }
+  } catch {
+    found = null;
+  }
+  if (found === null) {
+    return {
+      ok: false,
+      found,
+      expected: PINNED_DONSETCH_VERSION,
+      disclosure: "retrieval.donsetch.version-mismatch {found: absent}: the donsetch binary is missing or unreadable; the MCP server still registers; tools may fail at call time with verbatim records (F10-WR-02)",
+    };
+  }
+  if (found !== PINNED_DONSETCH_VERSION) {
+    return {
+      ok: false,
+      found,
+      expected: PINNED_DONSETCH_VERSION,
+      disclosure: `retrieval.donsetch.version-mismatch {found: ${found}, expected: ${PINNED_DONSETCH_VERSION}}: version drift disclosed, never silent (F10-WR-02)`,
+    };
+  }
+  return {
+    ok: true,
+    found,
+    expected: PINNED_DONSETCH_VERSION,
+    disclosure: `donsetch version ${found} matches the pin (F10-WR-02)`,
+  };
 }

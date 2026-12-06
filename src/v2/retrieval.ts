@@ -3,10 +3,12 @@
 // is the keyed BYOK diversity slot, NOT an anonymous primary).
 //
 // Authority: PLAN section 8, Phase 3 (workflow and services: retrieval) +
-// PLAN section 10 item 4 (SETTLED retrieval stack: Exa remote MCP
-// mcp.servers.exa type:remote as the zero-paid primary, donsetch kept for
-// crawl/PDF and compared in the Phase-2 pilot; G8 native-tools finding
-// stands for native provider tools only) +
+// PLAN section 10 item 4 as amended Option B 2026-12-06 (USER-APPROVED:
+// 2.4.4 native websearch/webfetch primary; donsetch integrated as the
+// deep-crawl/PDF lane; Exa/Parallel keyed BYOK diversity slots — the Exa
+// remote-MCP entry below is the BYOK slot under the two-gate, not an
+// anonymous primary; G8 native-tools finding stands for native provider
+// tools only) +
 // docs/features/web-mcp-retrieval.md F10-WR-01 … F10-WR-14 +
 // EVIDENCE.md E45 (V1 free Exa = the hosted-MCP path, no API key) + E46
 // (V2 shape mcp.servers.<name> with type:remote + url; the Exa hosted MCP
@@ -78,7 +80,10 @@ export function assertRemoteNoKeyConfig(name: string, candidate: unknown): void 
 // (separate-process AGPL boundary per F6-Q5; F10-WR-11 sign-off gates any
 // shared build). This module imports no donsetch code; the lane below is
 // the crawl/PDF lane the settled decision keeps beside the Exa primary.
-export type DonsetchLane = "fetch" | "crawl" | "pdf";
+/** Subprocess adapter lanes (Stage B FIX 1): fetch/crawl/pdf (MCP-lane
+ * heritage) plus search (the `donsetch search` CLI the dispatch_retrieve
+ * tool shells). The guard still enforces the subprocess form only. */
+export type DonsetchLane = "fetch" | "crawl" | "pdf" | "search";
 
 export interface DonsetchInvocation {
   readonly form: "subprocess";
@@ -406,6 +411,15 @@ function laneChain(lane: RetrievalLane): readonly string[] {
   return DOCS_LANE_CHAIN;
 }
 
+/** Lane chain owning a tier id: the lane chain for lane tiers, the reserve
+ * chain for reserves, empty for unknown tiers. */
+export function laneChainForTier(tierId: string): readonly string[] {
+  const descriptor = TIER_REGISTRY[tierId];
+  if (descriptor === undefined) return [];
+  if (descriptor.lane === "reserve") return RESERVE_CHAIN;
+  return laneChain(descriptor.lane);
+}
+
 // ------------------------------------------- KEYED-GRANT TWO-GATE (WR-04) --
 
 // Port of the Pi-era stack.ts:107-143 shape into the V2 kernel.
@@ -545,7 +559,7 @@ export function assertByokCallAuth(tierId: string, grant: ByokGrant | undefined,
 // tiers hold their own pools; the unbounded tiers (native) hold no cap.
 
 // SPEC-SOURCED reserve defaults (distinction recorded): the spec states
-// Tavily/Firecrawl keyless 1k credits/mo each (web-mcp-retrieval.md:131),
+// Tavily/Firecrawl keyless 1k credits/mo each (web-mcp-retrieval.md:135-136),
 // so the caps config carries them as DOCUMENTED defaults — not invented
 // values. Config (reserveCaps) overrides per tier; absent override keeps
 // the documented default.

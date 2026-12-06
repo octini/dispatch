@@ -52,17 +52,32 @@ import {
   type StagedEntry,
 } from "./memory-context.js";
 import {
+  assertByokCallAuth,
   boundSnippet,
-  nextTier,
+  createQuotaLedger,
+  isByokGrantLive,
+  nextTierInLane,
   recordFailure,
   resolveExhaustion,
   resolvePaidRoute,
   seatRetrievalAccess,
   stampEvidence,
-  SEARCH_CHAIN,
+  TIER_REGISTRY,
   type PlanCriticality,
+  type RetrievalLane,
   type RetrievalOp,
 } from "./retrieval.js";
+import { checkDonsetchVersion } from "./config-install.js";
+import {
+  assertRetrievalReadOnly,
+  assertWriterRetrievalCall,
+  handleRetrievalAfter,
+  isRetrievalTool,
+  nextTierFlat,
+  resolveAfterTier,
+  toolRetrievalOpFor,
+  type RetrievalRuntimeBindings,
+} from "./retrieval-tools.js";
 import {
   checkPromptCoreBudget,
   rosterFor,
@@ -340,6 +355,11 @@ export interface DispatchServiceBindings {
    * fed by the session.usage.updated/recorded events; absent spins a
    * live-only one. */
   readonly usage?: SessionUsageStore | undefined;
+  /** Retrieval runtime (Stage B, F10-WR-03/08/09): quota ledger, caps,
+   * chain grants, approved lookups (active envelope, adapter-threaded),
+   * standing allowlist (retrievalStandingAllowlist config, user-only
+   * edits). Absent spins a live-only ledger with empty grants/approvals. */
+  readonly retrieval?: RetrievalRuntimeBindings | undefined;
   /** Adapter quota-limits capability (F7-MP-07b/c): returns the cached
    * provider limits snapshot, or undefined when unreachable. Absent in
    * production — the plugin ctx exposes no limits API (probe 2026-12-06:
@@ -566,11 +586,21 @@ function routeServiceToolCall(
       const bounded = boundSnippet(snippet);
       log("retrieval.snippet", { bound: bounded.bound, truncated: bounded.truncated });
     }
-    const failure = input["retrievalFailure"] as { tier: string; status: string } | undefined;
+    const failure = input["retrievalFailure"] as { tier: string; status: string; lane?: RetrievalLane } | undefined;
     if (failure !== undefined && typeof failure.tier === "string" && typeof failure.status === "string") {
       attempt("retrieval.fallback.refused", () => {
         const recorded = recordFailure(failure.tier, failure.status);
-        log("retrieval.fallback", { ...recorded, next: nextTier([...SEARCH_CHAIN], failure.tier) });
+        // STAGE-B REWIRE (dispatch-43u): the logged next tier computes from
+        // the Option-B lanes. A lane-qualified failure resolves lane-local
+        // (nextTierInLane); a lane-less Option-B tier resolves in the flat
+        // RETRIEVAL_CHAIN order; a legacy/unknown tier resolves null
+        // (the legacy SEARCH_CHAIN is superseded — see Stage A + R3).
+        const lane = failure.lane;
+        const next =
+          lane === "search" || lane === "fetch" || lane === "docs"
+            ? nextTierInLane(lane, failure.tier)
+            : nextTierFlat(failure.tier);
+        log("retrieval.fallback", { ...recorded, next });
       });
     }
     const exhaustion = input["exhaustion"];
@@ -1382,6 +1412,7 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     vaultPaths: services?.vaultPaths,
     verifier: services?.verifier,
     disclose: services?.disclose,
+    retrieval: services?.retrieval,
   };
 }
 
@@ -1431,6 +1462,19 @@ export async function setupDispatchPlugin(
       ? withUsage
       : { ...withUsage, vaultPaths: { projectDir: workspaceRoot } };
 
+  // Retrieval runtime (Stage B + revision): plugin-owned ledger memory
+  // (the SessionUsageStore precedent) — the adapter may bind its own
+  // ledger via services.retrieval; absent a live-only ledger applies.
+  // Caps default to {} (uncapped, absence disclosed per WR-04). The SAME
+  // ledger instance backs the dispatch_retrieve execute and the after-hook
+  // (one memory).
+  const retrievalLedger = bound?.retrieval?.ledger ?? createQuotaLedger();
+  const retrievalCaps = bound?.retrieval?.caps ?? {};
+  const retrievalServices: RetrievalRuntimeBindings = {
+    ...bound?.retrieval,
+    ledger: retrievalLedger,
+    caps: retrievalCaps,
+  };
   if (typeof ctx.registerTools === "function") {
     try {
       let toolIds: string[] = [];
@@ -1442,7 +1486,10 @@ export async function setupDispatchPlugin(
           ((line: string): void => {
             log("memory.disclosure", { line });
           });
-        toolIds = registerDispatchTools(editor, { ...dispatchToolServices(bound), disclose });
+        toolIds = registerDispatchTools(editor, {
+          ...dispatchToolServices({ ...bound, retrieval: retrievalServices }),
+          disclose,
+        });
       });
       log("tools.registered", { tools: toolIds });
     } catch (err) {
@@ -1504,6 +1551,60 @@ export async function setupDispatchPlugin(
     if (event.tool === DISPATCH_SUBAGENT_TOOL) {
       enforceSubagentIdentity(event, bound?.delegation, log);
     }
+    // Retrieval per-seat gate (F10-WR-03/10/04, Stage B + revision): the
+    // registry check gates entry (unregistered names pass as non-retrieval).
+    // A registered tool whose op/lane fails to resolve parks fail-closed
+    // (G1/WR-12 — never a silent pass). Dispatcher/Expert calls ALLOW here:
+    // the list-only shaping on the dispatch_retrieve path ENFORCES the
+    // matrix in the tool's own execute; the native websearch/webfetch path
+    // CANNOT be mutated by the after-hook (void return — verified), so
+    // native-path shaping is guidance-level (the seeker guidance steers
+    // dispatcher/expert to dispatch_retrieve) and enforcement there is a
+    // FUTURE host-capability item (FIX 3/G3 — recorded, not silent).
+    // BYOK tiers consume the two-gate here (FIX 4/G5): no live grant —
+    // RETRIEVAL-NO-GRANT; grant without key — the call fails auth (the
+    // failure records verbatim). Keyless lanes (native, donsetch adapter)
+    // need no gate. Writer search/fetch calls require an approved lookup;
+    // every seat's calls pass the read-only gate.
+    if (isRetrievalTool(event.tool) && typeof event.agent === "string" && isDispatchSeat(event.agent)) {
+      const op = toolRetrievalOpFor(event.tool, event.input);
+      const tier = resolveAfterTier(event.tool, event.input);
+      if (op === null || tier === null) {
+        log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-PARKED" });
+        throw new Error(`RETRIEVAL-PARKED: retrieval call "${event.tool}" lane/op unresolvable — parked fail-closed (F10-WR-12)`);
+      }
+      if (TIER_REGISTRY[tier]?.byok === true) {
+        const grants = bound?.retrieval?.grants ?? {};
+        const grant = grants[tier];
+        if (!isByokGrantLive(grant)) {
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-GRANT" });
+          throw new Error(`RETRIEVAL-NO-GRANT: BYOK tier "${tier}" has no live grant — the tier is disabled (F10-WR-04)`);
+        }
+        try {
+          assertByokCallAuth(tier, grant, bound?.retrieval?.keyPresence?.[tier] === true);
+        } catch (err) {
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-KEY" });
+          throw err;
+        }
+      }
+      if (event.agent === "writer" && (op === "search" || op === "fetch")) {
+        try {
+          assertWriterRetrievalCall(event.tool, event.input, {
+            named: bound?.retrieval?.approvedLookups ?? [],
+            allowlist: bound?.retrieval?.standingAllowlist ?? [],
+          });
+        } catch (err) {
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-APPROVED" });
+          throw err;
+        }
+      }
+      try {
+        assertRetrievalReadOnly(event.tool, event.input);
+      } catch (err) {
+        log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-READ-ONLY" });
+        throw err;
+      }
+    }
     routeServiceToolCall(event, bound, log);
     try {
       log("tool.execute.before.seen", { tool: event.tool });
@@ -1512,11 +1613,80 @@ export async function setupDispatchPlugin(
     }
   });
 
+  // FIX 6 (G8): setup-time donsetch version check (F10-WR-02 — the adapter
+  // owns version; the session-bootstrap precedent). Advisory: the MCP
+  // server still registers on mismatch/absence; the disclosure is the
+  // version-mismatch line, never silent. Injected in tests.
+  try {
+    const checked = (bound?.retrieval?.versionCheck ?? checkDonsetchVersion)();
+    log("retrieval.donsetch.version", { ok: checked.ok, found: checked.found, expected: checked.expected, disclosure: checked.disclosure });
+  } catch (err) {
+    log("retrieval.donsetch.version", { ok: false, reason: err instanceof Error ? err.message : String(err) });
+  }
   if (typeof ctx.onToolExecuteAfter === "function") {
     await ctx.onToolExecuteAfter((event) => {
       try {
         if (event.tool === DISPATCH_SUBAGENT_TOOL) {
           linkSubagentResult(event, bound?.delegation, log);
+        }
+        // Retrieval stamp/shape/failure path (F10-WR-03/08/09, Stage B):
+        // stamp successes (list-only shaped for dispatcher/expert),
+        // classify error payloads, record the attempt in the quota ledger.
+        // Never throws: the outcome is a decision-log line, not a block.
+        if (
+          isRetrievalTool(event.tool) &&
+          typeof event.agent === "string" &&
+          isDispatchSeat(event.agent)
+        ) {
+          const outcome = handleRetrievalAfter({
+            tool: event.tool,
+            result: event.result,
+            seat: event.agent,
+            retrievedAt: new Date().toISOString(),
+            ledger: retrievalLedger,
+            caps: retrievalCaps,
+            input: event.input,
+          });
+          if (outcome.kind === "stamped") {
+            log("retrieval.stamp", {
+              tool: event.tool,
+              tier: outcome.tier,
+              url: outcome.stamp.url,
+              sha256: outcome.stamp.sha256,
+              length: outcome.stamp.length,
+              ledger: outcome.ledgerDisclosure,
+            });
+            if (outcome.listed !== null) {
+              log("retrieval.list", {
+                tool: event.tool,
+                tier: outcome.tier,
+                url: outcome.listed.url,
+                snippetBound: outcome.listed.snippet.bound,
+                truncated: outcome.listed.snippet.truncated,
+              });
+            }
+            if (outcome.signal !== undefined) {
+              log("retrieval.failure", {
+                tool: event.tool,
+                ...outcome.signal,
+                ledger: outcome.ledgerDisclosure,
+              });
+            }
+          } else if (outcome.kind === "degraded-stamp") {
+            log("retrieval.degraded-stamp", {
+              tool: event.tool,
+              tier: outcome.tier,
+              disclosure: outcome.disclosure,
+              ledger: outcome.ledgerDisclosure,
+            });
+          } else if (outcome.kind === "failure") {
+            log("retrieval.failure", {
+              tool: event.tool,
+              tier: outcome.tier,
+              ...outcome.failure,
+              ledger: outcome.ledgerDisclosure,
+            });
+          }
         }
       } catch {
         /* never throw from the plugin */

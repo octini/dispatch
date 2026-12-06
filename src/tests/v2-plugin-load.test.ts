@@ -274,7 +274,7 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
     }
   });
 
-  it("registers the six dispatch tools when the host supports registration", async () => {
+  it("registers the nine dispatch tools when the host supports registration", async () => {
     const plugin = await import("../v2/plugin.js");
     const lines: string[] = [];
     const defs: DispatchToolDefinition[] = [];
@@ -313,10 +313,10 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
         lines.push(line);
       },
     });
-    assert.equal(defs.length, 8);
+    assert.equal(defs.length, 9);
     assert.deepEqual(
       defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory"],
+      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory", "retrieve"],
     );
     assert.deepEqual(hostTypes[0], [
       "session.created",

@@ -90,6 +90,27 @@ import {
 } from "./memory-vault.js";
 import { RECALL_BACKEND_SELECTION, type CompileTrigger, type VaultKind } from "./memory-context.js";
 import {
+  assertRetrievalReadOnly,
+  assertWriterRetrievalCall,
+  classifyRetrievalFailure,
+  donsetchTierFor,
+  extractRetrievalTarget,
+  extractStampSource,
+  isListOnlySeat,
+  resolveAfterTier,
+  retrieveOpForLane,
+  runDonsetchRetrieval,
+  runDonsetchSubprocess,
+  shapeListOnlyResult,
+  type DonsetchSubprocessRunner,
+  type RetrievalRuntimeBindings,
+} from "./retrieval-tools.js";
+import {
+  createQuotaLedger as createRetrievalLedger,
+  recordCall as recordRetrievalCall,
+  stampEvidence as stampRetrievalEvidence,
+} from "./retrieval.js";
+import {
   exportVault,
   runWikiCompile,
   type WikiCompileResult,
@@ -107,6 +128,7 @@ export const DISPATCH_TOOL_NAMES = [
   "review",
   "sdd",
   "memory",
+  "retrieve",
 ] as const;
 
 export type DispatchToolName = (typeof DISPATCH_TOOL_NAMES)[number];
@@ -180,6 +202,14 @@ export interface DispatchToolServices {
   /** Decision-log slot for the backup notice (F7-MP-06, never silent).
    * A backup dispatch with no log bound refuses. */
   readonly backupNotices?: BackupNoticeLog | undefined;
+  /** Retrieval runtime backing the `dispatch_retrieve` tool (Stage B,
+   * F10-WR-01/02/03): quota ledger, caps, chain grants, key presence,
+   * approved lookups (active envelope, adapter-threaded), standing
+   * allowlist (user-only edits), injected subprocess runner + version
+   * check. Absent the tool runs live-only (fresh ledger, empty
+   * grants/approvals — writer search/fetch refuses until approvals thread
+   * through). */
+  readonly retrieval?: RetrievalRuntimeBindings | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -253,8 +283,16 @@ function stringArrayField(input: Record<string, unknown>, key: string): string[]
   return value.filter((item): item is string => typeof item === "string");
 }
 
+function optionalStringArray(input: Record<string, unknown>, key: string): string[] | undefined {
+  const value = input[key];
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
 function delegationEnvelopeFromInput(input: Record<string, unknown>): DelegationEnvelope {
-  return {
+  const approvedLookups = optionalStringArray(input, "approvedLookups");
+  const base = {
     delegationId: stringField(input, "delegationId"),
     lineageId: stringField(input, "lineageId"),
     taskId: stringField(input, "taskId"),
@@ -269,6 +307,8 @@ function delegationEnvelopeFromInput(input: Record<string, unknown>): Delegation
     returnContract: stringField(input, "returnContract"),
     issuedAt: stringField(input, "issuedAt"),
   };
+  if (approvedLookups === undefined) return base;
+  return { ...base, approvedLookups };
 }
 
 const ENVELOPE_SCHEMA: Record<string, unknown> = {
@@ -294,6 +334,7 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     seat: { type: "string", enum: ["dispatcher", "writer", "seeker", "expert"] },
     issuedBy: { type: "string", const: "dispatcher" },
     taskContent: { type: "string" },
+    approvedLookups: { type: "array", items: { type: "string" } },
     requirements: { type: "array", items: { type: "string" } },
     prohibitions: { type: "array", items: { type: "string" } },
     artifacts: { type: "array", items: { type: "string" } },
@@ -605,6 +646,15 @@ function delegateTool(
       }
       if (!isSeatId(input["seat"])) {
         return result({ registered: false, reason: "DELEG-BAD-SEAT" });
+      }
+      // G4(a): the approved-lookups carrier is validated here — a present
+      // but non-string-array value refuses (never a silent fall-through to
+      // an unapproved envelope); absence reads as no task-scoped approval.
+      if (input["approvedLookups"] !== undefined) {
+        const raw = input["approvedLookups"];
+        if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string")) {
+          return result({ registered: false, reason: "DELEG-BAD-REQUEST" });
+        }
       }
       // F7 backup carrier (dispatch-cy0): the substitution path.
       // Present-but-malformed shapes refuse (never a silent fall-through
@@ -2330,6 +2380,101 @@ type SddToolCallerSeat = "dispatcher" | "writer" | "seeker" | "expert";
 
 /** Register the seven Dispatch tools on a host editor. Returns the effective
  * host ids (`dispatch_<name>`) in registration order. */
+// --------------------------------- RETRIEVE TOOL (Stage B FIX 1) --
+
+// The NINTH Dispatch tool: retrieval via the donsetch subprocess adapter
+// (F10-WR-02 thin-adapter shape — permission-check -> subprocess invoke ->
+// stamp -> fallback route, all inside the plugin's own tool so the plugin
+// controls its result). The seeker runs full; the writer runs approved-only
+// (envelope approvedLookups OR the standing allowlist); the
+// dispatcher/expert run LIST-ONLY ENFORCED (shapeListOnlyResult applied in
+// this execute — the G3 fix for this path; the native path cannot be
+// mutated by the after-hook, recorded). Failures classify verbatim, the
+// quota ledger records the attempt, the read-only gate applies. Version
+// trust comes from setup (the setup logs the check); execute trusts setup.
+const RETRIEVE_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["lane"],
+  properties: {
+    lane: { type: "string", enum: ["search", "fetch", "crawl"] },
+    query: { type: "string" },
+    url: { type: "string" },
+  },
+};
+
+function retrieveTool(retrieval: RetrievalRuntimeBindings | undefined): DispatchToolDefinition {
+  return {
+    name: "retrieve",
+    description: "Retrieve from the web via the donsetch subprocess adapter (search a query; fetch or crawl a URL). Seeker full; writer approved-only (the lookup must be named in the delegation envelope or on the standing allowlist); dispatcher/expert list-only (titles + URLs + bounded snippets). Read-only: no posts, no state changes.",
+    input: RETRIEVE_SCHEMA,
+    options: { namespace: "dispatch", codemode: false },
+    execute: (input, context) => {
+      const seat = context.agent;
+      if (!isSeatId(seat)) {
+        return result({ ok: false, reason: "RETRIEVAL-BAD-SEAT", agent: typeof seat });
+      }
+      const laneRaw = input["lane"];
+      const op = retrieveOpForLane(laneRaw);
+      if (op === null || (laneRaw !== "search" && laneRaw !== "fetch" && laneRaw !== "crawl")) {
+        return result({ ok: false, reason: "RETRIEVAL-BAD-INPUT", detail: "lane must be search|fetch|crawl" });
+      }
+      const lane = laneRaw as "search" | "fetch" | "crawl";
+      const target = lane === "search" ? extractRetrievalTarget({ query: input["query"] }) : extractRetrievalTarget({ url: input["url"] });
+      if (target === null) {
+        return result({ ok: false, reason: "RETRIEVAL-BAD-INPUT", detail: "search needs query, fetch/crawl need url" });
+      }
+      if (seat === "writer" && (op === "search" || op === "fetch")) {
+        try {
+          assertWriterRetrievalCall("dispatch_retrieve", { lane, ...(lane === "search" ? { query: target } : { url: target }) }, {
+            named: retrieval?.approvedLookups ?? [],
+            allowlist: retrieval?.standingAllowlist ?? [],
+          });
+        } catch (err) {
+          return result({ ok: false, reason: "RETRIEVAL-NOT-APPROVED", detail: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      try {
+        assertRetrievalReadOnly("dispatch_retrieve", input);
+      } catch (err) {
+        return result({ ok: false, reason: "RETRIEVAL-NOT-READ-ONLY", detail: err instanceof Error ? err.message : String(err) });
+      }
+      const tier = donsetchTierFor(lane);
+      const ledger = retrieval?.ledger ?? createRetrievalLedger();
+      const caps = retrieval?.caps ?? {};
+      const attempt = recordRetrievalCall(ledger, caps, tier, seat, "operational");
+      if (!attempt.recorded) {
+        return result({ ok: false, reason: "RETRIEVAL-CAPPED", tier, disclosure: attempt.disclosure });
+      }
+      const injected = retrieval?.donsetchRun;
+      const configuredTimeout = retrieval?.donsetchTimeoutMs;
+      const runner: DonsetchSubprocessRunner =
+        injected ??
+        ((argv: readonly string[]) =>
+          runDonsetchSubprocess(argv, configuredTimeout === undefined ? undefined : { timeoutMs: configuredTimeout }));
+      const ran = runDonsetchRetrieval(lane, target, runner);
+      if (!ran.ok) {
+        const failure = classifyRetrievalFailure(tier, ran.status);
+        return result({ ok: false, reason: "RETRIEVAL-FAILURE", tier, failure, disclosure: attempt.disclosure });
+      }
+      // Stamp URL: the call URL for fetch/crawl; for search the first URL
+      // in the content (the query is not a source); unresolvable degrades.
+      const inputUrl = lane === "search" ? null : target;
+      const firstUrl = /https?:\/\/[^\s)]+/.exec(ran.content)?.[0] ?? null;
+      const url = inputUrl ?? firstUrl;
+      if (url === null) {
+        const degraded = { tier, status: `suspected-degraded:unstampable`, action: "back-off-and-fall" } as const;
+        return result({ ok: false, reason: "RETRIEVAL-DEGRADED", tier, failure: degraded, disclosure: attempt.disclosure });
+      }
+      const stamp = stampRetrievalEvidence({ url, retrievedAt: new Date().toISOString(), content: ran.content });
+      if (isListOnlySeat(seat)) {
+        const listed = shapeListOnlyResult({ url, text: ran.content });
+        return result({ ok: true, tier, stamp, result: listed, disclosure: attempt.disclosure });
+      }
+      return result({ ok: true, tier, stamp, content: ran.content, disclosure: attempt.disclosure });
+    },
+  };
+}
+
 export function registerDispatchTools(
   editor: DispatchToolEditor,
   services?: DispatchToolServices,
@@ -2355,6 +2500,7 @@ export function registerDispatchTools(
       preset: services?.modelPreset,
       disclose: services?.disclose,
     }),
+    retrieveTool(services?.retrieval),
   ];
   for (const def of defs) {
     editor.add(def);

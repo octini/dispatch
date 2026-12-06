@@ -120,8 +120,10 @@ describe("Phase-4 BINDING slice2 retrieval: matrix + stamps + fallback", () => {
 
   it("failure falls down-chain verbatim; exhaustion parks critical", async () => {
     const h = await harness();
+    call(h.tool, { retrievalFailure: { tier: "native-websearch", status: "429", lane: "search" } });
+    assert.equal(h.data("retrieval.fallback")[0]?.["next"], "donsetch-search");
     call(h.tool, { retrievalFailure: { tier: "exa-mcp", status: "429" } });
-    assert.equal(h.data("retrieval.fallback")[0]?.["next"], "parallel-fallback");
+    assert.equal(h.data("retrieval.fallback")[1]?.["next"], null);
     call(h.tool, { exhaustion: "critical" });
     assert.equal(h.data("retrieval.exhaustion")[0]?.["outcome"], "stop-branch");
     call(h.tool, { paidRoute: { explicitAuthorization: false } });

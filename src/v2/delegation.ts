@@ -57,6 +57,11 @@ export interface DelegationEnvelope {
   readonly specRevision: string;
   readonly returnContract: string;
   readonly issuedAt: string;
+  /** F10-WR-03 (Stage B): the approved lookups for this task (domains/queries
+   * the writer may retrieve). Task-scoped: expires with the task (Q40
+   * session-scoped default). Consulted by the retrieval gate; absent reads
+   * as no task-scoped approval (the standing allowlist still applies). */
+  readonly approvedLookups?: readonly string[];
   /** F7-MP-04/05/06 (dispatch-cy0): the dispatched model. Written ONLY by
    * the delegate tool from the preset backup table on the backup carrier —
    * never from caller input (input.model is never read: per-seat hard-pin
@@ -78,6 +83,13 @@ export function validateEnvelope(env: DelegationEnvelope): string[] {
   if (env.taskContent.length === 0) errors.push("ENV-NO-TASK");
   if (env.returnContract.length === 0) errors.push("ENV-NO-RETURN");
   if (env.specRevision.length === 0) errors.push("ENV-NO-REVISION");
+  // G4(a): the approved-lookups carrier validates as a string array when
+  // present (absence reads as no task-scoped approval, never an error).
+  if (env.approvedLookups !== undefined) {
+    if (!Array.isArray(env.approvedLookups) || env.approvedLookups.some((item) => typeof item !== "string")) {
+      errors.push("ENV-BAD-APPROVALS");
+    }
+  }
   return errors;
 }
 
@@ -92,6 +104,10 @@ export interface DelegatedSession {
   readonly identity: SessionIdentity;
   /** Spec revision bound at registration (from the envelope). */
   readonly specRevision: string;
+  /** Task-scoped approved lookups (from the envelope, G4(a)): retained so
+   * the adapter can thread the active envelope's approvals into the
+   * retrieval gate. Expires with the task (Q40 session-scoped default). */
+  readonly approvedLookups: readonly string[];
   readonly resumeContext: ResumeContext;
   /** Resumable bar (F5-DS-01): recorded progress plus a non-terminal run. */
   readonly progressRecorded: boolean;
@@ -284,6 +300,7 @@ export class DelegationRegistry {
       delegationId: envelope.delegationId,
       identity: { ...identity },
       specRevision: envelope.specRevision,
+      approvedLookups: [...(envelope.approvedLookups ?? [])],
       resumeContext: { ...resumeContext },
       progressRecorded: false,
       state: "active",
@@ -470,6 +487,7 @@ export class DelegationRegistry {
       delegationId: outgoing.delegationId,
       identity: { ...replacementIdentity },
       specRevision: outgoing.specRevision,
+      approvedLookups: [...outgoing.approvedLookups],
       resumeContext: { ...outgoing.resumeContext },
       progressRecorded: false,
       state: "active",

@@ -19,6 +19,7 @@
 
 import type { PresetPath, SeatId } from "./config.js";
 import { PROMPT_HARD_CAP_TOKENS, PROMPT_TARGET_TOKENS } from "./v2/skills.js";
+import { FRESH_FACT_CATEGORIES } from "./tool-surface.js";
 import { seatIdentityLine } from "./seat-models.js";
 import * as dispatcher from "./seats/dispatcher.js";
 import * as writer from "./seats/writer.js";
@@ -61,6 +62,13 @@ export const STYLE_CORE =
  * section 2.6. Exactly one home: the F8-Q7 prompt core, inside the F12-Q3
  * re-injection set. Counted ONCE.
  */
+/** F10-WR-14 surface priming (Stage B): the fresh-fact marker. Fresh-fact
+ * categories (the F15 detector six) require retrieval before assertion. The
+ * host controls the visible tool order (no transform hook in
+ * DispatchHostContext), so the priming degrades to this prompt marker —
+ * recorded, not silent. Counted in the prompt-core budget (F8-Q7). */
+export const RETRIEVAL_REQUIRED_MARKER = `Fresh-fact categories (${FRESH_FACT_CATEGORIES.join(", ")}) require retrieval before assertion.`;
+
 export const CLAIM_RULE =
   "Cite or fetch each outside fact. Each claim carries a source link, a file:line note, or user-instruction attribution. Drop a claim with no source. Disclose the gap aloud.";
 
@@ -183,6 +191,7 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
   const requiredParts = [
     `Style core (top): ${STYLE_CORE}`,
     `Seat ${seat.id} (${seatIdentityLine(input.seat, input.preset ?? "personal")}): ${seat.instructions}`,
+    `Retrieval priming: ${RETRIEVAL_REQUIRED_MARKER}`,
     // F3-SD-05: the Dispatcher's session carries the FULL classification
     // guide (seats/dispatcher.ts), not the one-line mention alone — the
     // Dispatcher classifies every task before dispatching.

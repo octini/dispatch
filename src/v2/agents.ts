@@ -370,6 +370,24 @@ const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
     "delegates; never edits.",
 };
 
+// F10-WR-01/08/09/10 (Option B, Stage B): the seeker's retrieval chain
+// guidance — generated into the seeker agent prompt (live config re-merged
+// via the explicit replace path).
+/** F10-WR-01/08/09/10 (Option B): the seeker prompt's retrieval chain
+ * section — lane orders, fallback rules, read-only, citation. */
+export const SEEKER_RETRIEVAL_CHAIN_GUIDANCE =
+  "Retrieval chain (Option B). Search lane: native websearch, then " +
+  "donsetch-search deep-crawl, then Exa BYOK, then Parallel BYOK fallback. " +
+  "Fetch lane: native webfetch, then donsetch-fetch crawl/PDF, then " +
+  "markdown.new, then Jina, then TinyFish. Docs lane: Context7. " +
+  "On failure or exhaustion fall to the next tier in the lane; never " +
+  "eager-chain. The Tavily/Firecrawl reserves engage only on documented " +
+  "chain exhaustion with disclosure. Retrieval reads only: no posts, no " +
+  "submissions, no state changes. Every result carries its evidence stamp: " +
+  "source URL, retrieval time, content hash and length. " +
+  "Dispatcher and expert seats retrieve through dispatch_retrieve (the " +
+  "enforced list-only path), not raw native calls.";
+
 /** Agent mode per seat: Dispatcher primary, specialists subagent (F1 delegation). */
 const SEAT_MODE: Readonly<Record<SeatId, string>> = {
   dispatcher: "primary",
@@ -421,7 +439,8 @@ const SEAT_PERMISSIONS: Readonly<Record<SeatId, readonly DispatchAgentPermission
 
 /** Agent prompt for a seat: shared style core + per-seat overlay + brief. */
 export function seatSystemPrompt(seat: SeatId): string {
-  return `${STYLE_CORE} ${SEAT_OVERLAYS[seat]} ${SEAT_BRIEF[seat]}`;
+  const brief = seat === "seeker" ? `${SEAT_BRIEF[seat]} ${SEEKER_RETRIEVAL_CHAIN_GUIDANCE}` : SEAT_BRIEF[seat];
+  return `${STYLE_CORE} ${SEAT_OVERLAYS[seat]} ${brief}`;
 }
 
 /** Agent definition for one seat, generated from seats.ts + style.
