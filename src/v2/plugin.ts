@@ -44,7 +44,9 @@ import {
 } from "./review.js";
 import {
   assertPostureA,
+  assembleContextReinjection,
   checkAdmissionContract,
+  estimateContextTokens_UNVERIFIED,
   gateArchivePromotion,
   resolvePosture,
   searchRecall,
@@ -90,6 +92,8 @@ import {
 } from "./retrieval-tools.js";
 import {
   checkPromptCoreBudget,
+  PROMPT_HARD_CAP_TOKENS,
+  PROMPT_TARGET_TOKENS,
   rosterFor,
   seatSkillMetadata,
 } from "./skills.js";
@@ -132,6 +136,7 @@ import {
   isModelPresetId,
   mapErrorTypeToTrigger,
   resolveModelPreset,
+  seatSystemPrompt,
   type ModelPresetId,
 } from "./agents.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
@@ -149,6 +154,25 @@ import type {
 } from "./memory-admission.js";
 import type { VaultPaths } from "./memory-vault.js";
 import type { MemoryGrantRegistry } from "./task-registry.js";
+
+/** Mutable system-part shape the `context` hook edits (host docs:
+ * `event.system.push({ type: "text", text })`). */
+export interface SessionContextSystemPart {
+  readonly type: string;
+  readonly text: string;
+}
+
+/** Minimal structural surface of the host `ctx.session.hook("context")`
+ * event (F12-WC-03 V2 path): the agent-loop request core. `system` is the
+ * owned mutable part list the hook appends to; `sessionID`/`agent` are
+ * readonly. A hook that should apply to every request kind registers for
+ * each kind separately — this surface covers the agent loop only (title,
+ * generate, and compaction are separate hooks, never touched here). */
+export interface SessionContextEvent {
+  readonly sessionID: string | undefined;
+  readonly agent: string | undefined;
+  readonly system: SessionContextSystemPart[] | undefined;
+}
 
 /** Minimal structural surface the V2 host plugin context must provide.
  * The 2.3.0 additions (`registerTools`, `onToolExecuteAfter`,
@@ -173,6 +197,13 @@ export interface DispatchHostContext {
     types: readonly string[],
     listener: (event: HostSessionEvent) => void | Promise<void>,
   ) => Promise<void> | void;
+  /** Per-request agent-loop injection (`ctx.session.hook("context")`): the
+   * F12-WC-03 V2-path re-injection surface. The host runs the listener
+   * before every agent-loop model dispatch (including tool-driven
+   * continuations); edits to `system` affect only the outgoing model call,
+   * never persisted history. Optional: absent the setup logs
+   * `host.capability.missing` and skips registration (disclosed). */
+  onSessionContext?: (listener: (event: SessionContextEvent) => void) => Promise<void> | void;
   getSession?: (query: {
     readonly sessionID: string;
   }) => HostSessionInfo | undefined | Promise<HostSessionInfo | undefined>;
@@ -335,6 +366,18 @@ export interface MagicConfigBinding {
 }
 
 /**
+ * Living-spec pointer binding for the F12-WC-03 V2-path re-injection
+ * (dispatch-u2c Stage B): the caller-supplied current approved spec revision
+ * (per F3) injected as re-injection item 3 on every Dispatch seat turn. The
+ * pointer is caller-supplied, never invented — an absent/empty pointer skips
+ * registration with a disclosed `context.reinjection.skipped` line (never a
+ * silent gap, never a fabricated revision).
+ */
+export interface ReinjectionBinding {
+  readonly livingSpecPointer?: string | undefined;
+}
+
+/**
  * Service registries bound at build (PLAN section 8, Phase-3 exit clause:
  * every exposed service has a production caller and durable effects).
  * Fields stay optional so binding lands in slices; absent registries keep
@@ -407,6 +450,10 @@ export interface DispatchServiceBindings {
    * `process.env` (the wrapper sets XDG_CONFIG_HOME to the live config
    * dir); tests bind a fixture base here. */
   readonly magicConfig?: MagicConfigBinding | undefined;
+  /** Living-spec pointer binding for the F12-WC-03 V2-path re-injection
+   * (dispatch-u2c Stage B, item 3). Absent/empty skips the hook
+   * registration with disclosure; the adapter binds the standing value. */
+  readonly reinjection?: ReinjectionBinding | undefined;
 }
 
 /**
@@ -1814,6 +1861,103 @@ export async function setupDispatchPlugin(
     log("host.events.registered", { types: DISPATCH_HOST_EVENT_TYPES });
   } else {
     log("host.capability.missing", { capability: "onHostEvent" });
+  }
+
+  // F12-WC-03 V2-path re-injection (dispatch-u2c Stage B): per-request
+  // `context`-hook injection of the same three-item must-follow set the
+  // Pi-era prompt path assembles (always-on layer + seat hard-rule summaries
+  // + living-spec pointer). Under the posture-A pin NO compaction hook is
+  // registered (path b is the probe-gated fallback only — see
+  // compactionHookDisposition in memory-context.ts); this hook covers the
+  // agent loop only. Per-request success is log-free (the set is static —
+  // costs are attributed once at registration); refusals and skips disclose.
+  const reinjectionPointer = bound?.reinjection?.livingSpecPointer;
+  if (typeof reinjectionPointer !== "string" || reinjectionPointer.length === 0) {
+    log("context.reinjection.skipped", {
+      reason:
+        "NO-POINTER: no living-spec pointer bound (services.reinjection.livingSpecPointer); the pointer is caller-supplied, never invented (F12-WC-03)",
+    });
+  } else {
+    let assembled: ReturnType<typeof assembleContextReinjection> | null = null;
+    try {
+      assembled = assembleContextReinjection({ livingSpecPointer: reinjectionPointer });
+    } catch (err) {
+      log("context.reinjection.refused", {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+    if (assembled !== null && assembled.status === "refused") {
+      log("context.reinjection.refused", {
+        totalTokens: assembled.totalTokens,
+        costs: [...assembled.costs],
+        disclosure: assembled.disclosure,
+      });
+      assembled = null;
+    }
+    if (assembled !== null) {
+      if (typeof ctx.onSessionContext === "function") {
+        const items = assembled.items;
+        await ctx.onSessionContext((event) => {
+          try {
+            // Seat gate (disclosed at registration): Dispatch must-follow
+            // rules ride Dispatch seat turns only — never host-owned agents.
+            if (typeof event.agent !== "string" || !isDispatchSeat(event.agent)) return;
+            if (!Array.isArray(event.system)) {
+              log("context.reinjection.refused", {
+                reason: "NO-SYSTEM: context event carries no mutable system list",
+                sessionID: event.sessionID ?? null,
+              });
+              return;
+            }
+            for (const item of items) event.system.push({ type: "text", text: item });
+          } catch {
+            /* never throw from the plugin */
+          }
+        });
+        // Setup-time full-core proof (P12-08/P12-22): each static seat prompt
+        // plus this static set against the F8-Q7 caps. Estimates use the
+        // UNVERIFIED whitespace placeholder (PIN-RECORD 10.1) — a
+        // repeatability check, never a certification.
+        const seatCoreEstimate: Record<string, number> = {};
+        const overTargetSeats: string[] = [];
+        const overBudgetSeats: string[] = [];
+        for (const seat of DISPATCH_SEATS) {
+          const core =
+            estimateContextTokens_UNVERIFIED(seatSystemPrompt(seat.id)) + assembled.totalTokens;
+          seatCoreEstimate[seat.id] = core;
+          if (core > PROMPT_HARD_CAP_TOKENS) overBudgetSeats.push(seat.id);
+          else if (core > PROMPT_TARGET_TOKENS) overTargetSeats.push(seat.id);
+        }
+        log("context.reinjection.registered", {
+          items: items.length,
+          costs: [...assembled.costs],
+          totalTokens: assembled.totalTokens,
+          status: assembled.status,
+          disclosure: assembled.disclosure,
+          seatGate: "dispatch-seats-only",
+          livingSpecPointer: reinjectionPointer,
+          seatCoreEstimate,
+          ...(overBudgetSeats.length > 0
+            ? {
+                overBudgetSeats,
+                budgetDisclosure: `F8-Q9 trim/park owns the seat-prompt side: the set is required-never-trimmed (F11-Q7), so the overage discloses here and still injects (F12-WC-03)`,
+              }
+            : {}),
+          ...(overTargetSeats.length > 0
+            ? {
+                overTargetSeats,
+                targetDisclosure: `F8-PS-02 over-target warning: seat prompt-core exceeds the ${PROMPT_TARGET_TOKENS}-token target, inside the hard cap; the set is required-never-trimmed (F11-Q7), so the overage discloses here and still injects (F12-WC-03)`,
+              }
+            : {}),
+        });
+      } else {
+        log("host.capability.missing", { capability: "onSessionContext" });
+        log("context.reinjection.skipped", {
+          reason:
+            "NO-HOOK: host offers no session context hook; the Pi-era prompt assembly still carries the set (F12-WC-03)",
+        });
+      }
+    }
   }
 }
 

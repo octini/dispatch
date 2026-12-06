@@ -296,8 +296,215 @@ carries it. Tests: failure → false, confirmed → true.
 - `npm test`: 2436 pass / 0 fail. `npx tsc --noEmit`: clean.
 
 ### Commit
-- Commit hash: PENDING (recorded post-commit).
+- Commit hash: bc717c1f32561039085bc3c5fecedfa2befe4524 (master) — 7 files, +934/-3, `git show --name-only` verified; no push.
 
 ### Status
 COMMITTED + DEPLOYED. Live runs the Stage A build; posture-A verified:true,
 no mismatch.
+
+## STAGE B — F12 remaining obligations (user pin 2026-12-06 posture-A; no commit, no deploy)
+
+Tooling note: the edit/write tools were down this stage (aft.db
+storage_requires_newer_reader, persistent across retries), so all file
+changes went through scripted python edits with manual backups under
+/tmp/dylan-stageb-backup/ (memory-context.ts, plugin.ts, live adapter).
+`node --check` on the adapter OK; `npm test` 2458/0; `npx tsc --noEmit` clean.
+
+### 1. WC-03 V2-PATH REMAINDER — per-request context-hook re-injection (IMPLEMENTED)
+
+- Requirement (WC-03 §2.3): exactly three items ride every turn — (1) the
+  thin always-on layer (F9-Q2 AGENTS.md block), (2) each seat's hard-rule
+  summary (policy ceiling in a few lines, never the full seat prompt),
+  (3) the living-spec pointer (current approved spec revision, per F3) —
+  inside the F8-Q7 prompt-core budget (≤500 target / 1000 hard cap binds
+  the PROMPT CORE ONLY); required set never trimmed (F11-Q7 exemption);
+  skill bodies on the separate disclosed exposure budget; over-budget runs
+  hit F8-Q9 trim/park; per-item cost attribution recorded (P12-30).
+- Mechanism: the host `ctx.session.hook("context")` per-request injection
+  (verified against the live v2 docs: `context` runs for the agent loop
+  including tool-driven continuations; `event.system.push({type:"text",
+  text})`; edits affect only the outgoing model call, never history;
+  title/generate/compaction are separate hooks, never touched here).
+- Kernel (`src/v2/memory-context.ts`): `REINJECTION_ALWAYS_ON` +
+  `SEAT_HARD_RULE_SUMMARIES` + `combinedSeatHardRules()` (V2-side
+  spec-pinned sources — the same approved texts as the Pi-era store;
+  the V2 layer never imports Pi-era modules; cross-layer equality is
+  locked by test, not shared code) + `estimateContextTokens_UNVERIFIED`
+  (whitespace placeholder, PIN-RECORD 10.1 caveat) +
+  `contextReinjectionCosts` (P12-30 order [always-on, seat rules, pointer],
+  present on refused builds too) + `assembleContextReinjection`
+  (exactly-3 via `buildReinjectionSet`; over-hard-cap REFUSES, never
+  silently injects; over-target still injects with disclosure; skill
+  bodies never ride this path).
+- Items source: the SAME store the Pi-era path uses — test-locked:
+  V2 item 1 === Pi `THIN_ALWAYS_ON_LAYER` verbatim; V2 item 2 ===
+  combined Pi `hardRuleSummary` ×4; V2 item 3 === the caller-supplied
+  pointer; Pi assembly === the same three items under its display labels
+  (`Always-on layer:` / `Seat hard rules:` / `Living spec:`).
+- Budget respect: standing set costs [18, 57, 3] = 78 tokens
+  (within-target); per-seat full-core proof at setup — static seat prompt
+  + static set: dispatcher 320, writer 285, seeker 378, expert 276, all
+  inside the 500 target. The hook guarantees its own injection can never
+  single-handedly breach the cap (refuse path); full-core P12-08/P12-22
+  figures ride the registration line.
+- Wiring (`src/v2/plugin.ts`): optional `onSessionContext` capability on
+  `DispatchHostContext` (+ `SessionContextEvent`/`SessionContextSystemPart`
+  shapes); `services.reinjection.livingSpecPointer` binding (required —
+  caller-supplied, never invented; absent/empty → disclosed
+  `context.reinjection.skipped` NO-POINTER, never a fabricated revision).
+  Handler: Dispatch-seats-only gate (disclosed at registration; non-seat
+  agents skipped), malformed system → disclosed refuse, never throws;
+  per-request success is log-free (static set, costs attributed once at
+  registration); refusals disclose. Setup logs
+  `context.reinjection.registered` {items 3, costs, total, status, seat
+  gate, pointer, per-seat core estimates} (+ `overBudgetSeats` + F8-Q9
+  disclosure if any seat ever breaches — unreachable at current sizes).
+- Adapter (live-only `deps/dispatch-adapter/index.js`, NOT in repo):
+  `onSessionContext` on hostCtx → `ctx.session.hook("context", …)`
+  pass-through (same system array, no copy) + `reinjection:
+  { livingSpecPointer: "dispatch-spec rev pending" }` threaded into
+  services (the Pi placeholder verbatim — the F3 revision pin is
+  downstream; logged verbatim at registration so the unpinned state stays
+  visible). `node --check` OK. Exactly ONE context-hook registration;
+  ZERO compaction-hook registrations (grep-verified). No restart —
+  the Stage B deploy (dist sync + restart) follows Horowitz review.
+- Posture independence: posture mismatch does not block re-injection
+  (independent obligations — tested).
+
+### 2. REMAINING WC ITEMS — dispositions per posture-A
+
+- WC-01 path b (compaction hook): MOOT under the pin. `compactionHookDisposition`
+  kernel (both poles unregistered today; posture-A → probe-gated-fallback
+  reason, other → user-gate P12-03 reason). The plugin registers NO
+  compaction hook; the adapter registers none (verified). Fallback
+  mechanics stay section-7 (never invented here). Classification:
+  Preventive (SPEC requirement, NOT proven implementation) — record-only
+  kernel, no production caller by design.
+- WC-02 archiver: DISABLED via the standing config (compaction off =
+  archiver off — Stage A verified). Bounds values are section-7
+  (no invented numbers — no bound constants exist V2-side, by decision).
+  V2-side P12-06/23 now tested: tier `seeker-tier`; breach discards
+  cleanly with no partial entry and parks for bounded retry.
+- WC-04 boundary: Stage A gates stand (automatic blocked at both kernels;
+  only f11-admission + user-direct admit). No new path exists — no Magic→vault
+  direct path in the codebase. Nothing further to implement.
+- WC-05 surfaces: kernels tested V2-side (P12-13/14/15: seeker-full /
+  writer-task-scoped / dispatcher+expert list-only; P12-24: writer key
+  follows the TASK ID — `task-archive:<id>`, session-independent, stable
+  across rollover/reuse). /compact is host-native (probe-verified POST
+  /api/session/:id/compact). /ctx-* escapes: no Dispatch-owned ctx_*
+  tools exist (tool battery is delegate/status/complete/approve/bead/
+  review/sdd/memory/retrieve) — manual escapes stay host-owned; no code.
+- WC-06 headless: kernel tested V2-side (P12-16/17: empty passes, any
+  sidecar refuses). Enforcement rests on the standing config (compaction
+  off + historian disabled → no historian/archive legs exist to run) +
+  the gate for probes; Dispatch creates no archive/historian writes
+  in-process, so there is no new runtime call site to wire — recorded,
+  not invented.
+- WC-07 safety facts: all probe/install-gated, none F12-B code —
+  cancellable summarization + overflow retry + 2000-char tool-result cap
+  (host behavior, probe proof pending per spec); firstKeptEntryId/
+  tokensBefore (moot — archiver disabled); Pi min-version drift + token
+  defaults (install-time verification, F9 territory); gpt-5.6 alias
+  distrust (F7 territory). Recorded here, owned downstream.
+- WC-08 boundary/invariance: F1–F11 untouched by this stage (additive
+  kernel + optional capability + optional binding only). Nothing to enforce
+  in code.
+- WC-09 retention: gate tested V2-side (P12-29: non-user dispositions
+  refuse — close/roll never purge; only explicit user disposition
+  purges). No Dispatch-owned archive store exists (the Magic context.db
+  mirror is Magic-owned), so there is no auto-deletion path to remove —
+  the gate stands as the sole purge path. Disposable diagnostics follow
+  F5-Q5 limits (F5 territory).
+
+### 3. STAGE A NITS
+- Disclosure-split cross-exclusion: verified present in the Stage A commit
+  (dispatch-u2c-stage-a.test.ts: absent ⧸matches unparseable and vice
+  versa). Skipped per scope.
+
+### Tests (new: src/tests/dispatch-u2c-stage-b.test.ts, 24 tests)
+- V2 kernel: same-store equality (5 Pi-oracle assertions), standing
+  costs [18,57,3]=78 within-target, per-seat cores pinned
+  (320/285/378/276 ≤ 500); empty-pointer throw; over-target disclosure;
+  refused-with-costs; cost padding.
+- Wiring: registration line shape; per-request ×3 pushes for all four
+  seats; per-request repeat; non-seat/missing-agent skip; malformed
+  system refuse; NO-HOOK skip; NO-POINTER skip; refused-set no-register;
+  mismatch-orthogonality.
+- Dispositions/kernels: path-b both poles; WC-02/05/06/09 P-scenarios.
+
+### Gates
+- `npm test`: 2458 pass / 0 fail (baseline 2436/0 + 22 new).
+- `npx tsc --noEmit`: clean.
+
+### Status
+IMPLEMENTED + TESTED (repo). Live adapter edited (hook + pointer,
+`node --check` OK) but NOT restarted — Stage B deploy follows Horowitz
+review. No commit.
+
+## STAGE B — Horowitz nits + commit + deploy (2026-12-06)
+
+### NIT FOLDS (all four closed)
+- Nit 1: per-request log-freedom test added — K=3 successful injections
+  (writer seat) assert ZERO new decision-log lines after setup
+  (`out.lines.length` unchanged across the three pushes; a per-request
+  log of a new kind fails it).
+- Nit 2: the `overBudgetSeats` branch (plugin.ts `setupDispatchPlugin`)
+  measured only against the hard cap, so a target-level seat-core overage
+  (500<core≤1000) registered with NO disclosure while the branch text
+  said "the overage discloses". FIX: the branch gains the target-level
+  disclosure — `overTargetSeats` (core>target, inside the cap) disclosed
+  at registration via `targetDisclosure` (F8-PS-02 over-target=warning
+  consistency); the hard-cap overage refuses as today (set-level REFUSE
+  path unchanged; no `overBudgetSeats` key at standing sizes). Test: an
+  over-target pointer (501-token third item, total 576) registers with
+  all four seats in `overTargetSeats`, `targetDisclosure` matching
+  /target/, no `overBudgetSeats`, and still injects exactly 3 per turn.
+- Nit 3: record-only classification recorded for
+  `compactionHookDisposition` (WC-01 path-b section above): Preventive
+  (SPEC requirement, NOT proven implementation) — no production caller
+  by design (the plugin registers no compaction hook; the adapter
+  registers none, verified).
+- Nit 4: already covered (the `_UNVERIFIED` naming + the disclosures) —
+  no action.
+
+### Gates (post-nit)
+- `npm test`: 2460 pass / 0 fail (baseline 2436/0 + 24 new).
+- `npx tsc --noEmit`: clean.
+
+### Deploy verification
+- Rebuild: `npm run build` — dist closure complete (9 files), deployed
+  layout resolves (deps/v2 link present).
+- Sync: `cp dist/v2/*` → live `deps/dispatch-dist/` + the 9-file closure
+  → live deps root; `diff -r` IDENTICAL (v2 + all 9 closure members);
+  `node --check` on the live adapter OK (Stage B hook + pointer edit
+  survives: `onSessionContext` → `ctx.session.hook("context")`
+  pass-through, `LIVING_SPEC_POINTER = "dispatch-spec rev pending"`).
+- Service 49378: `service restart` (stop exits 0 without dropping the
+  port, so restart is the working mechanism) — PID 24321 → 24405,
+  port 200; `service status` → http://127.0.0.1:49378.
+- Poll gate: `api plugin.list` (directory=live root) 106 total / 106
+  active / 0 non-active; `dispatch` active with `features.server:true`.
+- Tool battery: NINE dispatch-namespace `tools.add` distinct since the
+  post-restart burst (21:23:26Z): approve, bead, complete, delegate,
+  memory, retrieve, review, sdd, status.
+- Context-hook registration observable since restart:
+  `context.reinjection.registered` ×2 {items 3, costs [18,57,3],
+  total 78, status within-target, seat gate dispatch-seats-only,
+  pointer "dispatch-spec rev pending" verbatim, seatCoreEstimate
+  320/285/378/276} + `session.context.registered` {hook context} ×2;
+  setup `context.posture` verified:true, disclosure null, ZERO
+  `context.posture.mismatch`, ZERO `context.reinjection.skipped/refused`.
+- ZERO compaction-hook registrations since restart (log grep 0;
+  adapter `session.hook("compaction")` grep 0).
+
+### Commit
+- Commit hash: PENDING (recorded post-commit).
+- Staged exactly: src/v2/memory-context.ts, src/v2/plugin.ts,
+  src/tests/dispatch-u2c-stage-b.test.ts + force-added
+  .tgo/dispatch-u2c/progress.md. EXCLUDED: AGENTS.md,
+  .beads/interactions.jsonl, all other .tgo files. No push.
+
+### Status
+COMMITTED + DEPLOYED. Live runs the Stage B build; re-injection live,
+disclosed, budget-gated; no compaction hook anywhere.

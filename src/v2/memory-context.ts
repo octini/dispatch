@@ -16,6 +16,7 @@
 // admission before record, archive before recall, posture before compress.
 
 import type { SeatId } from "./seats.js";
+import { PROMPT_HARD_CAP_TOKENS, PROMPT_TARGET_TOKENS } from "./skills.js";
 
 // ---------------------------------------------------------------- VAULT --
 
@@ -403,6 +404,35 @@ export function assertPostureA(
   };
 }
 
+// F12-WC-01 path-(b) DISPOSITION (dispatch-u2c Stage B, posture-A pin):
+// the session_before_compact custom archiver runs ONLY as the probe-gated
+// fallback (P12-02 — only if path a fails its bar; P12-03 — nothing pins
+// before the user sees the probe result). Under the pinned posture-A the
+// native compressor owns compaction (standing config compaction.enabled:false
+// + historian.disable:true), so the plugin registers NO compaction hook.
+// This kernel records that disposition (both poles unregistered today — the
+// difference is the reason) instead of specifying unverified fallback
+// mechanics (section 7 owns those).
+/** Path-(b) compaction-hook disposition: never registered under posture-A;
+ * probe-gated fallback otherwise (no pin before the user sees the result). */
+export function compactionHookDisposition(posture: CompressorPosture): {
+  readonly register: false;
+  readonly reason: string;
+} {
+  if (posture === ACTIVE_POSTURE) {
+    return {
+      register: false,
+      reason:
+        "path-b compaction hook unregistered: posture-A pins native-owned compaction (standing config compaction.enabled:false + historian.disable:true); path b is the probe-gated fallback only (P12-02/03) (F12-WC-01)",
+    };
+  }
+  return {
+    register: false,
+    reason:
+      "path-b compaction hook unregistered pending the user-gated probe: no pin before the user sees the probe result (P12-03) (F12-WC-01)",
+  };
+}
+
 /** Magic writes admit only via F11 staged admission or user direct writes;
  * an automatic promotion path is blocked (separate approval required). */
 export function gateMagicMemoryWrite(path: MagicWritePath): { allowed: boolean } {
@@ -445,6 +475,107 @@ export function archiveScope(seat: SeatId): ArchiveScope {
 // REQUIRED content and never trimmed; skill bodies sit on the separate
 // disclosed exposure budget.
 export type ReinjectionSet = readonly [alwaysOn: string, seatRules: string, specPointer: string];
+
+// F12-WC-03 V2-PATH SOURCES (dispatch-u2c Stage B): the same three
+// spec-defined items the Pi-era prompt path assembles (src/prompt.ts
+// buildReinjectionSet over THIN_ALWAYS_ON_LAYER + seats/*/hardRuleSummary +
+// the caller-supplied living-spec pointer), rendered here as V2-side
+// spec-pinned sources. The V2 layer never imports Pi-era modules (Pi imports
+// V2, never the reverse); cross-layer equality is locked by the Stage B test
+// (V2 items === Pi items for the same pointer), not by shared code.
+/** F12-WC-03 item 1 (V2 side): the thin always-on layer — the same approved
+ * text as the Pi-era THIN_ALWAYS_ON_LAYER (the F9-Q2 AGENTS.md block). */
+export const REINJECTION_ALWAYS_ON =
+  "Dispatch seats act in scoped roles. Retrieve before asserting outside facts. Disclose gaps aloud. Never act past authority." as const;
+
+/** F12-WC-03 item 2 (V2 side): each seat's hard-rule summary (policy ceiling
+ * in a few lines, never the full seat prompt) — the same approved texts as
+ * the Pi-era seats slash-star hardRuleSummary constants. */
+export const SEAT_HARD_RULE_SUMMARIES: Readonly<Record<SeatId, string>> = {
+  dispatcher:
+    "Dispatcher: single entry. Beads mutation typed-tools only. No artifact edits. No overrule of blocking findings.",
+  writer:
+    "Writer: sole editing role, approved scope only. Beads reads only. Intent preserved verbatim.",
+  seeker:
+    "Seeker: read-only. No edits, no Beads mutation. Shell allowlisted forms only; unclassifiable shell denied.",
+  expert:
+    "Expert: read-only review. One verdict per case plus revision. Advice binds nothing.",
+};
+
+/** Item 2 combined (all seats, every turn — the Pi-era join order). */
+export function combinedSeatHardRules(): string {
+  return [SEAT_HARD_RULE_SUMMARIES.dispatcher, SEAT_HARD_RULE_SUMMARIES.writer, SEAT_HARD_RULE_SUMMARIES.seeker, SEAT_HARD_RULE_SUMMARIES.expert].join(" | ");
+}
+
+/** Whitespace placeholder estimator (P12-30 cost attribution unit).
+ * TOKEN UNIT UNVERIFIED (PIN-RECORD 10.1): placeholder parity with the
+ * Pi-era estimateTokens_UNVERIFIED — budget certification against a pinned
+ * tokenizer is refused without the pin record. */
+export function estimateContextTokens_UNVERIFIED(text: string): number {
+  return text.split(/\s+/).filter((t) => t.length > 0).length;
+}
+
+/** F12-WC-03 per-item cost attribution (P12-30, V2 side): placeholder-token
+ * cost of each re-injection item in order. A short input pads with zero,
+ * never throws (the set is exactly three upstream). */
+export function contextReinjectionCosts(items: readonly string[]): readonly [number, number, number] {
+  const [first = "", second = "", third = ""] = items;
+  return [
+    estimateContextTokens_UNVERIFIED(first),
+    estimateContextTokens_UNVERIFIED(second),
+    estimateContextTokens_UNVERIFIED(third),
+  ];
+}
+
+export interface ContextReinjectionAssembly {
+  readonly items: ReinjectionSet;
+  readonly costs: readonly [number, number, number];
+  readonly totalTokens: number;
+  readonly status: "within-target" | "over-target" | "refused";
+  readonly disclosure: string | null;
+}
+
+/** V2-path re-injection assembly (the per-request `context`-hook kernel):
+ * exactly the three items, per-item costs attributed, budget-checked against
+ * the F8-Q7 prompt-core pair (the single home in skills.ts). The set is
+ * REQUIRED content and never trimmed (F11-Q7 exemption): an over-hard-cap
+ * set REFUSES (never silently injects over budget); an over-target set
+ * still injects with disclosure (inside the hard cap, F8-Q9 owns the rest).
+ * Skill bodies never ride this path (separate disclosed exposure budget). */
+export function assembleContextReinjection(input: {
+  readonly livingSpecPointer: string;
+  readonly alwaysOn?: string;
+  readonly seatRules?: string;
+}): ContextReinjectionAssembly {
+  const items = buildReinjectionSet(
+    input.alwaysOn ?? REINJECTION_ALWAYS_ON,
+    input.seatRules ?? combinedSeatHardRules(),
+    input.livingSpecPointer,
+  );
+  const costs = contextReinjectionCosts(items);
+  const totalTokens = (costs[0] ?? 0) + (costs[1] ?? 0) + (costs[2] ?? 0);
+  if (totalTokens > PROMPT_HARD_CAP_TOKENS) {
+    return {
+      items,
+      costs,
+      totalTokens,
+      status: "refused",
+      disclosure:
+        `context re-injection refused: set ${totalTokens} exceeds the ${PROMPT_HARD_CAP_TOKENS} hard cap; over-cap sets never inject (F12-WC-03 + F8-Q9 trim/park path)`,
+    };
+  }
+  if (totalTokens > PROMPT_TARGET_TOKENS) {
+    return {
+      items,
+      costs,
+      totalTokens,
+      status: "over-target",
+      disclosure:
+        `context re-injection ${totalTokens} exceeds the ${PROMPT_TARGET_TOKENS}-token target, inside the hard cap (F12-WC-03)`,
+    };
+  }
+  return { items, costs, totalTokens, status: "within-target", disclosure: null };
+}
 
 export function buildReinjectionSet(alwaysOn: string, seatRules: string, specPointer: string): ReinjectionSet {
   for (const [name, item] of [["always-on layer", alwaysOn], ["seat hard-rule summary", seatRules], ["living-spec pointer", specPointer]] as const) {
