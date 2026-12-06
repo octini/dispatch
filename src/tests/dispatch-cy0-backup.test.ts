@@ -131,12 +131,27 @@ describe("dispatch-cy0 backup: notice log kernel", () => {
   it("records a well-formed notice", () => {
     const log = new MemoryBackupNoticeLog();
     const notice: BackupNotice = {
+      id: "del-1",
       event: "backup.dispatched",
       priorSeat: "writer",
       backupModel: "opencode-go/mimo-v2.6-flash",
       trigger: "unavailability",
     };
     assert.deepEqual(log.record(notice), { recorded: true, reason: "BACKUP-NOTICE-RECORDED" });
+    assert.equal(log.entries().length, 1);
+  });
+
+  it("refuses a duplicate id (never double-counts a dispatch)", () => {
+    const log = new MemoryBackupNoticeLog();
+    const notice: BackupNotice = {
+      id: "del-1",
+      event: "backup.dispatched",
+      priorSeat: "writer",
+      backupModel: "opencode-go/mimo-v2.6-flash",
+      trigger: "unavailability",
+    };
+    assert.deepEqual(log.record(notice), { recorded: true, reason: "BACKUP-NOTICE-RECORDED" });
+    assert.deepEqual(log.record(notice), { recorded: false, reason: "BACKUP-NOTICE-DUPLICATE" });
     assert.equal(log.entries().length, 1);
   });
 
@@ -240,6 +255,7 @@ describe("dispatch-cy0 backup: the carrier", () => {
     assert.equal(sawUnregistered, true);
     assert.equal(inner.entries().length, 1);
     assert.deepEqual(inner.entries()[0], {
+      id: "del-order-1",
       event: "backup.dispatched",
       priorSeat: "writer",
       backupModel: "opencode-go/mimo-v2.6-flash",

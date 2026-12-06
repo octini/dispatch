@@ -137,6 +137,53 @@ export function isBackupTrigger(value: unknown): value is BackupTrigger {
   );
 }
 
+/** Detected trigger class (dispatch-cy0 piece 2): the three backup triggers
+ * plus `unclassified` for unknown error types. Unclassified NEVER feeds
+ * noteBackupCrash (its whitelist refuses it) — an unknown signal never
+ * auto-escalates; the dispatcher decides manually. */
+export type DetectedTriggerClass = BackupTrigger | "unclassified";
+
+/** Provider error types surfacing UNAVAILABILITY (Nas probe, verified
+ * 2026-12-06): no-route covers missing/decommissioned/misconfigured models;
+ * the quota classes cover quota-exhausted per F7-MP-06. */
+export const UNAVAILABLE_ERROR_TYPES: readonly string[] = [
+  "provider.no-route",
+  "provider.quota",
+  "provider.go-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+  "provider.free-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+];
+
+/** Provider error types surfacing BOUNDED-RETRY-FAILURE (Nas probe,
+ * verified 2026-12-06): hard errors after the bounded retries — the crash
+ * budget governs, never an unavailability escalation. */
+export const RETRY_FAILURE_ERROR_TYPES: readonly string[] = [
+  "provider.rate-limit",
+  "provider.timeout",
+  "provider.transport",
+  "provider.internal",
+  "provider.invalid-output",
+  "provider.invalid-request",
+  "provider.unsupported-operation",
+  "provider.unknown",
+  "provider.auth",
+  "provider.content-filter",
+];
+
+/** Map a StructuredError type to its trigger class (pure; the Nas-probe
+ * signal mapping). Unknown, empty, and non-string types map to
+ * `unclassified`: no automatic backup from an unknown signal (recorded
+ * decision — the dispatcher decides manually). */
+export function mapErrorTypeToTrigger(type: unknown): DetectedTriggerClass {
+  if (typeof type !== "string" || type.length === 0) return "unclassified";
+  if ((UNAVAILABLE_ERROR_TYPES as readonly string[]).includes(type)) return "unavailability";
+  if ((RETRY_FAILURE_ERROR_TYPES as readonly string[]).includes(type)) return "bounded-retry-failure";
+  return "unclassified";
+}
+
 /** User-declaration provenance (F2-Q6 pattern — the same shape as
  * clear-park-user's userClearance): the user's direct instruction verbatim
  * plus its kind — never a quote, tool output, or specialist request. */
@@ -149,6 +196,10 @@ export interface BackupUserDeclaration {
  * delegate tool writes BEFORE the backup delegation registers. A backup
  * dispatch that cannot log this notice refuses. */
 export interface BackupNotice {
+  /** The dispatch identity (the backup delegationId): first-wins merge key
+   * for snapshot persistence — a second notice for the same dispatch never
+   * double-counts. */
+  readonly id: string;
   readonly event: "backup.dispatched";
   readonly priorSeat: SeatId;
   readonly backupModel: string;
@@ -162,25 +213,45 @@ export interface BackupNoticeLog {
   record(notice: BackupNotice): { recorded: boolean; reason: string };
 }
 
+/** Shape check for an untrusted notice (restore/merge paths): the id,
+ * event tag, seat, model, and trigger must all hold; the optional prior
+ * id, when present, must be non-empty. */
+export function isBackupNoticeShape(value: unknown): value is BackupNotice {
+  if (typeof value !== "object" || value === null) return false;
+  const notice = value as Record<string, unknown>;
+  if (typeof notice["id"] !== "string" || notice["id"].length === 0) return false;
+  if (notice["event"] !== "backup.dispatched") return false;
+  if (!DISPATCH_SEATS.some((seat) => seat.id === notice["priorSeat"])) return false;
+  if (typeof notice["backupModel"] !== "string" || notice["backupModel"].length === 0) {
+    return false;
+  }
+  if (!isBackupTrigger(notice["trigger"])) return false;
+  const prior = notice["priorDelegationId"];
+  if (prior !== undefined && (typeof prior !== "string" || prior.length === 0)) return false;
+  return true;
+}
+
+/** Persisted notice-log snapshot (same pattern as the other registries:
+ * versioned, malformed restores throw). */
+export interface BackupNoticeSnapshot {
+  readonly version: 1;
+  readonly notices: readonly BackupNotice[];
+}
+
 /** In-memory notice log (kernel default): append-only; refuses malformed
- * notices instead of recording them. Production persistence (snapshot +
- * adapter wiring) is downstream — recorded as a GAP, not built here. */
+ * notices (and duplicate ids) instead of recording them. Snapshot/restore
+ * follow the registry pattern; merge is first-wins by id — existing
+ * entries are never overwritten, new valid ids are gained, invalid
+ * entries are skipped and counted (append-only needs no rank/upgrade). */
 export class MemoryBackupNoticeLog implements BackupNoticeLog {
   private readonly notices: BackupNotice[] = [];
 
   record(notice: BackupNotice): { recorded: boolean; reason: string } {
-    if (
-      notice === undefined ||
-      notice === null ||
-      notice.event !== "backup.dispatched" ||
-      !DISPATCH_SEATS.some((seat) => seat.id === notice.priorSeat) ||
-      typeof notice.backupModel !== "string" ||
-      notice.backupModel.length === 0 ||
-      !isBackupTrigger(notice.trigger) ||
-      (notice.priorDelegationId !== undefined &&
-        (typeof notice.priorDelegationId !== "string" || notice.priorDelegationId.length === 0))
-    ) {
+    if (!isBackupNoticeShape(notice)) {
       return { recorded: false, reason: "BACKUP-NOTICE-INVALID" };
+    }
+    if (this.notices.some((entry) => entry.id === notice.id)) {
+      return { recorded: false, reason: "BACKUP-NOTICE-DUPLICATE" };
     }
     this.notices.push(Object.freeze({ ...notice }));
     return { recorded: true, reason: "BACKUP-NOTICE-RECORDED" };
@@ -188,6 +259,64 @@ export class MemoryBackupNoticeLog implements BackupNoticeLog {
 
   entries(): readonly BackupNotice[] {
     return [...this.notices];
+  }
+
+  snapshot(): BackupNoticeSnapshot {
+    return { version: 1, notices: [...this.notices] };
+  }
+
+  restore(snapshot: BackupNoticeSnapshot): void {
+    if (snapshot === undefined || snapshot === null || snapshot.version !== 1) {
+      throw new Error("unsupported backup notice snapshot");
+    }
+    if (!Array.isArray(snapshot.notices)) {
+      throw new Error("malformed backup notice snapshot");
+    }
+    const seen = new Set<string>();
+    for (const notice of snapshot.notices) {
+      if (!isBackupNoticeShape(notice) || seen.has(notice.id)) {
+        throw new Error("malformed backup notice snapshot");
+      }
+      seen.add(notice.id);
+    }
+    this.notices.length = 0;
+    for (const notice of snapshot.notices) {
+      this.notices.push(Object.freeze({ ...notice }));
+    }
+  }
+
+  /**
+   * Union a snapshot into the live log: first-wins by id (existing entries
+   * never regress), new valid ids gained, invalid entries skipped. Returns
+   * the counts; never throws on data (use restore for fail-closed loads).
+   */
+  merge(snapshot: BackupNoticeSnapshot): { gained: number; skipped: number; invalid: number } {
+    let gained = 0;
+    let skipped = 0;
+    let invalid = 0;
+    if (
+      snapshot === undefined ||
+      snapshot === null ||
+      snapshot.version !== 1 ||
+      !Array.isArray(snapshot.notices)
+    ) {
+      return { gained, skipped, invalid };
+    }
+    const seen = new Set(this.notices.map((entry) => entry.id));
+    for (const notice of snapshot.notices) {
+      if (!isBackupNoticeShape(notice)) {
+        invalid += 1;
+        continue;
+      }
+      if (seen.has(notice.id)) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(notice.id);
+      this.notices.push(Object.freeze({ ...notice }));
+      gained += 1;
+    }
+    return { gained, skipped, invalid };
   }
 }
 

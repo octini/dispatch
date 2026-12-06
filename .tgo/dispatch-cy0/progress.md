@@ -109,3 +109,84 @@ All five closed; no new architecture, only ordering/validation/test gaps.
 Verification: `npm test` 2125 pass / 0 fail (2110 baseline + 15 new:
 8 tool-level in `dispatch-cy0-backup.test.ts`, 7 kernel-level in
 `v2-delegation.test.ts`); `npx tsc --noEmit` clean. No commit, no deploy.
+
+## Piece 1 commit + deploy (2026-12-06)
+
+- Commit `308cf2c` — exactly the 7-file touch set (4 src + 2 tests +
+  force-added progress.md); AGENTS.md, .beads/interactions.jsonl, and all
+  other .tgo files excluded. No push.
+- Gates at commit: `npm test` 2125 pass / 0 fail; `npx tsc --noEmit` clean.
+- Deploy to dispatch-live-244 (port 49378): `npm run build` clean
+  (postbuild closure 9 files + deps/v2 link resolve-check pass);
+  `diff -r dist/v2 deps/dispatch-dist` identical; 4-file dist-root closure
+  + seats + bootstrap diffs identical; `node --check` adapter clean;
+  service restarted; `plugin.list` 106 total / 0 failed, dispatch active.
+- Runtime is tool-surface-only (backup carrier via dispatch_delegate, no
+  new tool): all seven dispatch.* tools register since boot
+  (delegate, status, complete, approve, bead, review, sdd).
+
+## Piece 2 — trigger-detection wiring + notice-log persistence + riders (2026-12-06)
+
+Scope per spec, Nas-probe facts as the signal table (verified 2026-12-06).
+
+### Touch set (piece 2)
+
+- `src/v2/agents.ts` — `DetectedTriggerClass` (`BackupTrigger |
+  "unclassified"`), `UNAVAILABLE_ERROR_TYPES` / `RETRY_FAILURE_ERROR_TYPES`
+  tables + `mapErrorTypeToTrigger` (pure; unknown/empty/non-string →
+  unclassified — recorded decision: no automatic backup from an unknown
+  signal). `BackupNotice.id` (the dispatch identity; first-wins merge key),
+  `isBackupNoticeShape`, `BackupNoticeSnapshot`, `snapshot()` / `restore()`
+  / `merge()` (first-wins by id, new ids gained, invalid skipped+counted)
+  on `MemoryBackupNoticeLog`.
+- `src/v2/plugin.ts` — `DispatchServiceBindings.modelPreset` (adapter
+  passes its configured preset; absent reads `personal`) +
+  `.backupNotices` (adapter-owned; absent spins a live-only log).
+  `handleExecutionFailed` for `session.execution.failed`
+  (`{sessionID, error: StructuredError}`): primary crash → `noteCrashByChild`
+  + `model.unavailable {seat, model, signal, triggerClass}` (dispatcher
+  decides manually — never auto-dispatches); backup crash → classified
+  feeds `noteBackupCrash(delegationId, class, sdd, ISO-now)` +
+  `delegation.backup.crashed`, unclassified records via the ordinary path
+  only (never the detector). `handleHostSessionEvent` takes the services
+  bag; the failed branch returns early (generic outcome path stays for
+  status/idle/succeeded/interrupted).
+- `src/v2/tools.ts` — notice stamped `id: delegationId` (duplicate-id
+  second record refuses); rider: malformed `repair` on the normal path
+  refuses `DELEG-BAD-REQUEST` (piece-1 review ruling; the pre-existing
+  silent-ignore is gone).
+- `src/tests/dispatch-cy0-detection.test.ts` — 11 tests (mapping ×2,
+  persistence ×2, primary wiring ×2, backup wiring ×3, riders ×2).
+- `src/tests/dispatch-cy0-backup.test.ts` — duplicate-id kernel test +
+  id-shape updates.
+
+### Decisions
+
+1. **Model in the log line**: `intent.envelope.model ?? preset
+   assignment[seat]` (absent under `none` → key omitted — absence disclosed
+   as absence, never fabricated).
+2. **Unclassified backup crash**: `noteCrashByChild` (ordinary mark) +
+   `model.unavailable`/unclassified, no `noteBackupCrash` (its whitelist
+   refuses unclassified by piece-1 design) — the intent ends crashed
+   without escalation; dispatcher decides.
+3. **Legacy error-less `execution.failed`** (existing tests emit no
+   `error`): routes unclassified/signal-`unknown`, still marks crashed and
+   logs `delegation.child.crashed` — execution.failed no longer consults
+getSession; a failed event for an unresolvable session now marks the crash
+(the durable provider event is the failure evidence; a stale persisted
+outcome was the wrong dependency).
+4. **No crash-reporting tool needed**: the plugin handler calls
+   `noteBackupCrash` directly — item 5 closes the piece-1 gap with wiring,
+   not new surface.
+
+### GAPS (remaining)
+
+- Adapter-side `dispatch-state.json` merge (external to this repo):
+  in-repo deliverable is the log's snapshot/restore/merge + the
+  adapter-owned bindings; the external adapter persists them.
+- Trigger refinement beyond the verified table (new provider types arrive
+  as unclassified → manual dispatcher decision by design).
+
+Verification: `npm test` 2137 pass / 0 fail (2125 baseline + 12 new);
+`npx tsc --noEmit` clean; `node --check` on the four built v2 modules
+clean. No commit, no deploy. Awaiting Horowitz review.

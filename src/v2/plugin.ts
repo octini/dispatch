@@ -96,7 +96,12 @@ import {
   resolveBootstrapCwd,
 } from "./session-bootstrap.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
-import { MemoryBackupNoticeLog } from "./agents.js";
+import {
+  MODEL_PRESETS,
+  MemoryBackupNoticeLog,
+  mapErrorTypeToTrigger,
+  type ModelPresetId,
+} from "./agents.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
 import {
   dispatchToolId,
@@ -295,6 +300,13 @@ export interface DispatchServiceBindings {
   readonly grants?: MemoryGrantRegistry;
   /** SDD evidence registry backing the `dispatch_sdd` tool (Stage B). */
   readonly sdd?: SddRegistry;
+  /** Active model preset selecting the backup tables (F7-MP-04/05):
+   * the adapter passes its configured preset; absent reads as `personal`
+   * (pi-delegate precedent). */
+  readonly modelPreset?: ModelPresetId;
+  /** Adapter-owned backup notice log (dispatch-cy0 piece 2): the adapter
+   * persists it via snapshot/restore/merge; absent spins a live-only one. */
+  readonly backupNotices?: MemoryBackupNoticeLog;
 }
 
 /**
@@ -830,9 +842,117 @@ async function runSessionBootstrap(
  * advisory outcome (failed/interrupted -> crash; succeeded or no outcome
  * -> round only, never completion). Unknown children are logged only;
  * the child map is kept for later rounds. Never throws. */
+/**
+ * F7 trigger-detection wiring (dispatch-cy0 piece 2 — the Nas-probe signal
+ * mapping, verified 2026-12-06). The durable `session.execution.failed`
+ * event carries `{sessionID, error: StructuredError}`; the error type maps
+ * to a trigger class via mapErrorTypeToTrigger. PRIMARY crashes log
+ * `model.unavailable` for the dispatcher (the manual backup decision —
+ * detection never auto-dispatches). BACKUP crashes feed the
+ * dual-unavailable detector (noteBackupCrash); an `unclassified` signal
+ * never auto-escalates — the crash still records via the ordinary path.
+ * The `at` stamps the escalation park (tool-layer ISO pattern). Never
+ * throws.
+ */
+function handleExecutionFailed(
+  data: Record<string, unknown>,
+  services: DispatchServiceBindings | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): void {
+  try {
+    const delegation = services?.delegation;
+    if (delegation === undefined) {
+      log("host.capability.missing", { capability: "delegation" });
+      return;
+    }
+    const childSessionID = stringData(data, "sessionID", "sessionId");
+    if (childSessionID === undefined) {
+      log("delegation.child.unknown", {
+        type: "session.execution.failed",
+        reason: "DELEG-NO-CHILD-ID",
+      });
+      return;
+    }
+    const intent = delegation.getIntentByChild(childSessionID);
+    if (intent === undefined) {
+      log("delegation.child.unknown", {
+        type: "session.execution.failed",
+        sessionID: childSessionID,
+      });
+      return;
+    }
+    const rawError = data["error"];
+    const errorType =
+      typeof rawError === "object" && rawError !== null
+        ? (rawError as Record<string, unknown>)["type"]
+        : undefined;
+    // An unknown/missing error type classifies unclassified: no automatic
+    // backup from an unknown signal (recorded decision — the dispatcher
+    // decides manually).
+    const signal =
+      typeof errorType === "string" && errorType.length > 0 ? errorType : "unknown";
+    const triggerClass = mapErrorTypeToTrigger(signal);
+    const preset = services?.modelPreset ?? "personal";
+    const model =
+      intent.envelope.model ??
+      (preset === "none" ? undefined : MODEL_PRESETS[preset].assignment[intent.seat]);
+    // Advisory outcome first (same as the generic path: stale across
+    // rounds, never a completion signal).
+    delegation.noteOutcomeByChild(childSessionID, "failed");
+    const unavailable = {
+      delegationId: intent.delegationId,
+      seat: intent.seat,
+      ...(model === undefined ? {} : { model }),
+      signal,
+      triggerClass,
+    };
+    if (intent.backup === undefined) {
+      // PRIMARY crash: surface only. The dispatcher issues the backup
+      // carrier manually (F7-MP-06); detection never auto-dispatches.
+      const marked = delegation.noteCrashByChild(childSessionID, "failed");
+      log("model.unavailable", unavailable);
+      log("delegation.child.crashed", {
+        delegationId: intent.delegationId,
+        childSessionID,
+        outcome: "failed",
+        ...marked,
+      });
+      return;
+    }
+    // BACKUP crash: the intent carries its substitution provenance.
+    log("model.unavailable", unavailable);
+    if (triggerClass === "unclassified") {
+      const marked = delegation.noteCrashByChild(childSessionID, "failed");
+      log("delegation.child.crashed", {
+        delegationId: intent.delegationId,
+        childSessionID,
+        outcome: "failed",
+        triggerClass,
+        ...marked,
+      });
+      return;
+    }
+    const verdict = delegation.noteBackupCrash(
+      intent.delegationId,
+      triggerClass,
+      services?.sdd,
+      new Date().toISOString(),
+    );
+    log("delegation.backup.crashed", {
+      delegationId: intent.delegationId,
+      childSessionID,
+      signal,
+      triggerClass,
+      ...verdict,
+    });
+  } catch {
+    /* never throw from the plugin */
+  }
+}
+
 async function handleHostSessionEvent(
   event: HostSessionEvent,
-  delegation: DelegationRegistry | undefined,
+  services: DispatchServiceBindings | undefined,
   ctx: DispatchHostContext,
   log: (kind: string, data: Record<string, unknown>) => void,
 ): Promise<void> {
@@ -840,8 +960,16 @@ async function handleHostSessionEvent(
     if (event.type === "session.created") {
       await runSessionBootstrap(event.data ?? {}, ctx, log);
     }
+    const delegation = services?.delegation;
     if (delegation === undefined) {
       log("host.capability.missing", { capability: "delegation" });
+      return;
+    }
+    // execution.failed carries the provider StructuredError — the
+    // detection branch above owns it, then returns (the generic outcome
+    // path below stays for status/idle/succeeded/interrupted events).
+    if (event.type === "session.execution.failed") {
+      handleExecutionFailed(event.data ?? {}, services, log);
       return;
     }
     const data = event.data ?? {};
@@ -950,19 +1078,19 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
   // F1: every binding reaches the tools — including sdd. Without it,
   // dispatch_sdd executes unbound (every op SDD-UNBOUND) and the
   // delegate park gate never fires.
-  // F7 (dispatch-cy0): the backup carrier needs the preset backup tables
-  // plus a bound notice log — without the log every backup dispatch
-  // refuses (never silent). The preset defaults to `personal`
-  // (pi-delegate precedent); selecting `work` is downstream config work.
-  // The in-memory log is kernel state: snapshot persistence is a GAP.
+  // F7 (dispatch-cy0 piece 2): the backup carrier reads the preset backup
+  // tables plus the bound notice log — without the log every backup
+  // dispatch refuses (never silent). The adapter owns both bindings (and
+  // persists the log); absent, the preset reads `personal` (pi-delegate
+  // precedent) and a live-only log spins up.
   return {
     delegation: services?.delegation,
     grants: services?.grants,
     beads: services?.beads,
     council: services?.council,
     sdd: services?.sdd,
-    modelPreset: "personal",
-    backupNotices: new MemoryBackupNoticeLog(),
+    modelPreset: services?.modelPreset ?? "personal",
+    backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
   };
 }
 
@@ -1082,7 +1210,7 @@ export async function setupDispatchPlugin(
 
   if (typeof ctx.onHostEvent === "function") {
     await ctx.onHostEvent([...DISPATCH_HOST_EVENT_TYPES], (event) => {
-      void handleHostSessionEvent(event, services?.delegation, ctx, log);
+      void handleHostSessionEvent(event, services, ctx, log);
     });
     log("host.events.registered", { types: DISPATCH_HOST_EVENT_TYPES });
   } else {

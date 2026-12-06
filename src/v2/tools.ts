@@ -456,6 +456,9 @@ function executeBackupDelegate(
     return result({ registered: false, reason: "DELEG-BACKUP-NOTICE-UNBOUND", delegationId });
   }
   const logged = notices.record({
+    // The notice id is the dispatch identity: first-wins merge key, so a
+    // second record for the same dispatch refuses (never double-counts).
+    id: delegationId,
     event: "backup.dispatched",
     priorSeat: forSeat,
     backupModel,
@@ -584,6 +587,15 @@ function delegateTool(
       // cycle from the used count; the dispatcher never supplies it.
       let repairSpent: { kind: string; repairsUsed: number } | undefined;
       const repairInput = recordField(input, "repair");
+      // Piece-2 rider (piece-1 review ruling): a present-but-malformed
+      // repair carrier refuses (never a silent fresh dispatch).
+      if (input["repair"] !== undefined && repairInput === undefined) {
+        return result({
+          registered: false,
+          reason: "DELEG-BAD-REQUEST",
+          delegationId: envelope.delegationId,
+        });
+      }
       if (repairInput !== undefined) {
         const repairTaskId = typeof repairInput["taskId"] === "string" ? repairInput["taskId"] : "";
         const repairKind = repairInput["kind"];
