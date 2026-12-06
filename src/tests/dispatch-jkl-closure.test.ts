@@ -71,7 +71,7 @@ describe("dispatch-jkl deployed resolve-check", () => {
   it("current build passes both: derived closure equals the list, deployed layout resolves", () => {
     const result = runGate(["--dist", join(REPO, "dist")]);
     assert.equal(result.status, 0);
-    assert.match(result.out, /dist closure complete \(9 files\)/);
+    assert.match(result.out, /dist closure complete \(10 files\)/);
     assert.match(result.out, /deployed layout resolves/);
   });
 });

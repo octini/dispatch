@@ -114,15 +114,31 @@ import {
 } from "./style.js";
 import {
   assertVisionPin,
-  buildSeekerConsult,
+  carryStampThroughEnvelope,
   stampDescription,
   visionPinDisclosure,
   type VisionProvenance,
 } from "./vision.js";
 import {
   resolveVisionModelFlags,
+  visionCapableForAssignment,
   type VisionModelFlagOverride,
 } from "./vision-flags.js";
+import {
+  carryVisionStampForEnvelope,
+  completeVisionConsult,
+  gateVisionReview,
+  isVisionConsultIntent,
+  MemoryLaneRetryLedger,
+  parkVisionBranch,
+  planVisionRetry,
+  planVisionWork,
+  resolveVisionRuntime,
+  visionDescriptionRecordId,
+  visionEvidenceView,
+  type LaneRetryLedger,
+  type VisionConsultFailureKind,
+} from "./vision-flow.js";
 import {
   buildBoard,
   buildStatusline,
@@ -433,6 +449,12 @@ export interface DispatchServiceBindings {
   /** Adapter-owned backup notice log (dispatch-cy0 piece 2): the adapter
    * persists it via snapshot/restore/merge; absent spins a live-only one. */
   readonly backupNotices?: MemoryBackupNoticeLog | undefined;
+  /** Lane-once retry ledger (F17-VL-08 Stage B revision, dispatch-9hw):
+   * records that the vision lane has spent its ONE bounded retry for a
+   * task, so a failed retry parks directly instead of consuming a second
+   * F5 attempt. Plugin-owned memory (the SessionUsageStore pattern);
+   * absent spins a live-only one. */
+  readonly visionLaneRetries?: LaneRetryLedger | undefined;
   /** In-memory per-session usage map (dispatch-cy0 piece 3, F7-MP-07a):
    * fed by the session.usage.updated/recorded events; absent spins a
    * live-only one. */
@@ -740,11 +762,123 @@ function routeServiceToolCall(
       log("style.lint", { count: findings.length, rules: findings.map((f) => f.rule) });
     }
 
-    const consult = input["visionConsult"] as { images: string[]; brief: string } | undefined;
+    // F17-VL-04/05/07/10 Stage B (dispatch-9hw): the delegation-path
+    // vision consult flow (the log-only wiring upgrades to the real
+    // flow). Vision work (image refs + ask) plans through scope (VL-07)
+    // → runtime availability (VL-10) → eyes routing (VL-04): the direct
+    // read logs vision.direct (charged 0/0/0 — the Dispatcher's own
+    // turn, NO consult delegation); the seeker consult logs
+    // vision.consult (charged 1/1/0 — a normal delegation for the
+    // ceilings — with the delegation draft: the artifacts carry the
+    // image paths, the brief carries the structured-return instruction
+    // + the consult marker). A no-eyes runtime parks with
+    // NO_EYES_DISCLOSURE (text-only work continues); a no-scope class
+    // refuses with disclosure.
+    const consult = input["visionConsult"] as {
+      images: string[];
+      brief: string;
+      workClass?: string;
+      dispatcherMultimodal?: boolean;
+      independentEyesWanted?: boolean;
+      dispatcherCapable?: boolean;
+      seekerModel?: string;
+      seekerCapable?: boolean;
+      taskId?: string;
+      branch?: string;
+    } | undefined;
     if (consult !== undefined) {
       attempt("vision.consult.refused", () => {
-        const built = buildSeekerConsult(consult.images, consult.brief);
-        log("vision.consult", { images: built.images.length });
+        const images = Array.isArray(consult.images)
+          ? consult.images.filter((item): item is string => typeof item === "string")
+          : [];
+        const ask = typeof consult.brief === "string" ? consult.brief : "";
+        const flags = resolveVisionModelFlags(services?.visionModelFlags);
+        const preset = resolveModelPreset(services?.modelPreset);
+        const assignments = preset === "none" ? undefined : MODEL_PRESETS[preset].assignment;
+        const dispatcherCapable =
+          typeof consult.dispatcherCapable === "boolean"
+            ? consult.dispatcherCapable
+            : assignments !== undefined
+              ? seatVisionCapable("dispatcher", assignments, flags)
+              : false;
+        const seekerModel =
+          typeof consult.seekerModel === "string" && consult.seekerModel.length > 0
+            ? consult.seekerModel
+            : (assignments?.seeker ?? "");
+        const runtime =
+          seekerModel.length > 0
+            ? resolveVisionRuntime({ dispatcherCapable, seekerModel, flags })
+            : undefined;
+        const seekerCapable =
+          typeof consult.seekerCapable === "boolean"
+            ? consult.seekerCapable
+            : (runtime?.seekerCapable ?? false);
+        const dispatcherMultimodal =
+          typeof consult.dispatcherMultimodal === "boolean"
+            ? consult.dispatcherMultimodal
+            : dispatcherCapable;
+        const planned = planVisionWork({
+          images,
+          ask,
+          ...(typeof consult.workClass === "string" ? { workClass: consult.workClass } : {}),
+          dispatcherMultimodal,
+          independentEyesWanted: consult.independentEyesWanted === true,
+          dispatcherCapable,
+          seekerCapable,
+        });
+        if (planned.outcome === "park-no-eyes") {
+          const taskId = typeof consult.taskId === "string" ? consult.taskId : "";
+          const branch =
+            typeof consult.branch === "string" && consult.branch.length > 0
+              ? consult.branch
+              : taskId.length > 0
+                ? `seeker/${taskId}`
+                : "";
+          const at = new Date().toISOString();
+          if (branch.length > 0) {
+            const record = parkVisionBranch(services?.sdd, {
+              id: `vision-no-eyes-${branch}`,
+              branch,
+              reason: planned.park.disclosure,
+              at,
+              parkPoint: "vision-no-eyes",
+            });
+            log("vision.park", {
+              branch,
+              parkId: record.parkId,
+              parked: record.parked,
+              reason: record.reason,
+              disclosure: planned.park.disclosure,
+              fabricated: planned.park.fabricated,
+            });
+          } else {
+            log("vision.park", {
+              disclosure: planned.park.disclosure,
+              fabricated: planned.park.fabricated,
+            });
+          }
+          return;
+        }
+        if (planned.outcome === "direct-read") {
+          log("vision.direct", {
+            images: images.length,
+            path: planned.path,
+            charged: planned.charged,
+            seat: "dispatcher",
+            verdictWeight: 0,
+          });
+          return;
+        }
+        log("vision.consult", {
+          images: images.length,
+          path: planned.path,
+          charged: planned.charged,
+          seat: "seeker",
+          artifacts: [...planned.artifacts],
+          brief: planned.brief,
+          returnContract: planned.returnContract,
+          verdictWeight: 0,
+        });
       });
     }
     const visionStamp = input["visionStamp"] as
@@ -753,7 +887,230 @@ function routeServiceToolCall(
     if (visionStamp !== undefined) {
       attempt("vision.stamp.refused", () => {
         const stamped = stampDescription(visionStamp.description, visionStamp.imageRefs, visionStamp.provenance);
-        log("vision.stamp", { imageRefs: stamped.imageRefs.length, seat: stamped.provenance.seat });
+        // VL-06 carry-through: the stamp rides the record through any
+        // envelope referencing it; the evidence view reads VL-05
+        // (verdictWeight 0, derived from the kernel's no-verdict-weight
+        // rule) and VL-07 (standing/grantsAuthority derived from the
+        // kernel's treatImageAsEvidence composition).
+        const carried = carryStampThroughEnvelope(stamped);
+        const view = visionEvidenceView(carried);
+        log("vision.stamp", {
+          imageRefs: carried.imageRefs.length,
+          seat: carried.provenance.seat,
+          verdictWeight: view.verdictWeight,
+          grantsAuthority: view.grantsAuthority,
+          standing: view.standing,
+        });
+      });
+    }
+    // F17-VL-04/06 Stage B (revised): the delegation-complete flow. A
+    // completed consult delegation carries its report here; the stored
+    // envelope is recognized as a consult return by BOTH the brief marker
+    // AND the return contract (the draft sets both; a quoted marker
+    // without the contract is ignored, never validated). The structured
+    // block extracts, the kernel validates, the description stamps
+    // (provenance: the consult id, the timestamp, the model — the record
+    // id carries the stamp for downstream envelopes). A non-consult
+    // completion is ignored, never validated as one. An unknown
+    // delegation discloses WITHOUT charging F5 (it is not a consult
+    // failure); a genuine validation failure discloses (never
+    // fabricates) and falls through to the bounded VL-08 retry/park.
+    const consultReturn = input["visionConsultReturn"] as {
+      delegationId?: unknown;
+      report?: unknown;
+      consultId?: unknown;
+      when?: unknown;
+      model?: unknown;
+      taskId?: unknown;
+    } | undefined;
+    if (consultReturn !== undefined) {
+      const delegationId =
+        typeof consultReturn.delegationId === "string" ? consultReturn.delegationId : "";
+      if (delegationId.length === 0) {
+        log("vision.return.refused", {
+          reason: "vision refused: consult return names no delegation (F17-VL-04)",
+        });
+      } else {
+        const intent = services?.delegation?.getIntent(delegationId);
+        if (intent === undefined) {
+          log("vision.return.refused", {
+            delegationId,
+            reason: `vision refused: unknown delegation "${delegationId}" (F17-VL-04)`,
+          });
+        } else if (!isVisionConsultIntent(intent.envelope)) {
+          log("vision.return.ignored", {
+            delegationId,
+            reason: "not a vision consult (no marker + return-contract match); ignored, never validated as one (F17-VL-04)",
+          });
+        } else {
+          try {
+            const report = typeof consultReturn.report === "string" ? consultReturn.report : "";
+            const consultId =
+              typeof consultReturn.consultId === "string" && consultReturn.consultId.length > 0
+                ? consultReturn.consultId
+                : delegationId;
+            const when =
+              typeof consultReturn.when === "string" && consultReturn.when.length > 0
+                ? consultReturn.when
+                : new Date().toISOString();
+            const model =
+              typeof consultReturn.model === "string" && consultReturn.model.length > 0
+                ? consultReturn.model
+                : (intent.envelope.model ?? "unknown");
+            const stamped = completeVisionConsult(report, { consultId, when, model });
+            const carried = carryVisionStampForEnvelope(stamped);
+            const view = visionEvidenceView(carried);
+            log("vision.consult.return", {
+              delegationId,
+              recordId: visionDescriptionRecordId(consultId),
+              consultId,
+              model,
+              when,
+              description: carried.description,
+              imageRefs: [...carried.imageRefs],
+              provenance: { ...carried.provenance },
+              verdictWeight: view.verdictWeight,
+              grantsAuthority: view.grantsAuthority,
+              standing: view.standing,
+            });
+          } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            log("vision.return.refused", { delegationId, reason });
+            try {
+              const taskId =
+                typeof consultReturn.taskId === "string" && consultReturn.taskId.length > 0
+                  ? consultReturn.taskId
+                  : intent.envelope.taskId;
+              if (taskId.length > 0) {
+                const plan = planVisionRetry({
+                  failure: "malformed-return",
+                  taskId,
+                  delegation: services?.delegation,
+                  laneRetries: services?.visionLaneRetries,
+                  reason,
+                });
+                if (plan.decision === "retry-once") {
+                  log("vision.retry", { taskId, attempt: plan.attempt, spent: plan.spent });
+                } else if (plan.park !== undefined) {
+                  const branch = `seeker/${taskId}`;
+                  const at = new Date().toISOString();
+                  const record = parkVisionBranch(services?.sdd, {
+                    id: `vision-consult-${taskId}`,
+                    branch,
+                    reason,
+                    at,
+                    parkPoint: "vision-consult",
+                  });
+                  log("vision.park", {
+                    taskId,
+                    branch,
+                    parkId: record.parkId,
+                    parked: record.parked,
+                    reason: record.reason,
+                    disclosure: reason,
+                    fabricated: plan.park.fabricated,
+                  });
+                }
+              }
+            } catch {
+              /* never throw from the plugin */
+            }
+          }
+        }
+      }
+    }
+    // F17-VL-08 Stage B (revised): the consult-failure path (the seeker
+    // reports no structured block, or the consult delegation crashes).
+    // The lane gets ONE bounded retry per task (the lane-once ledger);
+    // that retry CONSUMES one of F5's two per-task attempts (the
+    // delegation registry's crash budget). The failed retry parks
+    // DIRECTLY (no second F5 consumption); a spent allowance parks
+    // per F3-SD-04a with disclosure — fabricated:false, NEVER
+    // fabricated content.
+    const consultFailure = input["visionConsultFailure"] as {
+      taskId?: unknown;
+      failure?: unknown;
+      reason?: unknown;
+      branch?: unknown;
+    } | undefined;
+    if (consultFailure !== undefined) {
+      attempt("vision.failure.refused", () => {
+        const taskId = typeof consultFailure.taskId === "string" ? consultFailure.taskId : "";
+        if (taskId.length === 0) {
+          throw new Error("vision refused: consult failure names no task (F17-VL-08)");
+        }
+        const raw = consultFailure.failure;
+        const failure: VisionConsultFailureKind =
+          raw === "unreadable" || raw === "refused" || raw === "timed-out" || raw === "malformed-return" || raw === "crash"
+            ? raw
+            : (() => {
+                throw new Error("vision refused: unknown consult failure kind (F17-VL-08)");
+              })();
+        const reason =
+          typeof consultFailure.reason === "string" && consultFailure.reason.length > 0
+            ? consultFailure.reason
+            : `vision consult ${failure} — parked per F3-SD-04a with disclosure; never fabricated (F17-VL-08)`;
+        const plan = planVisionRetry({
+          failure,
+          taskId,
+          delegation: services?.delegation,
+          laneRetries: services?.visionLaneRetries,
+          reason,
+        });
+        if (plan.decision === "retry-once") {
+          log("vision.retry", { taskId, failure, attempt: plan.attempt, spent: plan.spent });
+          return;
+        }
+        const branch =
+          typeof consultFailure.branch === "string" && consultFailure.branch.length > 0
+            ? consultFailure.branch
+            : `seeker/${taskId}`;
+        const record = parkVisionBranch(services?.sdd, {
+          id: `vision-consult-${taskId}`,
+          branch,
+          reason,
+          at: new Date().toISOString(),
+          parkPoint: "vision-consult",
+        });
+        log("vision.park", {
+          taskId,
+          branch,
+          parkId: record.parkId,
+          parked: record.parked,
+          reason: record.reason,
+          disclosure: reason,
+          fabricated: plan.park?.fabricated ?? false,
+        });
+      });
+    }
+    // F17-VL-05/10 Stage B: the designated-review gate over visual
+    // evidence. With no eyes the review BLOCKS (it cannot judge
+    // evidence it cannot see); with eyes the description serves as
+    // evidence-only with NO verdict weight on the consult itself.
+    const visionReview = input["visionReview"] as {
+      needsVisualEvidence?: unknown;
+      eyesAvailable?: unknown;
+    } | undefined;
+    if (visionReview !== undefined) {
+      attempt("vision.review.refused", () => {
+        const gate = gateVisionReview({
+          needsVisualEvidence: visionReview.needsVisualEvidence === true,
+          eyesAvailable: visionReview.eyesAvailable === true,
+        });
+        if (gate === "block") {
+          log("vision.review.blocked", {
+            needsVisualEvidence: true,
+            eyesAvailable: false,
+            disclosure: "designated review of visual evidence with no eyes available — BLOCKED (F17-VL-10)",
+          });
+          return;
+        }
+        log("vision.review.evidence", {
+          needsVisualEvidence: visionReview.needsVisualEvidence === true,
+          eyesAvailable: visionReview.eyesAvailable === true,
+          verdictWeight: 0,
+          standing: "evidence-only",
+        });
       });
     }
     const board = input["trackerBoard"] as
@@ -1560,12 +1917,25 @@ export async function setupDispatchPlugin(
   // posture) with disclosure; exactly-one-capable logs the both-preferred
   // note. A malformed override entry is SKIPPED (the table stands) with the
   // skip disclosed as vision.pin.override-invalid (a posture line, never the
-  // raw JS error); the pin still asserts from the table. Under `none` (no
-  // assignments) the pin is unverified — logged as skipped, never asserted.
+  // raw JS error); the pin still asserts from the table. A malformed
+  // WHOLE value (non-object at runtime) falls back to the table silently
+  // no longer — Stage B discloses it as override-invalid too (the
+  // per-entry skips stay). Under `none` (no assignments) the pin is
+  // unverified — logged as skipped, never asserted.
   try {
     const visionPreset = resolveModelPreset(services?.modelPreset);
     const rawVisionOverrides = services?.visionModelFlags;
-    if (rawVisionOverrides !== null && typeof rawVisionOverrides === "object") {
+    if (
+      rawVisionOverrides !== undefined &&
+      (rawVisionOverrides === null ||
+        typeof rawVisionOverrides !== "object" ||
+        Array.isArray(rawVisionOverrides))
+    ) {
+      log("vision.pin.override-invalid", {
+        key: "(whole-value)",
+        reason: "vision override value malformed; table stands (F17-VL-03)",
+      });
+    } else if (rawVisionOverrides !== null && typeof rawVisionOverrides === "object") {
       for (const [model, override] of Object.entries(rawVisionOverrides)) {
         const candidate = override as unknown;
         const malformed =
@@ -1620,10 +1990,14 @@ export async function setupDispatchPlugin(
     services === undefined || services.usage !== undefined
       ? services
       : { ...services, usage: new SessionUsageStore() };
-  const bound: DispatchServiceBindings | undefined =
-    withUsage === undefined || withUsage.vaultPaths !== undefined
+  const withLaneRetries: DispatchServiceBindings | undefined =
+    withUsage === undefined || withUsage.visionLaneRetries !== undefined
       ? withUsage
-      : { ...withUsage, vaultPaths: { projectDir: workspaceRoot } };
+      : { ...withUsage, visionLaneRetries: new MemoryLaneRetryLedger() };
+  const bound: DispatchServiceBindings | undefined =
+    withLaneRetries === undefined || withLaneRetries.vaultPaths !== undefined
+      ? withLaneRetries
+      : { ...withLaneRetries, vaultPaths: { projectDir: workspaceRoot } };
 
   // F12-WC-01 posture-A setup assertion (dispatch-u2c Stage A): read the
   // standing Magic config through the dist's own path resolution and verify

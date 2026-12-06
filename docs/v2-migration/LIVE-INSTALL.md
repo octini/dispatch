@@ -76,11 +76,14 @@ cwd + absolute live-root deps path):
 ```sh
 # Target 1 — V2 bundle
 cp -f dist/v2/* deps/dispatch-dist/
-# Target 2 — dist-root closure (transitive imports of ../pi-bootstrap.js
-# from dist/v2/session-bootstrap.js)
+# Target 2 — dist-root closure (the postbuild CLOSURE set in
+# scripts/check-dist-closure.mjs: every `../` import in dist/v2/* walked
+# transitively — the bootstrap closure via session-bootstrap plus
+# eyes/consult.js via vision-flow)
 cp -f dist/pi-bootstrap.js dist/prompt.js dist/seat-models.js dist/tool-surface.js deps/
 cp -f dist/seats/*.js deps/seats/
 cp -f dist/bootstrap/index.js deps/bootstrap/
+cp -f dist/eyes/*.js deps/eyes/
 # Target 3 — skill bodies (F8-PS-08 Stage B: DATA, not code — the
 # artifact-root skills/ tree the real-body loader reads)
 mkdir -p deps/skills
@@ -99,14 +102,17 @@ diff -r dist/v2 deps/dispatch-dist  # identical
 for f in pi-bootstrap.js prompt.js seat-models.js tool-surface.js; do diff -q dist/$f deps/$f; done
 diff -rq dist/seats deps/seats --exclude='*.d.ts'       # .js identical (.d.ts not deployed)
 diff -q dist/bootstrap/index.js deps/bootstrap/index.js
+diff -rq dist/eyes deps/eyes --exclude='*.d.ts'         # .js identical (.d.ts not deployed)
 diff -r skills deps/skills  # identical
 node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
 ```
 
 Live-root symlink (dispatch-3yd repair): `deps/v2` is a symlink to `dispatch-dist` (`ln -s dispatch-dist deps/v2`, relative link mirroring the dist layout; verify with `readlink deps/v2` plus `diff -q deps/v2/skills.js dist/v2/skills.js`). Any dist-root file importing `./v2/*` needs it — today only `prompt.js` (`./v2/skills.js`, which resolves in-repo at `dist/v2/skills.js` but strands the two-target copy without the link, the exact fracture the 3yd deploy hit). The postbuild resolve-check (dispatch-jkl) models this layout and fails the build if any deployed relative import stops resolving.
 
-No manual closure step: the nine files above are exactly the postbuild
-closure set — if the build passes, the copy list is complete. Never copy
+No manual closure step: the ten files above are exactly the postbuild
+closure set (the single source is the CLOSURE list in
+scripts/check-dist-closure.mjs, kept in sync here) — if the build
+passes, the copy list is complete. Never copy
 `dist/v2` alone; the adapter fails to load (97/1) without the deps-root
 closure. `cp -f` never removes renamed/removed modules from
 deps/dispatch-dist — `diff -r` reports them as extras; delete any

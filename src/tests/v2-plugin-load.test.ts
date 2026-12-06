@@ -224,7 +224,7 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
         promptBudget: { tokens: 400 },
         styleSandwich: "body",
         styleLint: { spans: [{ text: "Short line.", carvedOut: false }] },
-        visionConsult: { images: ["img1"], brief: "observe X" },
+        visionConsult: { images: ["img1"], brief: "observe X", dispatcherMultimodal: false },
         visionStamp: {
           description: "a chart",
           imageRefs: ["img1"],

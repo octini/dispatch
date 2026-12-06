@@ -58,7 +58,12 @@ export function resolveVisionModelFlags(
   for (const [model, flag] of Object.entries(base)) merged[model] = { ...flag };
   if (overrides !== undefined && overrides !== null && typeof overrides === "object") {
     for (const [model, override] of Object.entries(overrides)) {
-      const key = model.toLowerCase();
+      // Stage B rider: override keys canonicalize via modelSkuOf (the same
+      // normalizer as the lookup path) — a provider-prefixed or
+      // #variant-suffixed key hits its bare SKU. An empty-after-normalize
+      // key is skipped (never an empty-table entry).
+      const key = modelSkuOf(model);
+      if (key.length === 0) continue;
       if (override === null || typeof override !== "object" || Array.isArray(override)) continue;
       const candidate = override as VisionModelFlagOverride;
       if (

@@ -169,7 +169,10 @@ describe("Phase-4 BINDING slice2 skills/style: roster + budgets + sandwich", () 
 describe("Phase-4 BINDING slice2 vision/tracker: consult + stamp + board", () => {
   it("bounded seeker consult routes; empty consult refused by tag", async () => {
     const h = await harness();
-    call(h.tool, { visionConsult: { images: ["img1"], brief: "observe X" } });
+    // Stage B (dispatch-9hw): the vision-blind Dispatcher routes the
+    // bounded Seeker consult (the personal preset's Dispatcher is
+    // vision-capable, so blindness is explicit here).
+    call(h.tool, { visionConsult: { images: ["img1"], brief: "observe X", dispatcherMultimodal: false } });
     assert.equal(h.data("vision.consult")[0]?.["images"], 1);
     call(h.tool, { visionConsult: { images: [], brief: "observe X" } });
     assert.equal(h.data("vision.consult.refused").length, 1);

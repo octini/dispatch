@@ -52,6 +52,10 @@ export const CLOSURE = [
   join("seats", "seeker.js"),
   join("seats", "expert.js"),
   join("bootstrap", "index.js"),
+  // dispatch-9hw Stage B: src/v2/vision-flow.ts composes the V2 kernel over
+  // the eyes routing/charges (../eyes/consult.js) — the derived closure
+  // gains the eyes consult module (updated together with the derivation).
+  join("eyes", "consult.js"),
 ];
 
 const FROM_RE = /\bfrom\s*['"](\.[^'"]+)['"]/g;
