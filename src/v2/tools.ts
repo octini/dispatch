@@ -56,6 +56,7 @@ import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 import {
   backupModelFor,
   isBackupTrigger,
+  resolveModelPreset,
   type BackupNoticeLog,
   type BackupUserDeclaration,
   type ModelPresetId,
@@ -339,7 +340,13 @@ function executeBackupDelegate(
   if (input["model"] !== undefined) {
     return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
   }
-  // Backup + repair never compose (unspecified composition refuses).
+  // Backup + repair never compose (unspecified composition refuses). A
+  // present-but-malformed repair refuses as DELEG-BAD-REQUEST (piece-2
+  // review rider a — the never-silent class: a junk carrier must not
+  // proceed as a backup dispatch with the repair silently dropped).
+  if (input["repair"] !== undefined && recordField(input, "repair") === undefined) {
+    return result({ registered: false, reason: "DELEG-BAD-REQUEST", delegationId });
+  }
   if (recordField(input, "repair") !== undefined) {
     return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
   }
@@ -466,7 +473,14 @@ function executeBackupDelegate(
     ...(priorDelegationId === "" ? {} : { priorDelegationId }),
   });
   if (!logged.recorded) {
-    return result({ registered: false, reason: "DELEG-BACKUP-NO-NOTICE", delegationId });
+    // Piece-2 review rider c: the refusal carries the log's refusal
+    // reason in detail — the DUPLICATE signal must reach the dispatcher.
+    return result({
+      registered: false,
+      reason: "DELEG-BACKUP-NO-NOTICE",
+      delegationId,
+      detail: logged.reason,
+    });
   }
   // Fresh session, never an identity-equality exception: a NEW intent.
   const stored: DelegationEnvelope = { ...envelope, model: backupModel };
@@ -1741,7 +1755,10 @@ export function registerDispatchTools(
 ): string[] {
   const defs: DispatchToolDefinition[] = [
     delegateTool(services?.delegation, services?.sdd, {
-      preset: services?.modelPreset,
+      // Piece-2 review rider b: the adapter-owned preset is validated at
+      // the binding — a malformed value reads as the personal default
+      // (the setup logs the downgrade warning once).
+      preset: resolveModelPreset(services?.modelPreset),
       notices: services?.backupNotices,
     }),
     statusTool(services?.delegation),

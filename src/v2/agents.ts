@@ -49,6 +49,20 @@ export interface DispatchAgentDefinition {
  * or `none` (no pins - the default, current behavior). */
 export type ModelPresetId = "personal" | "work" | "none";
 
+/** Binding-boundary check for the adapter-owned model preset (dispatch-cy0
+ * piece 3 rider b): the preset arrives as untrusted input — only the three
+ * table ids hold. Anything else is malformed, never a new preset. */
+export function isModelPresetId(value: unknown): value is ModelPresetId {
+  return value === "personal" || value === "work" || value === "none";
+}
+
+/** Resolve the adapter-owned preset at the binding: a malformed value
+ * reads as the `personal` default (pi-delegate precedent) — the caller
+ * logs the downgrade warning, this function only resolves. */
+export function resolveModelPreset(value: unknown): ModelPresetId {
+  return isModelPresetId(value) ? value : "personal";
+}
+
 /** Per-seat model assignment plus one named backup per seat (F7-MP-01/02
  * + F7-MP-04/05). Backups are documented data only: the backup-dispatch
  * machinery is a follow-up, so backups are never applied to agents. */

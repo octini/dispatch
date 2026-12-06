@@ -85,6 +85,11 @@ import {
 import {
   buildBoard,
   buildStatusline,
+  checkCostCeiling,
+  evaluateQuotaWarning,
+  type SessionUsage,
+  type SessionUsageDisclosure,
+  type SessionUsageTokens,
   type TrackerIssue,
 } from "./tracker.js";
 import {
@@ -99,7 +104,9 @@ import { DISPATCH_SEATS, type SeatId } from "./seats.js";
 import {
   MODEL_PRESETS,
   MemoryBackupNoticeLog,
+  isModelPresetId,
   mapErrorTypeToTrigger,
+  resolveModelPreset,
   type ModelPresetId,
 } from "./agents.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
@@ -306,7 +313,25 @@ export interface DispatchServiceBindings {
   readonly modelPreset?: ModelPresetId;
   /** Adapter-owned backup notice log (dispatch-cy0 piece 2): the adapter
    * persists it via snapshot/restore/merge; absent spins a live-only one. */
-  readonly backupNotices?: MemoryBackupNoticeLog;
+  readonly backupNotices?: MemoryBackupNoticeLog | undefined;
+  /** In-memory per-session usage map (dispatch-cy0 piece 3, F7-MP-07a):
+   * fed by the session.usage.updated/recorded events; absent spins a
+   * live-only one. */
+  readonly usage?: SessionUsageStore | undefined;
+  /** Adapter quota-limits capability (F7-MP-07b/c): returns the cached
+   * provider limits snapshot, or undefined when unreachable. Absent in
+   * production — the plugin ctx exposes no limits API (probe 2026-12-06:
+   * the host-side data.location.usage.limits(location) GUI-plugin surface
+   * is unreachable from DispatchHostContext). The plugin reads it at
+   * board/statusline assembly only (no timers). No snapshot means no
+   * threshold warning (never fabricated). */
+  readonly usageLimits?: (() => UsageQuotaLimits | undefined) | undefined;
+  /** Configured quota-warning threshold, provider percent (F7-MP-07c): no
+   * invented default — absent means NO threshold warning fires. */
+  readonly usageWarnPercent?: number | undefined;
+  /** Configured per-session cost ceiling in USD (F7-MP-08/BQ3): no invented
+   * default — absent means no ceiling check. */
+  readonly costCeilingUsd?: number | undefined;
 }
 
 /**
@@ -581,14 +606,32 @@ function routeServiceToolCall(
       | undefined;
     if (board !== undefined && Array.isArray(board.issues) && typeof board.lastRefreshed === "string") {
       attempt("tracker.board.refused", () => {
-        const built = buildBoard(board.issues, board.currentId ?? null, board.progressFile ?? null, board.lastRefreshed);
-        const statusline = buildStatusline(board.issues, board.lastRefreshed);
+        // F7 disclosure (dispatch-cy0 piece 3): the CURRENT session is
+        // the calling session; provider limits read at assembly time only
+        // (no timers). Absent usage/limits/threshold/ceiling disclose as
+        // absence — never fabricated, never auto-switching.
+        const disclosure = assembleUsageDisclosure(
+          typeof event.sessionID === "string" ? event.sessionID : undefined,
+          services,
+          log,
+        );
+        const built = buildBoard(
+          board.issues,
+          board.currentId ?? null,
+          board.progressFile ?? null,
+          board.lastRefreshed,
+          disclosure,
+        );
+        const statusline = buildStatusline(board.issues, board.lastRefreshed, disclosure?.usage);
         log("tracker.board", {
           open: built.open.length,
           ready: built.ready.length,
           blocked: built.blocked.length,
           openCount: statusline.openCount,
           nextReady: statusline.nextReady?.id ?? null,
+          usage: statusline.usageLine,
+          quotaWarning: built.quotaWarning ?? null,
+          ceilingBreach: built.ceilingBreach ?? null,
         });
       });
     }
@@ -609,6 +652,8 @@ const DISPATCH_HOST_EVENT_TYPES: readonly string[] = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
+  "session.usage.updated",
+  "session.usage.recorded",
 ];
 
 /** Mutating Dispatch tools: dispatcher-only in `tool.execute.before`. A
@@ -843,6 +888,217 @@ async function runSessionBootstrap(
  * -> round only, never completion). Unknown children are logged only;
  * the child map is kept for later rounds. Never throws. */
 /**
+ * Provider quota snapshot for threshold warnings (F7-MP-07b/c). Only the
+ * Go monthly percent is read: the free allowance is not in the limits
+ * payload and context-fill % is not quota (NAS probe, verified
+ * 2026-12-06), so neither may feed a warning.
+ */
+export interface UsageQuotaLimits {
+  /** The provider-reported Go quota percent (go.monthly.percent). */
+  readonly goMonthlyPercent?: number | undefined;
+}
+
+/**
+ * In-memory per-session usage map (dispatch-cy0 piece 3, F7-MP-07a). Fed
+ * by the `session.usage.updated` (ephemeral/frequent) and
+ * `session.usage.recorded` (durable) host events; read at board/statusline
+ * assembly for the CURRENT session only. Plugin-owned; the adapter may
+ * supply its own instance via the bindings (same live-only-default pattern
+ * as the backup notice log).
+ */
+export class SessionUsageStore {
+  private readonly sessions = new Map<
+    string,
+    { tokens: SessionUsageTokens; cost?: number; costAvailable: boolean; updatedAt: string }
+  >();
+
+  /** Record the latest usage for a session (overwrite — the newest event wins). */
+  recordUsage(sessionID: string, tokens: SessionUsageTokens, cost?: number): void {
+    this.sessions.set(sessionID, {
+      tokens: {
+        input: tokens.input,
+        output: tokens.output,
+        reasoning: tokens.reasoning,
+        cache: { read: tokens.cache.read, write: tokens.cache.write },
+      },
+      ...(cost === undefined ? {} : { cost }),
+      costAvailable: cost !== undefined,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  /** Current tracked usage for a session; undefined when untracked. */
+  usageFor(sessionID: string): SessionUsage | undefined {
+    const record = this.sessions.get(sessionID);
+    if (record === undefined) return undefined;
+    return {
+      tokens: record.tokens,
+      ...(record.cost === undefined ? {} : { cost: record.cost }),
+      costAvailable: record.costAvailable,
+    };
+  }
+
+  /** Tracked session count (introspection for tests). */
+  get size(): number {
+    return this.sessions.size;
+  }
+}
+
+/**
+ * Resolve the configured quota-warning threshold (F7-MP-07c): a finite
+ * non-negative number, else undefined (no threshold configured means NO
+ * warning fires — documented, never a default).
+ */
+export function resolveUsageWarnPercent(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return value;
+}
+
+/**
+ * Resolve the configured cost ceiling (F7-MP-08/BQ3): a finite
+ * non-negative USD number, else undefined (no ceiling means no check).
+ */
+export function resolveCostCeilingUsd(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return undefined;
+  return value;
+}
+
+/**
+ * Validate the provider usage payload (the NAS-probe verified surface:
+ * tokens {input, output, reasoning, cache:{read, write}} plus cost). Only
+ * finite numbers count — a malformed payload is ignored, never zero-filled
+ * (zero-filling would fabricate a signal). Cost is present-or-absent: a
+ * present number (including 0) is the provider's signal; an absent cost is
+ * "cost unavailable".
+ */
+function parseUsagePayload(
+  data: Record<string, unknown>,
+): { tokens: SessionUsageTokens; cost?: number } | undefined {
+  const raw = data["tokens"];
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const tokens = raw as Record<string, unknown>;
+  const finite = (value: unknown): number | undefined =>
+    typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  const input = finite(tokens["input"]);
+  const output = finite(tokens["output"]);
+  const reasoning = finite(tokens["reasoning"]);
+  const cacheRaw = tokens["cache"];
+  const cache =
+    typeof cacheRaw === "object" && cacheRaw !== null && !Array.isArray(cacheRaw)
+      ? (cacheRaw as Record<string, unknown>)
+      : undefined;
+  const read = cache === undefined ? undefined : finite(cache["read"]);
+  const write = cache === undefined ? undefined : finite(cache["write"]);
+  if (
+    input === undefined ||
+    output === undefined ||
+    reasoning === undefined ||
+    read === undefined ||
+    write === undefined
+  ) {
+    return undefined;
+  }
+  const cost = finite(data["cost"]);
+  return {
+    tokens: { input, output, reasoning, cache: { read, write } },
+    ...(cost === undefined ? {} : { cost }),
+  };
+}
+
+/**
+ * F7 usage tracking (dispatch-cy0 piece 3, F7-MP-07a/08): record the
+ * provider usage signal per session, then disclose-and-escalate a
+ * cost-ceiling breach the FIRST time the tracked cost exceeds the
+ * configured ceiling (edge-triggered — the log line is the escalation).
+ * Never throws; malformed payloads log usage.ignored and skip.
+ */
+function handleUsageEvent(
+  data: Record<string, unknown>,
+  services: DispatchServiceBindings | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): void {
+  try {
+    const store = services?.usage;
+    if (store === undefined) {
+      log("host.capability.missing", { capability: "usage" });
+      return;
+    }
+    const sessionID = stringData(data, "sessionID", "sessionId");
+    if (sessionID === undefined) {
+      log("usage.ignored", { reason: "USAGE-NO-SESSION-ID" });
+      return;
+    }
+    const parsed = parseUsagePayload(data);
+    if (parsed === undefined) {
+      log("usage.ignored", { sessionID, reason: "USAGE-MALFORMED" });
+      return;
+    }
+    const ceiling = resolveCostCeilingUsd(services?.costCeilingUsd);
+    const previous = store.usageFor(sessionID);
+    const previouslyBreached =
+      checkCostCeiling(previous?.cost, previous?.costAvailable ?? false, ceiling) !== null;
+    store.recordUsage(sessionID, parsed.tokens, parsed.cost);
+    const breach = checkCostCeiling(parsed.cost, parsed.cost !== undefined, ceiling);
+    if (breach !== null && !previouslyBreached) {
+      log("usage.ceiling-breached", { sessionID, cost: breach.cost, ceiling: breach.ceiling });
+    }
+  } catch {
+    /* never throw from the plugin */
+  }
+}
+
+/**
+ * Read the cached provider quota snapshot at assembly time (no timers).
+ * An absent capability, a throwing capability, or a snapshot without a
+ * finite percent all read as "no provider signal" — never fabricated.
+ */
+function readQuotaPercent(
+  services: DispatchServiceBindings | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): number | undefined {
+  const limits = services?.usageLimits;
+  if (typeof limits !== "function") return undefined;
+  try {
+    const snapshot = limits();
+    const percent = snapshot?.goMonthlyPercent;
+    return typeof percent === "number" && Number.isFinite(percent) ? percent : undefined;
+  } catch (err) {
+    log("usage.limits.unresolved", { reason: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
+/**
+ * Assemble the F7 disclosure for the current session (dispatch-cy0 piece
+ * 3): tracked usage when present, the provider-signaled threshold warning
+ * when a configured threshold is crossed, the ceiling-breach flag when a
+ * configured ceiling is exceeded. Returns undefined when nothing is
+ * tracked and nothing fires — the renderers disclose that absence.
+ */
+function assembleUsageDisclosure(
+  sessionID: string | undefined,
+  services: DispatchServiceBindings | undefined,
+  log: (kind: string, data: Record<string, unknown>) => void,
+): SessionUsageDisclosure | undefined {
+  const usage = sessionID === undefined ? undefined : services?.usage?.usageFor(sessionID);
+  const warning = evaluateQuotaWarning(
+    readQuotaPercent(services, log),
+    resolveUsageWarnPercent(services?.usageWarnPercent),
+  );
+  const breach = checkCostCeiling(
+    usage?.cost,
+    usage?.costAvailable ?? false,
+    resolveCostCeilingUsd(services?.costCeilingUsd),
+  );
+  if (usage === undefined && warning === null && breach === null) return undefined;
+  return {
+    ...(usage === undefined ? {} : { usage }),
+    quotaWarning: warning,
+    ceilingBreach: breach,
+  };
+}
+
+/**
  * F7 trigger-detection wiring (dispatch-cy0 piece 2 — the Nas-probe signal
  * mapping, verified 2026-12-06). The durable `session.execution.failed`
  * event carries `{sessionID, error: StructuredError}`; the error type maps
@@ -892,7 +1148,10 @@ function handleExecutionFailed(
     const signal =
       typeof errorType === "string" && errorType.length > 0 ? errorType : "unknown";
     const triggerClass = mapErrorTypeToTrigger(signal);
-    const preset = services?.modelPreset ?? "personal";
+    // Piece-2 review rider b: the adapter-owned preset is validated at
+    // the binding (the setup logs a malformed value once) — the tool
+    // layer re-resolves defensively via resolveModelPreset.
+    const preset = resolveModelPreset(services?.modelPreset);
     const model =
       intent.envelope.model ??
       (preset === "none" ? undefined : MODEL_PRESETS[preset].assignment[intent.seat]);
@@ -959,6 +1218,12 @@ async function handleHostSessionEvent(
   try {
     if (event.type === "session.created") {
       await runSessionBootstrap(event.data ?? {}, ctx, log);
+    }
+    // F7 usage signals (dispatch-cy0 piece 3): tracked independent of
+    // the delegation lifecycle — no intent lookup, no getSession consult.
+    if (event.type === "session.usage.updated" || event.type === "session.usage.recorded") {
+      handleUsageEvent(event.data ?? {}, services, log);
+      return;
     }
     const delegation = services?.delegation;
     if (delegation === undefined) {
@@ -1089,7 +1354,7 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     beads: services?.beads,
     council: services?.council,
     sdd: services?.sdd,
-    modelPreset: services?.modelPreset ?? "personal",
+    modelPreset: resolveModelPreset(services?.modelPreset),
     backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
   };
 }
@@ -1119,11 +1384,26 @@ export async function setupDispatchPlugin(
 
   log("setup", { version: ctx.appVersion, seats: DISPATCH_SEATS.map((s) => s.id) });
 
+  // Piece-2 review rider b: the adapter-owned preset is untrusted input —
+  // validate once at the binding; a malformed value reads as the personal
+  // default with the downgrade logged (never a silent swallow).
+  if (services?.modelPreset !== undefined && !isModelPresetId(services.modelPreset)) {
+    log("model.preset.invalid", { received: services.modelPreset, resolved: "personal" });
+  }
+
+  // Piece 3: the usage store is plugin-owned memory — normalize once per
+  // setup so every handler shares one map (absent spins a live-only one,
+  // same pattern as the backup notice log).
+  const bound: DispatchServiceBindings | undefined =
+    services === undefined || services.usage !== undefined
+      ? services
+      : { ...services, usage: new SessionUsageStore() };
+
   if (typeof ctx.registerTools === "function") {
     try {
       let toolIds: string[] = [];
       await ctx.registerTools((editor) => {
-        toolIds = registerDispatchTools(editor, dispatchToolServices(services));
+        toolIds = registerDispatchTools(editor, dispatchToolServices(bound));
       });
       log("tools.registered", { tools: toolIds });
     } catch (err) {
@@ -1183,9 +1463,9 @@ export async function setupDispatchPlugin(
       }
     }
     if (event.tool === DISPATCH_SUBAGENT_TOOL) {
-      enforceSubagentIdentity(event, services?.delegation, log);
+      enforceSubagentIdentity(event, bound?.delegation, log);
     }
-    routeServiceToolCall(event, services, log);
+    routeServiceToolCall(event, bound, log);
     try {
       log("tool.execute.before.seen", { tool: event.tool });
     } catch {
@@ -1197,7 +1477,7 @@ export async function setupDispatchPlugin(
     await ctx.onToolExecuteAfter((event) => {
       try {
         if (event.tool === DISPATCH_SUBAGENT_TOOL) {
-          linkSubagentResult(event, services?.delegation, log);
+          linkSubagentResult(event, bound?.delegation, log);
         }
       } catch {
         /* never throw from the plugin */
@@ -1210,7 +1490,7 @@ export async function setupDispatchPlugin(
 
   if (typeof ctx.onHostEvent === "function") {
     await ctx.onHostEvent([...DISPATCH_HOST_EVENT_TYPES], (event) => {
-      void handleHostSessionEvent(event, services, ctx, log);
+      void handleHostSessionEvent(event, bound, ctx, log);
     });
     log("host.events.registered", { types: DISPATCH_HOST_EVENT_TYPES });
   } else {

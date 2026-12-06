@@ -190,3 +190,97 @@ outcome was the wrong dependency).
 Verification: `npm test` 2137 pass / 0 fail (2125 baseline + 12 new);
 `npx tsc --noEmit` clean; `node --check` on the four built v2 modules
 clean. No commit, no deploy. Awaiting Horowitz review.
+
+## Piece 2 commit + deploy (2026-12-06)
+
+- Commit `6b79ec9` — exactly the 6-file touch set (3 src + 2 tests +
+  force-added progress.md); AGENTS.md, .beads/interactions.jsonl, all
+  other .tgo files, and untracked .cortexkit/ excluded. No push.
+- Gates at commit: `npm test` 2137 pass / 0 fail; `npx tsc --noEmit` clean.
+- Doc fix folded in before commit (review nit): piece-2 decision 3 now
+  states execution.failed no longer consults getSession; a failed event
+  for an unresolvable session marks the crash (durable provider event is
+  the failure evidence; a stale persisted outcome was the wrong
+  dependency).
+- Deploy to dispatch-live-244 (port 49378): `npm run build` clean
+  (postbuild closure 9 files + deps/v2 link resolve-check pass);
+  `diff -r dist/v2 deps/dispatch-dist` identical; 9-file closure diffs
+  identical at deps/ root; `node --check` adapter clean; service
+  restarted (old PID 23585 -> new PID 26937 LISTEN); poll gate
+  `api plugin.list` 106 total / 0 failed, dispatch active (first poll
+  empty per startup race, pass on iter 2).
+- ACTIVATION: this deploy turns on the execution.failed detection wiring
+  + the notice-log persistence — service loads clean post-restart
+  (deployed plugin.js carries handleExecutionFailed; agents.js carries
+  the snapshot/restore/merge persistence).
+
+## Piece 3 — F7 disclosure surface (F7-MP-07/08) + piece-2 review riders (2026-12-06)
+
+Scope per spec, NAS-probe facts as the usage surface (verified 2026-12-06).
+
+### Probe outcome (recorded decision)
+
+- The plugin ctx (`DispatchHostContext`) exposes NO usage/limits API:
+  no `data.location`, no `usage.limits`, no `ctx.session` data accessor.
+  The GUI-plugin `data.location.usage.limits(location)` surface is
+  host-side only and unreachable from this ctx. Consequence: in
+  production the percent-based threshold warnings (F7-MP-07b/c) degrade
+  to the typed-failure signals only (piece-2 `model.unavailable`
+  exhaustion events); the percent path waits.
+- A forward-compatible hook exists: optional `usageLimits` adapter
+  capability (`() => { goMonthlyPercent? } | undefined`), read at
+  board/statusline assembly only (no timers). Absent/throwing/no-percent
+  all read as "no provider signal" — never fabricated. Only
+  go.monthly.percent feeds the warning (the free allowance is not in the
+  limits payload; context-fill % is not quota — per the probe facts).
+  VERIFIED against the live bridge (dispatch-live-244
+  deps/dispatch-adapter/index.js): the adapter's ctx surface is
+  tool/shell/session/permission/event/options/location/app only — no data
+  API, no fetch, no limits endpoint; its `onHostEvent` is an unfiltered
+  `ctx.event.subscribe` passthrough, so the two new usage subscriptions
+  flow to the host (and stay empty, disclosed, if the host never emits
+  them).
+
+### Touch set (piece 3)
+
+- `src/v2/tracker.ts` — `SessionUsage` (+tokens/cache shapes), `UsageDisclosure`,
+  `formatUsageLine` (tokens+cost / tokens-only / "usage unavailable"),
+  `evaluateQuotaWarning` + `checkCostCeiling` (pure, null = no fire),
+  `QuotaWarning` / `CostCeilingBreach`; `buildStatusline`/`buildBoard`
+  gain optional trailing params (existing callers unchanged).
+- `src/v2/plugin.ts` — `SessionUsageStore` (per-session in-memory map),
+  `UsageQuotaLimits`, `resolveUsageWarnPercent` / `resolveCostCeilingUsd`
+  (finite non-negative else absent — no invented defaults); bindings gain
+  `usage`, `usageLimits`, `usageWarnPercent`, `costCeilingUsd`; subscribes
+  to `session.usage.updated`/`session.usage.recorded`; record-time
+  edge-triggered `usage.ceiling-breached` escalation; assembly-time
+  disclosure via `assembleUsageDisclosure` (current session = the calling
+  session); preset validated via `resolveModelPreset` (setup logs
+  `model.preset.invalid` once on malformed).
+- `src/v2/agents.ts` — `isModelPresetId` + `resolveModelPreset`
+  (untrusted-input posture: malformed reads as `personal`).
+- `src/v2/tools.ts` — rider a: backup + present-but-malformed repair
+  refuses `DELEG-BAD-REQUEST` (well-formed composition stays
+  `DELEG-BACKUP-BAD-REQUEST`); rider c: `DELEG-BACKUP-NO-NOTICE` carries
+  `detail: <log refusal reason>`; `registerDispatchTools` resolves the
+  preset at the binding.
+- `src/tests/dispatch-cy0-disclosure.test.ts` — 29 tests (line ×4,
+  builders ×3, thresholds ×3, ceiling ×3, preset kernel ×1, plugin
+  tracking ×5, assembly warnings ×3, breach ×3, riders ×4).
+- `src/tests/v2-service-binding.test.ts`, `src/tests/v2-plugin-load.test.ts` —
+  subscribed-event lists gain the two usage types (the specified
+  subscription, not a weakening).
+
+### Decisions
+
+1. Edge-triggered breach log (first crossing only) + level-triggered
+   board flag: repeat high-cost events do not re-log.
+2. Present-zero cost renders `cost:$0` (the provider's signal shown
+   as-is); absent cost renders "cost unavailable".
+3. Rate of `session.usage.updated` is absorbed by overwrite (newest wins);
+   no per-event log lines (the decision log is not a usage firehose).
+4. Rider b chose default-personal + logged warning (not refuse): the
+   backup path stays available under a recorded downgrade.
+
+Verification: `npm test` 2166 pass / 0 fail (2137 baseline + 29 new);
+`npx tsc --noEmit` clean. No commit, no deploy. Awaiting Horowitz review.

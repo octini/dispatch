@@ -355,6 +355,8 @@ describe("dispatch-xym WIRING: tools register when the host supports them", () =
       "session.execution.succeeded",
       "session.execution.failed",
       "session.execution.interrupted",
+      "session.usage.updated",
+      "session.usage.recorded",
     ]);
   });
 

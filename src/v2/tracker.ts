@@ -67,6 +67,11 @@ export interface Statusline {
   readonly openCount: number;
   readonly nextReady: TrackerIssue | null;
   readonly lastRefreshed: string;
+  /** Current-session usage (F7-MP-07a): null when untracked — the
+   * absence is disclosed via usageLine, never estimated. */
+  readonly usage: SessionUsage | null;
+  /** Rendered usage line; "usage unavailable" when untracked. */
+  readonly usageLine: string;
 }
 
 /** Next-ready selection: first in `bd ready` order; equal rank breaks by age, oldest first. */
@@ -80,11 +85,23 @@ export function pickNextReady(ready: readonly TrackerIssue[]): TrackerIssue | nu
   return ranked[0] ?? null;
 }
 
-/** Build the slim statusline presence from the current store snapshot. */
-export function buildStatusline(issues: readonly TrackerIssue[], lastRefreshed: string): Statusline {
+/** Build the slim statusline presence from the current store snapshot.
+ * The optional usage is the CURRENT session only (F7-MP-07a); absent
+ * usage renders the disclosed absence, never an estimate. */
+export function buildStatusline(
+  issues: readonly TrackerIssue[],
+  lastRefreshed: string,
+  usage?: SessionUsage | undefined,
+): Statusline {
   const open = issues.filter((issue) => issue.status !== "closed");
   const ready = issues.filter((issue) => issue.status === "ready");
-  return Object.freeze({ openCount: open.length, nextReady: pickNextReady(ready), lastRefreshed });
+  return Object.freeze({
+    openCount: open.length,
+    nextReady: pickNextReady(ready),
+    lastRefreshed,
+    usage: usage ?? null,
+    usageLine: formatUsageLine(usage),
+  });
 }
 
 // ------------------------------------------------------ BOARD CONTENTS (02) --
@@ -105,16 +122,31 @@ export interface Board {
   readonly blocked: readonly TrackerIssue[];
   readonly current: BoardCurrent | null;
   readonly lastRefreshed: string;
+  /** Current-session usage (F7-MP-07a); null when untracked. */
+  readonly usage: SessionUsage | null;
+  /** Rendered usage line; "usage unavailable" when untracked. */
+  readonly usageLine: string;
+  /** Provider-signaled quota pressure at/over the configured threshold
+   * (F7-MP-07b); null when no provider signal, no threshold, or no
+   * crossing — never fabricated. */
+  readonly quotaWarning: QuotaWarning | null;
+  /** Cost-ceiling breach (F7-MP-08/BQ3); null when no ceiling, no cost
+   * signal, or under the ceiling. */
+  readonly ceilingBreach: CostCeilingBreach | null;
 }
 
 export const EMPTY_STORE_TEXT = "no issues" as const;
 
-/** Build the lean v1 board. Zero current tasks means no highlight, not an error. */
+/** Build the lean v1 board. Zero current tasks means no highlight, not an error.
+ * The optional disclosure carries the CURRENT session usage plus the
+ * provider-signaled quota warning and the cost-ceiling breach (F7-MP-07/08);
+ * an absent disclosure renders the disclosed absence on every field. */
 export function buildBoard(
   issues: readonly TrackerIssue[],
   currentId: string | null,
   progressFile: string | null,
   lastRefreshed: string,
+  disclosure?: SessionUsageDisclosure | undefined,
 ): Board {
   const current =
     currentId === null
@@ -131,7 +163,107 @@ export function buildBoard(
     blocked: Object.freeze(issues.filter((issue) => issue.status === "blocked")),
     current,
     lastRefreshed,
+    usage: disclosure?.usage ?? null,
+    usageLine: formatUsageLine(disclosure?.usage),
+    quotaWarning: disclosure?.quotaWarning ?? null,
+    ceilingBreach: disclosure?.ceilingBreach ?? null,
   });
+}
+
+// --------------------------------------- F7 DISCLOSURE SURFACE (07/08) --
+
+// F7-MP-07/08 — QUOTA/USAGE DISCLOSURE SURFACE (dispatch-cy0 piece 3).
+// The running usage line covers the CURRENT session only; cross-session
+// totals accumulate in the task record, never here. Every rule below
+// never fabricates a provider signal: no usage data means the absence is
+// disclosed ("usage unavailable"), no cost signal means tokens-only or
+// "cost unavailable", no limits signal means no threshold warning, and no
+// configured ceiling means no ceiling check. Threshold values are caller
+// configuration (never invented here); quota pressure alone never
+// dispatches anything (F7-MP-08 no-auto-switch — the named backup with
+// notice is the only substitution path).
+
+/** Token counts for one session (the NAS-probe verified usage surface:
+ * SessionV2Info cost/tokens + session.usage.recorded/updated events). */
+export interface SessionUsageTokens {
+  readonly input: number;
+  readonly output: number;
+  readonly reasoning: number;
+  readonly cache: {
+    readonly read: number;
+    readonly write: number;
+  };
+}
+
+/** Current-session usage: token counts plus the provider cost signal when
+ * the provider emits one. `costAvailable` is false when the provider emits
+ * no cost signal (Go subscription models may report 0 cost locally) — the
+ * line then shows tokens-only or "cost unavailable", never a fabrication. */
+export interface SessionUsage {
+  readonly tokens: SessionUsageTokens;
+  readonly cost?: number;
+  readonly costAvailable: boolean;
+}
+
+/** Provider-signaled quota pressure at/over the configured threshold. */
+export interface QuotaWarning {
+  readonly percent: number;
+  readonly threshold: number;
+}
+
+/** Cost-ceiling breach (disclose-and-escalate per BQ3, never a silent drop). */
+export interface CostCeilingBreach {
+  readonly cost: number;
+  readonly ceiling: number;
+}
+
+/** The disclosure bundle carried by the board (F7-MP-07/08). */
+export interface SessionUsageDisclosure {
+  readonly usage?: SessionUsage | undefined;
+  readonly quotaWarning?: QuotaWarning | null | undefined;
+  readonly ceilingBreach?: CostCeilingBreach | null | undefined;
+}
+
+/** Render the running usage line. Absent usage discloses its absence;
+ * absent cost discloses tokens-only — never an estimate, never a
+ * fabricated zero. */
+export function formatUsageLine(usage: SessionUsage | undefined | null): string {
+  if (usage === undefined || usage === null) return "usage unavailable";
+  const tokens = usage.tokens;
+  const line =
+    `tokens in:${tokens.input} out:${tokens.output} ` +
+    `reasoning:${tokens.reasoning} cache:${tokens.cache.read}/${tokens.cache.write}`;
+  if (usage.costAvailable && typeof usage.cost === "number") {
+    return `${line} cost:$${usage.cost}`;
+  }
+  return `${line} (cost unavailable)`;
+}
+
+/** Threshold warning (F7-MP-07b/c): fires ONLY when a provider-reported
+ * percent meets the configured threshold. No limits data or no configured
+ * threshold means no warning — the absence stays absent, never estimated. */
+export function evaluateQuotaWarning(
+  percent: number | undefined,
+  threshold: number | undefined,
+): QuotaWarning | null {
+  if (typeof percent !== "number" || typeof threshold !== "number") return null;
+  if (!Number.isFinite(percent) || !Number.isFinite(threshold)) return null;
+  if (percent < threshold) return null;
+  return Object.freeze({ percent, threshold });
+}
+
+/** Cost-ceiling breach check (F7-MP-08/BQ3): fires ONLY when a tracked
+ * cost signal exceeds a configured ceiling. No ceiling means no check; no
+ * cost signal means no breach — never a silent drop, no auto-switching. */
+export function checkCostCeiling(
+  cost: number | undefined,
+  costAvailable: boolean,
+  ceiling: number | undefined,
+): CostCeilingBreach | null {
+  if (typeof ceiling !== "number" || !Number.isFinite(ceiling)) return null;
+  if (!costAvailable || typeof cost !== "number" || !Number.isFinite(cost)) return null;
+  if (cost <= ceiling) return null;
+  return Object.freeze({ cost, ceiling });
 }
 
 /** The empty store renders its disclosed state, never an error. */

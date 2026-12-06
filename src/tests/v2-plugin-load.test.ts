@@ -323,6 +323,8 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
       "session.execution.succeeded",
       "session.execution.failed",
       "session.execution.interrupted",
+      "session.usage.updated",
+      "session.usage.recorded",
     ]);
     const kinds = lines.map((l) => (JSON.parse(l) as { kind: string }).kind);
     assert.ok(kinds.includes("tools.registered"));
