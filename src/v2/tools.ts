@@ -33,6 +33,7 @@ import {
   decideTrigger,
   type CouncilRegistry,
 } from "./review.js";
+import { validateClaimFindingsSection } from "./claims-detector.js";
 import {
   type AuthorizationProvenance,
   type AutoParkInput,
@@ -1040,6 +1041,14 @@ function isCouncilRunRecord(value: unknown): value is Parameters<CouncilRegistry
   if (trigger !== "designated" && trigger !== "on-demand" && trigger !== "routine") return false;
   const packet = run["packet"];
   if (typeof packet !== "object" || packet === null) return false;
+  // F15-RD-05: the packet assembly carries the detector's pass — an absent
+  // or malformed claimFindings section refuses at the boundary (never a
+  // silent unsectioned record).
+  if (
+    validateClaimFindingsSection((packet as Record<string, unknown>)["claimFindings"]).length > 0
+  ) {
+    return false;
+  }
   const returns = run["returns"];
   if (!Array.isArray(returns)) return false;
   // Exactly-3 at the tool boundary (dispatch-607B): the schema's
@@ -1095,7 +1104,8 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
       "Decide a council trigger and/or record a council run through the review kernel. " +
       "trigger: {designatedClass:boolean, onDemandRequested:boolean}. " +
       "run: {caseId:string, artifactRevision:string, trigger:designated/on-demand/routine, " +
-      "packet:{caseId:string, artifactRevision:string, frozen:true, hasRawTranscript:false, truncated:boolean}, " +
+      "packet:{caseId:string, artifactRevision:string, frozen:true, hasRawTranscript:false, truncated:boolean, " +
+      "claimFindings:{findings:[{claim:string, position:number, classification:link/file:line/user/none, disclosure?:string}], detectorVersion:string}} (REQUIRED — the detector's pass on the artifact, present even when empty; absence refuses), " +
       "returns:[{lens:risk/quality/structure, vote:pass/block/insufficient-evidence, " +
       "dissent?:string, findings:[{id:string, severity:info/concern/safety, text:string}]}], " +
       "verdict:{verdict:pass/block/no-verdict, reason:string, dissent?:string, findings:[...]}, " +
@@ -1132,13 +1142,57 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
             trigger: { type: "string", enum: ["designated", "on-demand", "routine"] },
             packet: {
               type: "object",
-              required: ["caseId", "artifactRevision", "frozen", "hasRawTranscript", "truncated"],
+              required: [
+                "caseId",
+                "artifactRevision",
+                "frozen",
+                "hasRawTranscript",
+                "truncated",
+                "claimFindings",
+              ],
               properties: {
                 caseId: { type: "string" },
                 artifactRevision: { type: "string" },
                 frozen: { type: "boolean", enum: [true] },
                 hasRawTranscript: { type: "boolean", enum: [false] },
                 truncated: { type: "boolean" },
+                claimFindings: {
+                  type: "object",
+                  required: ["findings", "detectorVersion"],
+                  properties: {
+                    findings: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        required: ["claim", "position", "classification", "categories"],
+                        properties: {
+                          claim: { type: "string" },
+                          position: { type: "number" },
+                          classification: {
+                            type: "string",
+                            enum: ["source-link", "file:line", "user-instruction", "none"],
+                          },
+                          categories: {
+                            type: "array",
+                            items: {
+                              type: "string",
+                              enum: [
+                                "versions",
+                                "prices",
+                                "apis",
+                                "library-behavior",
+                                "standards",
+                                "release-dates",
+                              ],
+                            },
+                          },
+                          disclosure: { type: "string" },
+                        },
+                      },
+                    },
+                    detectorVersion: { type: "string" },
+                  },
+                },
               },
             },
             returns: {

@@ -15,6 +15,13 @@
 
 import type { SeatId } from "./seats.js";
 import { validateWaiverAuthority, type WaiverRequest } from "./sdd.js";
+import {
+  claimReportEntries,
+  claimsBlockReview,
+  validateClaimFindingsSection,
+  type ClaimFindingsSection,
+  type ClaimRuleRegistry,
+} from "./claims-detector.js";
 
 /** Fixed per-review lens roster (F16-RC-01): risk, quality, structure. */
 export type LensId = "risk" | "quality" | "structure";
@@ -46,6 +53,11 @@ export interface LensPacket {
   readonly hasRawTranscript: boolean;
   /** Bounded packets are marked; lenses may answer insufficient-evidence. */
   readonly truncated: boolean;
+  /** F15-RD-05: the detector's pass on the artifact under review. The
+   * Expert verifies COLD against these inputs; the section is present even
+   * when empty — an absent section refuses (the packet must carry the
+   * detector's pass, never assume it). */
+  readonly claimFindings: ClaimFindingsSection;
 }
 
 /** Evidence kind (F3-SD-09): machine = executed checks, model = Expert
@@ -197,6 +209,18 @@ export function synthesizeCouncil(
   if (!packet.frozen || packet.hasRawTranscript) {
     return { verdict: "no-verdict", reason: "COUNCIL-PACKET-REFUSED", dissent: undefined, findings: [] };
   }
+  const claimSectionErrors = validateClaimFindingsSection(packet.claimFindings);
+  if (claimSectionErrors.length > 0) {
+    // Absent refuses as MISSING; a malformed (not missing) section is
+    // mislabeled by MISSING — it refuses as BAD instead.
+    const malformed = claimSectionErrors.includes("CLAIM-FINDINGS-BAD");
+    return {
+      verdict: "no-verdict",
+      reason: malformed ? "COUNCIL-CLAIM-FINDINGS-BAD" : "COUNCIL-CLAIM-FINDINGS-MISSING",
+      dissent: undefined,
+      findings: [],
+    };
+  }
   if (returns.length !== 3) {
     return { verdict: "no-verdict", reason: "COUNCIL-LENS-MISSING", dissent: undefined, findings: [] };
   }
@@ -210,13 +234,17 @@ export function synthesizeCouncil(
   const blocks = returns.filter((r) => r.vote === "block");
   const passes = returns.filter((r) => r.vote === "pass");
   const findings = returns.flatMap((r) => r.findings);
+  // F15-RD-05: the cold-read findings join the report beside the lens
+  // findings (never trapped in one line). An empty detector pass merges
+  // nothing, so claim-free reviews read exactly as before.
+  const claimEntries = claimReportEntries(packet.claimFindings.findings);
   if (blocks.length >= 2) {
     const minority = passes[0];
     return {
       verdict: "block",
       reason: "COUNCIL-MAJORITY-BLOCK",
       dissent: minority?.dissent,
-      findings,
+      findings: [...findings, ...claimEntries],
     };
   }
   if (passes.length >= 2) {
@@ -225,10 +253,22 @@ export function synthesizeCouncil(
       verdict: "pass",
       reason: "COUNCIL-MAJORITY-PASS",
       dissent: minority?.dissent,
-      findings,
+      findings: [...findings, ...claimEntries],
     };
   }
   return { verdict: "no-verdict", reason: "COUNCIL-NO-MAJORITY", dissent: undefined, findings: [] };
+}
+
+/**
+ * Cold-read blocking consult (F15-RD-05/06): the packet's claim findings
+ * against the promotion registry. A blocking-level rule's findings block
+ * the review; everything else is report-only (never a block).
+ */
+export function packetClaimsBlockReview(
+  packet: LensPacket,
+  registry: ClaimRuleRegistry,
+): { blocking: boolean; reason: string; ruleIds: string[] } {
+  return claimsBlockReview(packet.claimFindings.findings, registry);
 }
 
 /**
@@ -391,6 +431,14 @@ export class CouncilRegistry {
     // record time would judge what the registry must only carry.
     if (!run.packet.frozen || run.packet.hasRawTranscript) {
       return { recorded: false, reason: "COUNCIL-PACKET-REFUSED" };
+    }
+    const claimSectionErrors = validateClaimFindingsSection(run.packet.claimFindings);
+    if (claimSectionErrors.length > 0) {
+      const malformed = claimSectionErrors.includes("CLAIM-FINDINGS-BAD");
+      return {
+        recorded: false,
+        reason: malformed ? "COUNCIL-CLAIM-FINDINGS-BAD" : "COUNCIL-CLAIM-FINDINGS-MISSING",
+      };
     }
     if (run.returns.length !== 3) return { recorded: false, reason: "COUNCIL-LENS-MISSING" };
     // Duplicate-lens re-check (dispatch-607 follow-up): the tally invariant

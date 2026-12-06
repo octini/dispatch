@@ -12,6 +12,7 @@
 // gate, then seat filter, then budget check, then trim in priority order.
 
 import type { SeatId } from "./seats.js";
+import { classifyAttribution, looksLikeClaim, splitSentences } from "./claims-detector.js";
 
 // ------------------------------------------------------- ROSTER (F8-PS-01) --
 
@@ -280,6 +281,37 @@ export function assertInsideArtifact(channel: "plugin-artifact" | "separate-chan
 }
 
 // ----------------------------------------------- CLAIM DISCIPLINE (F8-PS-13) --
+
+// F15-RD-02 build-time twin: the skill-admission build check. Procedures
+// pass as static text; claim-bearing skill text must carry a RETRIEVED
+// SOURCE LINK — unsourced skill text REFUSES at build time (preventive
+// surface), while the runtime stays detective-first (report-only until
+// promotion). DECISION (review round 1): the build bar is the F10-WR-09
+// stamp class (a retrieved source), not any attribution — a claim sourced
+// only by file:line or user attribution REFUSES here (the same refusal
+// class as unattributed), matching the source-link-only reference checks
+// (Pi-era checkSkillText; checkSkillClaims below). A code reference is not
+// a retrieved source. The skill bodies are placeholders until F8; this gate
+// exists now so F8 consumes it at admission (no second implementation).
+export function gateSkillTextAdmission(skillText: string): {
+  readonly admitted: boolean;
+  readonly violations: readonly string[];
+  readonly disclosure: string | null;
+} {
+  const violations: string[] = [];
+  for (const sentence of splitSentences(skillText)) {
+    if (looksLikeClaim(sentence) && classifyAttribution(sentence) !== "source-link") {
+      violations.push(`unsourced claim: ${sentence}`);
+    }
+  }
+  if (violations.length === 0) return { admitted: true, violations: [], disclosure: null };
+  return {
+    admitted: false,
+    violations,
+    disclosure: `build check refuses skill text asserting unsourced external facts: ${violations.length} finding(s) (F15-RD-02; F8-PS-13)`,
+  };
+}
+
 
 // Skill text asserting external facts carries source links; a build check
 // flags unsourced claim-bearing text. Procedure-only text passes. The

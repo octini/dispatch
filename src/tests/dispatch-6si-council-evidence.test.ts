@@ -5,6 +5,7 @@
 // the run schema was undiscoverable live).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { CLAIM_DETECTOR_VERSION } from "../v2/claims-detector.js";
 import {
   setupDispatchPlugin,
   type ToolExecuteEvent,
@@ -29,6 +30,7 @@ function liveRun(): Record<string, unknown> {
       frozen: true,
       hasRawTranscript: false,
       truncated: false,
+      claimFindings: { findings: [], detectorVersion: CLAIM_DETECTOR_VERSION },
     },
     returns: [
       { lens: "risk", vote: "pass", findings: [] },

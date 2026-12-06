@@ -4,6 +4,7 @@
 // + F16-RC-01 … F16-RC-12. Pi-era src/ is untouched.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { CLAIM_DETECTOR_VERSION } from "../v2/claims-detector.js";
 import {
   CouncilRegistry,
   admitCouncilRun,
@@ -27,6 +28,7 @@ const PACKET: LensPacket = {
   frozen: true,
   hasRawTranscript: false,
   truncated: false,
+  claimFindings: { findings: [], detectorVersion: CLAIM_DETECTOR_VERSION },
 };
 
 function passReturn(lens: "risk" | "quality" | "structure"): LensReturn {
