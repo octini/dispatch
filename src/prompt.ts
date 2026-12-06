@@ -172,6 +172,19 @@ export interface PromptCoreResult {
   /** True only when REQUIRED content jointly exceeds the hard cap (F8-Q9). */
   refused: boolean;
   claimCount: number;
+  /** F12-WC-03 per-item cost attribution (P12-30): placeholder-token cost of
+   * each re-injection item in order [always-on layer, seat hard-rule
+   * summaries, living-spec pointer] — proves F8-Q7 prompt-core compliance
+   * per item. Present on refused builds too (attribution, not assembly). */
+  reinjectionCosts: readonly [number, number, number];
+}
+
+/** F12-WC-03 per-item cost attribution (P12-30): placeholder-token cost
+ * of each re-injection item in order. A short input pads with zero, never
+ * throws (the set is exactly three upstream). */
+export function reinjectionItemCosts(items: readonly string[]): readonly [number, number, number] {
+  const [first = "", second = "", third = ""] = items;
+  return [estimateTokens_UNVERIFIED(first), estimateTokens_UNVERIFIED(second), estimateTokens_UNVERIFIED(third)];
 }
 
 /** F12-Q3 three-item re-injection set, assembled for one seat. Never trimmed. */
@@ -187,6 +200,8 @@ export function buildReinjectionSet(seat: SeatId, livingSpecPointer: string): st
 export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
   const seat = SEATS[input.seat];
   const warnings: string[] = [];
+  const reinjectionItems = buildReinjectionSet(input.seat, input.livingSpecPointer);
+  const reinjectionCosts = reinjectionItemCosts(reinjectionItems);
 
   const requiredParts = [
     `Style core (top): ${STYLE_CORE}`,
@@ -197,7 +212,7 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
     // Dispatcher classifies every task before dispatching.
     ...(input.seat === "dispatcher" ? [`Classification guide: ${dispatcher.classificationGuide}`] : []),
     `Seat style: ${seat.styleOverlay}`,
-    ...buildReinjectionSet(input.seat, input.livingSpecPointer).map((item) => `Re-inject: ${item}`),
+    ...reinjectionItems.map((item) => `Re-inject: ${item}`),
     `Claim rule: ${CLAIM_RULE}`,
   ];
   const requiredText = requiredParts.join("\n");
@@ -215,6 +230,7 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
       warnings: [`REFUSED: required prompt core ${effectiveRequired} exceeds hard cap ${PROMPT_CORE_HARD_CAP}`],
       refused: true,
       claimCount: 1,
+      reinjectionCosts,
     };
   }
 
@@ -259,6 +275,7 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
       ],
       refused: true,
       claimCount: 1,
+      reinjectionCosts,
     };
   }
   if (exposureTokens > exposureBound * EXPOSURE_WARN_FRACTION) {
@@ -275,5 +292,6 @@ export function buildPromptCore(input: PromptCoreInput): PromptCoreResult {
     warnings,
     refused: false,
     claimCount: countOccurrences(prompt, CLAIM_RULE),
+    reinjectionCosts,
   };
 }

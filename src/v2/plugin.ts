@@ -43,14 +43,22 @@ import {
   type TriggerInput,
 } from "./review.js";
 import {
+  assertPostureA,
   checkAdmissionContract,
   gateArchivePromotion,
   resolvePosture,
   searchRecall,
   assertZeroSidecars,
+  verifyMagicAutoCompaction,
   type MemoryEntry,
   type StagedEntry,
 } from "./memory-context.js";
+import {
+  loadMagicUserConfig,
+  postureEvidenceFromConfig,
+  resolveMagicUserConfigBase,
+  type MagicConfigEnv,
+} from "./magic-config.js";
 import {
   AGPL_REVIEW_SIGNED_DEFAULT,
   assertByokCallAuth,
@@ -316,6 +324,17 @@ async function decidePermission(
 }
 
 /**
+ * Magic user-config binding for the F12-WC-01 posture assertion
+ * (dispatch-u2c Stage A): test seam for the config base/env. Absent the
+ * setup resolves the live base from `process.env` (the wrapper sets
+ * XDG_CONFIG_HOME to the live config dir).
+ */
+export interface MagicConfigBinding {
+  readonly env?: MagicConfigEnv | undefined;
+  readonly configBase?: string | undefined;
+}
+
+/**
  * Service registries bound at build (PLAN section 8, Phase-3 exit clause:
  * every exposed service has a production caller and durable effects).
  * Fields stay optional so binding lands in slices; absent registries keep
@@ -383,6 +402,11 @@ export interface DispatchServiceBindings {
   /** Configured per-session cost ceiling in USD (F7-MP-08/BQ3): no invented
    * default — absent means no ceiling check. */
   readonly costCeilingUsd?: number | undefined;
+  /** Magic user-config binding for the F12-WC-01 posture assertion
+   * (dispatch-u2c Stage A). Absent the setup resolves the live base from
+   * `process.env` (the wrapper sets XDG_CONFIG_HOME to the live config
+   * dir); tests bind a fixture base here. */
+  readonly magicConfig?: MagicConfigBinding | undefined;
 }
 
 /**
@@ -1470,6 +1494,58 @@ export async function setupDispatchPlugin(
     withUsage === undefined || withUsage.vaultPaths !== undefined
       ? withUsage
       : { ...withUsage, vaultPaths: { projectDir: workspaceRoot } };
+
+  // F12-WC-01 posture-A setup assertion (dispatch-u2c Stage A): read the
+  // standing Magic config through the dist's own path resolution and verify
+  // the posture — compaction off + historian disabled = CONFIRMED
+  // (verified:true); a mismatch or an unreadable config still ASSERTS
+  // posture-A fail-safe with the mismatch DISCLOSED (never silently accepted).
+  try {
+    const magicBase =
+      bound?.magicConfig?.configBase ??
+      resolveMagicUserConfigBase(bound?.magicConfig?.env ?? process.env);
+    const magicLoad = loadMagicUserConfig(magicBase);
+    const postureEvidence =
+      magicLoad.status === "parsed" ? postureEvidenceFromConfig(magicLoad.parsed) : null;
+    const postureAssertion = assertPostureA(
+      postureEvidence,
+      magicLoad.status === "parsed" ? null : magicLoad,
+    );
+    // Magic availability evidence: a successfully read config means the Magic
+    // user config exists (available); a read failure means availability is
+    // unproven (unavailable) — indistinguishable is not an option in the log.
+    const magicAvailable = magicLoad.status === "parsed";
+    // Threshold-verification chain (the RUN12A record): a compaction-off (or
+    // unreadable) config means Magic auto-compaction cannot fire at
+    // threshold — injected as not-observed, which maps to failed and resolves
+    // to posture-A. Under posture-A that failed verification is the EXPECTED
+    // steady state, not a new finding.
+    const postureVerification = verifyMagicAutoCompaction({ firedAtThreshold: false });
+    const postureResolved = resolvePosture(magicAvailable, postureVerification);
+    log("context.posture", {
+      posture: postureAssertion.posture,
+      hostCompaction: postureAssertion.hostCompaction,
+      magicCompaction: postureAssertion.magicCompaction,
+      verified: postureAssertion.verified,
+      observed: postureAssertion.observed,
+      disclosure: postureAssertion.disclosure,
+      magicAvailable,
+      verification: postureVerification.status,
+      resolvedPosture: postureResolved.posture,
+    });
+    if (!postureAssertion.verified) {
+      log("context.posture.mismatch", {
+        observed: postureAssertion.observed,
+        configStatus: magicLoad.status,
+        ...(magicLoad.status === "parsed" ? { configPath: magicLoad.path } : {}),
+        ...(magicLoad.status === "unparseable" ? { reason: magicLoad.reason } : {}),
+        ...(magicLoad.status === "absent" ? { searched: magicLoad.searched } : {}),
+        disclosure: postureAssertion.disclosure,
+      });
+    }
+  } catch (err) {
+    log("context.posture.refused", { reason: err instanceof Error ? err.message : String(err) });
+  }
 
   // Retrieval runtime (Stage B + revision): plugin-owned ledger memory
   // (the SessionUsageStore precedent) — the adapter may bind its own

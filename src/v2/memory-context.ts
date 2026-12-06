@@ -325,6 +325,84 @@ export const MAGIC_MEMORY_ROLE =
 
 export type MagicWritePath = "f11-admission" | "user-direct" | "automatic";
 
+// F12-WC-01 Stage-A setup assertion (dispatch-u2c): the standing-config
+// evidence resolves through the Magic predicates (compaction default ON,
+// historian default runnable). The plugin ASSERTS posture-A regardless — a
+// mismatch or an unreadable config is DISCLOSED, never silently accepted.
+// Under posture-A the failed threshold-verification is the EXPECTED steady
+// state (compaction off => Magic never fires => never both summarizing).
+export interface PostureConfigEvidence {
+  readonly compactionEnabled: boolean;
+  readonly historianDisabled: boolean;
+}
+
+export interface PostureAssertion {
+  readonly posture: CompressorPosture;
+  readonly hostCompaction: typeof HOST_COMPACTION;
+  readonly magicCompaction: "on" | "off";
+  readonly verified: boolean;
+  readonly observed: PostureConfigEvidence | null;
+  readonly disclosure: string | null;
+}
+
+/** Why no config evidence exists: an absent file vs unparseable content.
+ * The operator tells them apart from the disclosure alone. */
+export type PostureReadFailure =
+  | { readonly status: "absent"; readonly searched: readonly string[] }
+  | { readonly status: "unparseable"; readonly reason: string };
+
+/** Setup assertion: posture-A CONFIRMED only when the standing config shows
+ * compaction off AND historian disabled; every other shape (mismatch or
+ * unreadable config) still asserts posture-A fail-safe with disclosure. */
+export function assertPostureA(
+  evidence: PostureConfigEvidence | null,
+  readFailure: PostureReadFailure | null = null,
+): PostureAssertion {
+  if (evidence === null) {
+    const cause =
+      readFailure !== null && readFailure.status === "unparseable"
+        ? `Magic config unparseable (${readFailure.reason})`
+        : readFailure !== null
+          ? `Magic config absent (searched ${readFailure.searched.join(", ")})`
+          : "Magic config unreadable";
+    return {
+      posture: ACTIVE_POSTURE,
+      hostCompaction: HOST_COMPACTION,
+      magicCompaction: MAGIC_COMPACTION,
+      verified: false,
+      observed: null,
+      disclosure:
+        `posture-A fail-safe ASSERTED: ${cause} — posture-A holds regardless; the read failure is DISCLOSED, never silently accepted (F12-WC-01)`,
+    };
+  }
+  let dualViolation: string | null = null;
+  try {
+    assertSingleCompressor(true, evidence.compactionEnabled);
+  } catch (err) {
+    dualViolation = err instanceof Error ? err.message : String(err);
+  }
+  const magicCompaction = evidence.compactionEnabled ? ("on" as const) : ("off" as const);
+  if (dualViolation !== null || !evidence.historianDisabled) {
+    return {
+      posture: ACTIVE_POSTURE,
+      hostCompaction: HOST_COMPACTION,
+      magicCompaction,
+      verified: false,
+      observed: evidence,
+      disclosure:
+        `posture-A ASSERTED with MISMATCH disclosed: observed compaction.enabled=${String(evidence.compactionEnabled)} historian.disable=${String(evidence.historianDisabled)} (expected false/true); ${dualViolation ?? "historian still runnable"} (F12-WC-01)`,
+    };
+  }
+  return {
+    posture: ACTIVE_POSTURE,
+    hostCompaction: HOST_COMPACTION,
+    magicCompaction: MAGIC_COMPACTION,
+    verified: true,
+    observed: evidence,
+    disclosure: null,
+  };
+}
+
 /** Magic writes admit only via F11 staged admission or user direct writes;
  * an automatic promotion path is blocked (separate approval required). */
 export function gateMagicMemoryWrite(path: MagicWritePath): { allowed: boolean } {

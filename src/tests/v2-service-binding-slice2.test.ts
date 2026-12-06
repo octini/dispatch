@@ -6,6 +6,9 @@
 // build-binding slice 2. Pi-era src/ is untouched; the port is additive.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   setupDispatchPlugin,
   type ToolExecuteEvent,
@@ -23,6 +26,9 @@ interface Harness {
 async function harness(): Promise<Harness> {
   const lines: string[] = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
+  // Deterministic posture evidence: an absent fixture base, so the setup
+  // assertion never depends on the machine's ~/.config state (F12-WC-01).
+  const absentBase = join(mkdtempSync(join(tmpdir(), "dispatch-slice2-")), "magic-context");
   await setupDispatchPlugin(
     {
       appVersion: "test",
@@ -37,6 +43,7 @@ async function harness(): Promise<Harness> {
     },
     new MemoryGrantRegistry(),
     ROOT,
+    { magicConfig: { configBase: absentBase } },
   );
   const tool = tools[0] as (event: ToolExecuteEvent) => void;
   const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
@@ -83,8 +90,14 @@ describe("Phase-4 BINDING slice2 memory/context: admission + recall + posture + 
   it("unverified posture resolves to the native-owned fallback with disclosure", async () => {
     const h = await harness();
     call(h.tool, { contextPosture: { magicAvailable: false } });
-    assert.equal(h.data("context.posture")[0]?.["posture"], "native-owned");
-    assert.ok(typeof h.data("context.posture")[0]?.["disclosure"] === "string");
+    // [0] is the setup assertion (absent fixture → fail-safe); [1] is the
+    // ROUTED line under test — a route regression must fail here, not hide
+    // behind the setup line.
+    const lines = h.data("context.posture");
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0]?.["posture"], "native-owned");
+    assert.equal(lines[1]?.["posture"], "native-owned");
+    assert.ok(typeof lines[1]?.["disclosure"] === "string");
   });
 
   it("automatic archive promotion is refused by tag; headless sidecars refused", async () => {
