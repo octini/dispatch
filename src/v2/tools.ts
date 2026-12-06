@@ -1,4 +1,4 @@
-// Dispatch V2 host tools (OpenCode 2.3.0): the six callable tools under
+// Dispatch V2 host tools (OpenCode 2.3.0): the seven callable tools under
 // the `dispatch` namespace, backed by the existing kernels.
 //
 // Authority: dispatch-xym (production-gap audit: the port registered no
@@ -32,6 +32,23 @@ import {
   decideTrigger,
   type CouncilRegistry,
 } from "./review.js";
+import {
+  type AuthorizationProvenance,
+  type AutoParkInput,
+  type ClassVerdict,
+  type CompactSpecRecord,
+  type DeviationRecord,
+  type DimensionState,
+  type FourDimensionJustification,
+  type ImpactCheckRecord,
+  type ImpactItemNeed,
+  type MaterialityInput,
+  type ParkClass,
+  type ParkRecord,
+  type RenewalNeed,
+  type SddRegistry,
+  type TinyEligibilityInput,
+} from "./sdd.js";
 import path from "node:path";
 import { normalizeAction } from "./authority-gate.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
@@ -46,6 +63,7 @@ export const DISPATCH_TOOL_NAMES = [
   "approve",
   "bead",
   "review",
+  "sdd",
 ] as const;
 
 export type DispatchToolName = (typeof DISPATCH_TOOL_NAMES)[number];
@@ -97,6 +115,8 @@ export interface DispatchToolServices {
   readonly grants?: MemoryGrantRegistry | undefined;
   readonly beads?: BeadOperationLedger | undefined;
   readonly council?: CouncilRegistry | undefined;
+  /** SDD evidence registry backing the `dispatch_sdd` tool. */
+  readonly sdd?: SddRegistry | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -224,7 +244,10 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
   },
 };
 
-function delegateTool(delegation: DelegationRegistry | undefined): DispatchToolDefinition {
+function delegateTool(
+  delegation: DelegationRegistry | undefined,
+  sdd: SddRegistry | undefined,
+): DispatchToolDefinition {
   return {
     name: "delegate",
     description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start the child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY).",
@@ -241,10 +264,19 @@ function delegateTool(delegation: DelegationRegistry | undefined): DispatchToolD
       if (!isSeatId(input["seat"])) {
         return result({ registered: false, reason: "DELEG-BAD-SEAT" });
       }
+      // Park gate (F3-SD-04, Stage B): a parked branch refuses new
+      // delegations; independent branches proceed.
+      if (sdd !== undefined && sdd.isBranchParked(`${envelope.seat}/${envelope.taskId}`)) {
+        return result({
+          registered: false,
+          reason: "DELEG-BRANCH-PARKED",
+          delegationId: envelope.delegationId,
+        });
+      }
       if (delegation === undefined) {
         return result({ registered: false, reason: "DELEG-UNBOUND" });
       }
-      const stored = delegation.registerIntent(envelope, context.sessionID);
+      const stored = delegation.registerIntent(envelope, context.sessionID, sdd);
       if (!stored.registered) {
         return result({
           registered: false,
@@ -592,19 +624,570 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
   };
 }
 
-/** Register the six Dispatch tools on a host editor. Returns the effective
+
+/** Stage B operations on the SDD evidence registry. Caller rules bind
+ * identity from the tool context's agent — the same trust as the
+ * existing dispatcher-only checks — and the registry records the
+ * VERIFIED caller plus who/when/why provenance, never a free-text
+ * label (G2). Per-operation rules: record-deviation, park, clear-park,
+ * mark-park-escalated, record-impact-check, record-compact,
+ * promote-compact, record-authorization, complete-authorization are
+ * dispatcher-only; contest is any seat; adjudicate is expert-only;
+ * arbitrate is dispatcher-only and carries the user's direct
+ * instruction verbatim plus its kind (F2-Q6). */
+export const SDD_TOOL_OPERATIONS = [
+  "record-deviation",
+  "contest",
+  "adjudicate",
+  "arbitrate",
+  "park",
+  "clear-park",
+  "clear-park-user",
+  "mark-park-escalated",
+  "record-impact-check",
+  "record-compact",
+  "promote-compact",
+  "record-authorization",
+  "complete-authorization",
+] as const;
+
+export type SddToolOperation = (typeof SDD_TOOL_OPERATIONS)[number];
+
+function sddDenied(agent: string): DispatchToolResult {
+  return result({
+    ok: false,
+    refused: true,
+    reason: "DISPATCH-CALLER-DENIED",
+    agent,
+  });
+}
+
+/** Per-operation caller rule from the VERIFIED context agent. Unknown
+ * agents are refused everywhere — contest is any SEAT, not any string. */
+function sddCallerRefused(op: string, agent: string): DispatchToolResult | undefined {
+  if (op === "contest") {
+    if (isSeatId(agent)) return undefined;
+    return sddDenied(agent);
+  }
+  if (op === "adjudicate") {
+    if (agent === "expert") return undefined;
+    return sddDenied(agent);
+  }
+  if (agent === "dispatcher") return undefined;
+  return sddDenied(agent);
+}
+
+function booleanField(input: Record<string, unknown>, key: string): boolean | undefined {
+  const value = input[key];
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function recordField(input: Record<string, unknown>, key: string): Record<string, unknown> | undefined {
+  const value = input[key];
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return value as Record<string, unknown>;
+}
+
+function dimensionField(value: unknown): DimensionState | undefined {
+  if (value === "changed" || value === "unchanged" || value === "uncertain") return value;
+  return undefined;
+}
+
+function materialityFromInput(input: Record<string, unknown>): MaterialityInput | undefined {
+  const outcome = dimensionField(input["outcome"]);
+  const scope = dimensionField(input["scope"]);
+  const acceptance = dimensionField(input["acceptance"]);
+  const consequences = dimensionField(input["consequences"]);
+  if (
+    outcome === undefined ||
+    scope === undefined ||
+    acceptance === undefined ||
+    consequences === undefined
+  ) {
+    return undefined;
+  }
+  return { outcome, scope, acceptance, consequences };
+}
+
+function justificationFromInput(
+  input: Record<string, unknown>,
+): FourDimensionJustification | undefined {
+  const outcome = input["outcome"];
+  const scope = input["scope"];
+  const acceptance = input["acceptance"];
+  const consequences = input["consequences"];
+  if (
+    typeof outcome !== "string" ||
+    typeof scope !== "string" ||
+    typeof acceptance !== "string" ||
+    typeof consequences !== "string" ||
+    outcome.length === 0 ||
+    scope.length === 0 ||
+    acceptance.length === 0 ||
+    consequences.length === 0
+  ) {
+    return undefined;
+  }
+  return { outcome, scope, acceptance, consequences };
+}
+
+function tinyEligibilityFromInput(
+  input: Record<string, unknown>,
+): TinyEligibilityInput | undefined {
+  const boundedTouchSet = booleanField(input, "boundedTouchSet");
+  const explicitTransformation = booleanField(input, "explicitTransformation");
+  const reversibility = booleanField(input, "reversibility");
+  const deterministicVerification = booleanField(input, "deterministicVerification");
+  if (
+    boundedTouchSet === undefined ||
+    explicitTransformation === undefined ||
+    reversibility === undefined ||
+    deterministicVerification === undefined
+  ) {
+    return undefined;
+  }
+  return { boundedTouchSet, explicitTransformation, reversibility, deterministicVerification };
+}
+
+function sddBadRequest(): DispatchToolResult {
+  return result({ ok: false, reason: "SDD-BAD-REQUEST" });
+}
+
+const SDD_INPUT_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["operation"],
+  properties: {
+    operation: { type: "string", enum: [...SDD_TOOL_OPERATIONS] },
+  },
+};
+
+function sddTool(sdd: SddRegistry | undefined): DispatchToolDefinition {
+  return {
+    name: "sdd",
+    description:
+      "Record or route SDD/drift evidence through the SddRegistry. operation is one of: " +
+      "record-deviation (dispatcher-only; deviation fields + seat + classifierOutcome + materiality{outcome,scope,acceptance,consequences} + park{parkPoint,whatStaysFree,class,perCaseMaterialityJustification} when material/uncertain — the branch derives from seat/taskId; timestamps: recordedAt), " +
+      "contest (any seat; recordId, reason — caller is the verified context agent; at stamped ISO 8601 by the tool), " +
+      "adjudicate (expert-only; recordId, verdict material/nonmaterial — at stamped by the tool), " +
+      "arbitrate (dispatcher-only; recordId, verdict, provenanceKind user-direct/explicit-instruction, userInstruction verbatim — at stamped by the tool), " +
+      "park (dispatcher-only; full park fields), clear-park (dispatcher-only; recordId, clearEvidence, clearedBy? — clearedAt stamped by the tool), " +
+      "clear-park-user (dispatcher-only; recordId, userInstruction verbatim, provenanceKind, clearedBy? — the user release path for user-needed parks; clearedAt stamped by the tool), " +
+      "mark-park-escalated (dispatcher-only; recordId — at stamped by the tool), " +
+      "record-impact-check (dispatcher-only; full impact-check fields), " +
+      "record-compact (dispatcher-only; full compact fields), " +
+      "promote-compact (dispatcher-only; recordId, materiality, fullerRequirement — promotedAt stamped by the tool), " +
+      "record-authorization (dispatcher-only; id, requestedChange, provenanceKind, instruction?, recordedAt), " +
+      "complete-authorization (dispatcher-only; recordId, reviewRef — completedAt stamped by the tool). " +
+      "Returns the record or the refusal tag.",
+    input: SDD_INPUT_SCHEMA,
+    options: { namespace: "dispatch", codemode: false },
+    execute: (input, context) => {
+      const op = stringField(input, "operation");
+      if (!(SDD_TOOL_OPERATIONS as readonly string[]).includes(op)) {
+        return sddBadRequest();
+      }
+      const agent = context.agent;
+      const denied = sddCallerRefused(op, agent);
+      if (denied !== undefined) return denied;
+      if (sdd === undefined) {
+        return result({ ok: false, reason: "SDD-UNBOUND" });
+      }
+      switch (op as SddToolOperation) {
+        case "record-deviation": {
+          const status = input["status"];
+          const classifierOutcome = input["classifierOutcome"];
+          if (
+            (status !== "nonmaterial" && status !== "material-or-uncertain") ||
+            (classifierOutcome !== "material" &&
+              classifierOutcome !== "uncertain" &&
+              classifierOutcome !== "nonmaterial")
+          ) {
+            return sddBadRequest();
+          }
+          const justification = justificationFromInput(recordField(input, "justification") ?? {});
+          const materiality = materialityFromInput(recordField(input, "materiality") ?? {});
+          if (justification === undefined || materiality === undefined) return sddBadRequest();
+          const id = stringField(input, "id");
+          const delegationId = stringField(input, "delegationId");
+          const taskId = stringField(input, "taskId");
+          // M8: the reporting seat — the auto-park branch derives from it.
+          if (!isSeatId(input["seat"])) return sddBadRequest();
+          const seat = input["seat"] as SeatId;
+          const whatDeviated = stringField(input, "whatDeviated");
+          const beadsLink = stringField(input, "beadsLink");
+          const dispatcherSignature = stringField(input, "dispatcherSignature");
+          const recordedAt = stringField(input, "recordedAt");
+          if (
+            id.length === 0 ||
+            delegationId.length === 0 ||
+            taskId.length === 0 ||
+            whatDeviated.length === 0 ||
+            beadsLink.length === 0 ||
+            dispatcherSignature.length === 0 ||
+            recordedAt.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const record: DeviationRecord = {
+            id,
+            delegationId,
+            taskId,
+            seat,
+            whatDeviated,
+            justification,
+            beadsLink,
+            dispatcherSignature,
+            recordedAt,
+            status,
+            classifierOutcome,
+          };
+          let autoPark: AutoParkInput | undefined;
+          const parkInput = recordField(input, "park");
+          if (parkInput !== undefined) {
+            const parkClass: ParkClass | undefined =
+              parkInput["class"] === "mechanical" || parkInput["class"] === "user-needed"
+                ? parkInput["class"]
+                : undefined;
+            // M8: the branch derives single-sourced from seat/taskId — a
+            // supplied branch that does not match is refused.
+            const affectedBranch = stringField(parkInput, "affectedBranch");
+            const parkPoint = stringField(parkInput, "parkPoint");
+            const whatStaysFree = stringField(parkInput, "whatStaysFree");
+            const perCaseMaterialityJustification = stringField(
+              parkInput,
+              "perCaseMaterialityJustification",
+            );
+            if (
+              parkClass === undefined ||
+              affectedBranch !== `${seat}/${taskId}` ||
+              parkPoint.length === 0 ||
+              whatStaysFree.length === 0 ||
+              perCaseMaterialityJustification.length === 0
+            ) {
+              return sddBadRequest();
+            }
+            autoPark = {
+              affectedBranch,
+              parkPoint,
+              whatStaysFree,
+              perCaseMaterialityJustification,
+              class: parkClass,
+            };
+          }
+          const out = sdd.recordDeviation(record, materiality, autoPark);
+          if (!out.recorded) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getDeviation(id) });
+        }
+        case "contest": {
+          const recordId = stringField(input, "recordId");
+          const reason = stringField(input, "reason");
+          if (recordId.length === 0 || reason.length === 0) {
+            return sddBadRequest();
+          }
+          // G2: the caller is the VERIFIED context agent — no input
+          // flagger label exists to forge. M7: the tool stamps `at`
+          // (ISO 8601); the kernel validates the format.
+          const out = sdd.contestDeviation(
+            recordId,
+            agent as SddToolCallerSeat,
+            reason,
+            new Date().toISOString(),
+          );
+          if (!out.contested) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getDeviation(recordId) });
+        }
+        case "adjudicate": {
+          const recordId = stringField(input, "recordId");
+          const verdict: ClassVerdict | undefined =
+            input["verdict"] === "material" || input["verdict"] === "nonmaterial"
+              ? input["verdict"]
+              : undefined;
+          if (recordId.length === 0 || verdict === undefined) {
+            return sddBadRequest();
+          }
+          // M7: stamped, never caller free-text.
+          const out = sdd.adjudicateDeviation(
+            recordId,
+            "expert",
+            verdict,
+            new Date().toISOString(),
+          );
+          if (!out.adjudicated) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getDeviation(recordId) });
+        }
+        case "arbitrate": {
+          const recordId = stringField(input, "recordId");
+          const verdict: ClassVerdict | undefined =
+            input["verdict"] === "material" || input["verdict"] === "nonmaterial"
+              ? input["verdict"]
+              : undefined;
+          const provenanceKind = stringField(input, "provenanceKind");
+          const userInstruction = stringField(input, "userInstruction");
+          if (
+            recordId.length === 0 ||
+            verdict === undefined ||
+            (provenanceKind !== "user-direct" && provenanceKind !== "explicit-instruction") ||
+            userInstruction.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const provenance: AuthorizationProvenance =
+            provenanceKind === "explicit-instruction"
+              ? { kind: provenanceKind, instruction: userInstruction }
+              : { kind: "user-direct" };
+          // M7: stamped, never caller free-text.
+          const out = sdd.userArbitrate(recordId, verdict, provenance, new Date().toISOString());
+          if (!out.arbitrated) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getDeviation(recordId) });
+        }
+        case "park": {
+          const parkClass: ParkClass | undefined =
+            input["class"] === "mechanical" || input["class"] === "user-needed"
+              ? input["class"]
+              : undefined;
+          const record: ParkRecord | undefined =
+            parkClass === undefined
+              ? undefined
+              : {
+                  id: stringField(input, "id"),
+                  affectedBranch: stringField(input, "affectedBranch"),
+                  parkPoint: stringField(input, "parkPoint"),
+                  whatStaysFree: stringField(input, "whatStaysFree"),
+                  perCaseMaterialityJustification: stringField(
+                    input,
+                    "perCaseMaterialityJustification",
+                  ),
+                  class: parkClass,
+                  parkedAt: stringField(input, "parkedAt"),
+                };
+          if (
+            record === undefined ||
+            record.id.length === 0 ||
+            record.affectedBranch.length === 0 ||
+            record.parkPoint.length === 0 ||
+            record.whatStaysFree.length === 0 ||
+            record.perCaseMaterialityJustification.length === 0 ||
+            record.parkedAt.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const out = sdd.parkBranch(record);
+          if (!out.parked) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getPark(record.id) });
+        }
+        case "clear-park": {
+          const recordId = stringField(input, "recordId");
+          const clearEvidence = stringField(input, "clearEvidence");
+          const clearedBy = stringField(input, "clearedBy");
+          if (recordId.length === 0 || clearEvidence.length === 0) {
+            return sddBadRequest();
+          }
+          // Round 2 residue: clearedAt is stamped (ISO 8601), never caller text.
+          const out = sdd.clearPark(recordId, {
+            clearEvidence,
+            clearedAt: new Date().toISOString(),
+            ...(clearedBy === "" ? {} : { clearedBy }),
+          });
+          if (!out.cleared) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getPark(recordId) });
+        }
+        case "clear-park-user": {
+          // M2: the user release path for user-needed parks — the
+          // authority is the user's direct instruction, carried verbatim
+          // plus its kind. clearedAt is stamped (M7), never caller text.
+          const recordId = stringField(input, "recordId");
+          const userInstruction = stringField(input, "userInstruction");
+          const provenanceKind = stringField(input, "provenanceKind");
+          const clearedBy = stringField(input, "clearedBy");
+          if (
+            recordId.length === 0 ||
+            userInstruction.length === 0 ||
+            (provenanceKind !== "user-direct" && provenanceKind !== "explicit-instruction")
+          ) {
+            return sddBadRequest();
+          }
+          const out = sdd.clearParkUser(recordId, {
+            userInstruction,
+            provenanceKind,
+            clearedAt: new Date().toISOString(),
+            ...(clearedBy === "" ? {} : { clearedBy }),
+          });
+          if (!out.cleared) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getPark(recordId) });
+        }
+        case "mark-park-escalated": {
+          const recordId = stringField(input, "recordId");
+          if (recordId.length === 0) return sddBadRequest();
+          // M7: stamped, never caller free-text.
+          const out = sdd.markParkEscalated(recordId, new Date().toISOString());
+          if (!out.escalated) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getPark(recordId) });
+        }
+        case "record-impact-check": {
+          const id = stringField(input, "id");
+          const changedRevision = stringField(input, "changedRevision");
+          const outcome = stringField(input, "outcome");
+          const recordedAt = stringField(input, "recordedAt");
+          const affectedBranches = stringArrayField(input, "affectedBranches");
+          const rawItems = input["perItemNeed"];
+          if (
+            id.length === 0 ||
+            changedRevision.length === 0 ||
+            outcome.length === 0 ||
+            recordedAt.length === 0 ||
+            affectedBranches.length === 0 ||
+            affectedBranches.some((b) => b.length === 0) ||
+            !Array.isArray(rawItems) ||
+            rawItems.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const perItemNeed: ImpactItemNeed[] = [];
+          for (const raw of rawItems) {
+            if (typeof raw !== "object" || raw === null) return sddBadRequest();
+            const item = raw as Record<string, unknown>;
+            const branch = typeof item["branch"] === "string" ? item["branch"] : "";
+            const need: RenewalNeed | undefined =
+              item["need"] === "material" || item["need"] === "proceed-editorial"
+                ? item["need"]
+                : undefined;
+            const applicabilityAssessment =
+              typeof item["applicabilityAssessment"] === "string"
+                ? item["applicabilityAssessment"]
+                : "";
+            if (branch.length === 0 || need === undefined) return sddBadRequest();
+            perItemNeed.push({
+              branch,
+              need,
+              ...(applicabilityAssessment === "" ? {} : { applicabilityAssessment }),
+            });
+          }
+          const record: ImpactCheckRecord = {
+            id,
+            changedRevision,
+            affectedBranches,
+            perItemNeed,
+            outcome,
+            recordedAt,
+          };
+          const out = sdd.recordImpactCheck(record);
+          if (!out.recorded) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getImpactCheck(id) });
+        }
+        case "record-compact": {
+          const tinyEligibility = tinyEligibilityFromInput(recordField(input, "tinyEligibility") ?? {});
+          const id = stringField(input, "id");
+          const intent = stringField(input, "intent");
+          const boundaries = stringField(input, "boundaries");
+          const acceptance = stringField(input, "acceptance");
+          const specRevision = stringField(input, "specRevision");
+          const recordedAt = stringField(input, "recordedAt");
+          if (
+            tinyEligibility === undefined ||
+            id.length === 0 ||
+            intent.length === 0 ||
+            boundaries.length === 0 ||
+            acceptance.length === 0 ||
+            specRevision.length === 0 ||
+            recordedAt.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const record: CompactSpecRecord = {
+            id,
+            intent,
+            boundaries,
+            acceptance,
+            tinyEligibility,
+            specRevision,
+            recordedAt,
+          };
+          const out = sdd.recordCompact(record);
+          if (!out.recorded) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getCompact(id) });
+        }
+        case "promote-compact": {
+          const recordId = stringField(input, "recordId");
+          const materiality = materialityFromInput(recordField(input, "materiality") ?? {});
+          const fullerRequirement = stringField(input, "fullerRequirement");
+          if (
+            recordId.length === 0 ||
+            materiality === undefined ||
+            fullerRequirement.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          // Round 2 residue: promotedAt is stamped (ISO 8601), never caller text.
+          const out = sdd.promoteCompact(
+            recordId,
+            materiality,
+            fullerRequirement,
+            new Date().toISOString(),
+          );
+          if (!out.promoted) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getCompact(recordId) });
+        }
+        case "record-authorization": {
+          const id = stringField(input, "id");
+          const requestedChange = stringField(input, "requestedChange");
+          const provenanceKind = stringField(input, "provenanceKind");
+          const instruction = stringField(input, "instruction");
+          const recordedAt = stringField(input, "recordedAt");
+          if (
+            id.length === 0 ||
+            requestedChange.length === 0 ||
+            (provenanceKind !== "user-direct" && provenanceKind !== "explicit-instruction") ||
+            recordedAt.length === 0
+          ) {
+            return sddBadRequest();
+          }
+          const out = sdd.recordAuthorization({
+            id,
+            requestedChange,
+            provenance: {
+              kind: provenanceKind,
+              ...(instruction === "" ? {} : { instruction }),
+            },
+            recordedAt,
+          });
+          if (!out.recorded) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getAuthorization(id) });
+        }
+        case "complete-authorization": {
+          const recordId = stringField(input, "recordId");
+          const reviewRef = stringField(input, "reviewRef");
+          if (recordId.length === 0 || reviewRef.length === 0) {
+            return sddBadRequest();
+          }
+          // Round 2 residue: completedAt is stamped (ISO 8601), never caller text.
+          const out = sdd.completeAuthorization(recordId, reviewRef, new Date().toISOString());
+          if (!out.completed) return result({ ok: false, reason: out.reason });
+          return result({ ok: true, reason: out.reason, record: sdd.getAuthorization(recordId) });
+        }
+      }
+    },
+  };
+}
+
+/** Verified contest-caller seats at the tool boundary: the four seats.
+ * The user flags through a seat's tool call; the registry accepts the
+ * literal "user" only from direct (non-tool) kernel paths. */
+type SddToolCallerSeat = "dispatcher" | "writer" | "seeker" | "expert";
+
+/** Register the seven Dispatch tools on a host editor. Returns the effective
  * host ids (`dispatch_<name>`) in registration order. */
 export function registerDispatchTools(
   editor: DispatchToolEditor,
   services?: DispatchToolServices,
 ): string[] {
   const defs: DispatchToolDefinition[] = [
-    delegateTool(services?.delegation),
+    delegateTool(services?.delegation, services?.sdd),
     statusTool(services?.delegation),
     completeTool(services?.delegation),
     approveTool(services?.grants),
     beadTool(services?.beads),
     reviewTool(services?.council),
+    sddTool(services?.sdd),
   ];
   for (const def of defs) {
     editor.add(def);

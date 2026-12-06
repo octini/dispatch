@@ -24,6 +24,7 @@ import {
 } from "../v2/delegation.js";
 import { BeadOperationLedger } from "../v2/beads.js";
 import { CouncilRegistry, type CouncilRunRecord } from "../v2/review.js";
+import { SddRegistry } from "../v2/sdd.js";
 
 const ROOT = "/workspace";
 
@@ -103,15 +104,18 @@ interface Harness {
   tool: (event: ToolExecuteEvent) => void;
   kinds: () => string[];
   data: (kind: string) => Record<string, unknown>[];
+  sdd: SddRegistry;
 }
 
 async function harness(): Promise<Harness> {
   const lines: string[] = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
+  const sdd = new SddRegistry();
   const services = {
     delegation: new DelegationRegistry(),
     beads: new BeadOperationLedger(),
     council: new CouncilRegistry(),
+    sdd,
   };
   await setupDispatchPlugin(
     {
@@ -136,6 +140,7 @@ async function harness(): Promise<Harness> {
     tool,
     kinds: () => parsed().map((p) => p.kind),
     data: (kind: string) => parsed().filter((p) => p.kind === kind).map((p) => p.data),
+    sdd,
   };
 }
 
@@ -194,6 +199,57 @@ describe("Phase-4 BINDING delegation: envelope + registry + resume bar", () => {
     call(h.tool, { hostSessionId: "ses-1", resumeCheck: resumeCheck() });
     const first = h.data("delegation.resume");
     assert.equal(first[first.length - 1]?.["reason"], "DELEG-NO-PROGRESS");
+  });
+
+  it("REV1 F2: the runtime resume path refuses a parked branch", async () => {
+    const h = await harness();
+    call(h.tool, {
+      delegationEnvelope: envelope(),
+      hostSessionId: "ses-1",
+      sessionIdentity: IDENTITY,
+      resumeContext: RESUME_CONTEXT,
+    });
+    assert.equal(
+      h.sdd.parkBranch({
+        id: "park-1",
+        affectedBranch: "writer/t1",
+        parkPoint: "pause before continuation",
+        whatStaysFree: "nothing else runs here",
+        perCaseMaterialityJustification: "material change on this branch",
+        class: "user-needed",
+        parkedAt: new Date().toISOString(),
+      }).parked,
+      true,
+    );
+    call(h.tool, { hostSessionId: "ses-1", resumeCheck: resumeCheck() });
+    const verdicts = h.data("delegation.resume");
+    assert.equal(verdicts[verdicts.length - 1]?.["reason"], "DELEG-BRANCH-PARKED");
+  });
+
+  it("REV1 F2: a covering impact check satisfies the spec gate at runtime", async () => {
+    const h = await harness();
+    call(h.tool, {
+      delegationEnvelope: envelope(),
+      hostSessionId: "ses-1",
+      sessionIdentity: IDENTITY,
+      resumeContext: RESUME_CONTEXT,
+    });
+    assert.equal(
+      h.sdd.recordImpactCheck({
+        id: "imp-r2",
+        changedRevision: "r2",
+        affectedBranches: ["writer/t1"],
+        perItemNeed: [{ branch: "writer/t1", need: "material" }],
+        outcome: "renewed approval recorded for r2",
+        recordedAt: new Date().toISOString(),
+      }).recorded,
+      true,
+    );
+    call(h.tool, { hostSessionId: "ses-1", resumeCheck: { ...resumeCheck(), specRevision: "r2" } });
+    // The spec gate is satisfied per items — only recorded progress is
+    // still missing (the runtime path never records it).
+    const verdicts = h.data("delegation.resume");
+    assert.equal(verdicts[verdicts.length - 1]?.["reason"], "DELEG-NO-PROGRESS");
   });
 });
 
@@ -278,12 +334,12 @@ describe("Phase-4 BINDING review: triggers and verdict registry", () => {
 });
 
 describe("dispatch-xym WIRING: tools register when the host supports them", () => {
-  it("registerTools receives the six dispatch tools with effective ids", async () => {
+  it("registerTools receives the seven dispatch tools with effective ids", async () => {
     const h = await fullHarness();
-    assert.equal(h.defs.length, 6);
+    assert.equal(h.defs.length, 7);
     assert.deepEqual(
       h.defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review"],
+      ["delegate", "status", "complete", "approve", "bead", "review", "sdd"],
     );
     for (const def of h.defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
@@ -299,6 +355,61 @@ describe("dispatch-xym WIRING: tools register when the host supports them", () =
       "session.execution.failed",
       "session.execution.interrupted",
     ]);
+  });
+
+  it("REV1 F1: dispatch_sdd executes against the bound registry, not SDD-UNBOUND", async () => {
+    const h = await fullHarness();
+    const def = h.defs.find((d) => d.name === "sdd");
+    assert.ok(def !== undefined, "dispatch_sdd registered");
+    const out = JSON.parse(
+      (
+        await def.execute(
+          {
+            operation: "park",
+            id: "park-bound",
+            affectedBranch: "writer/t1",
+            parkPoint: "pause before continuation",
+            whatStaysFree: "independent work",
+            perCaseMaterialityJustification: "material change on this branch",
+            class: "user-needed",
+            parkedAt: new Date().toISOString(),
+          },
+          { sessionID: "parent-1", agent: "dispatcher" },
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal(out["reason"], "SDD-PARK-RECORDED");
+    assert.equal(h.sdd.getPark("park-bound")?.affectedBranch, "writer/t1");
+    assert.equal(h.sdd.isBranchParked("writer/t1"), true);
+  });
+
+  it("REV1 F1: the delegate park gate fires through the tool path", async () => {
+    const h = await fullHarness();
+    assert.equal(
+      h.sdd.parkBranch({
+        id: "park-1",
+        affectedBranch: "writer/t1",
+        parkPoint: "pause before continuation",
+        whatStaysFree: "independent work",
+        perCaseMaterialityJustification: "material change on this branch",
+        class: "user-needed",
+        parkedAt: new Date().toISOString(),
+      }).parked,
+      true,
+    );
+    const delegate = h.defs.find((d) => d.name === "delegate");
+    assert.ok(delegate !== undefined, "dispatch_delegate registered");
+    const run = async (taskId: string, delegationId: string): Promise<Record<string, unknown>> =>
+      JSON.parse(
+        (
+          await delegate.execute(
+            { ...envelope(), taskId, delegationId },
+            { sessionID: "parent-1", agent: "dispatcher" },
+          )
+        ).content,
+      ) as Record<string, unknown>;
+    assert.equal((await run("t1", "d-parked"))["reason"], "DELEG-BRANCH-PARKED");
+    assert.equal((await run("t9", "d-free"))["reason"], "DELEG-INTENT-REGISTERED");
   });
 
   it("hosts without the 2.3.0 surface keep prior behavior with missing logs", async () => {
@@ -648,6 +759,7 @@ interface FullHarness {
   eventTypes: () => readonly string[];
   defs: DispatchToolDefinition[];
   delegation: DelegationRegistry;
+  sdd: SddRegistry;
   sessions: Map<string, HostSessionInfo>;
   kinds: () => string[];
   data: (kind: string) => Record<string, unknown>[];
@@ -666,6 +778,7 @@ async function fullHarness(): Promise<FullHarness> {
   const defs: DispatchToolDefinition[] = [];
   const sessions = new Map<string, HostSessionInfo>();
   const delegation = new DelegationRegistry();
+  const sdd = new SddRegistry();
   await setupDispatchPlugin(
     {
       appVersion: "test",
@@ -698,6 +811,7 @@ async function fullHarness(): Promise<FullHarness> {
       beads: new BeadOperationLedger(),
       council: new CouncilRegistry(),
       grants: new MemoryGrantRegistry(),
+      sdd,
     },
   );
   const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
@@ -714,6 +828,7 @@ async function fullHarness(): Promise<FullHarness> {
     eventTypes: () => hostTypes[0] ?? [],
     defs,
     delegation,
+    sdd,
     sessions,
     kinds: () => parsed().map((p) => p.kind),
     data: (kind: string) => parsed().filter((p) => p.kind === kind).map((p) => p.data),

@@ -310,10 +310,10 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
         lines.push(line);
       },
     });
-    assert.equal(defs.length, 6);
+    assert.equal(defs.length, 7);
     assert.deepEqual(
       defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review"],
+      ["delegate", "status", "complete", "approve", "bead", "review", "sdd"],
     );
     assert.deepEqual(hostTypes[0], [
       "session.created",

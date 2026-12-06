@@ -30,6 +30,7 @@ import {
   type ResumeContext,
   type SessionIdentity,
 } from "./delegation.js";
+import type { SddRegistry } from "./sdd.js";
 import {
   authorizeMutation,
   type BeadOperationLedger,
@@ -291,6 +292,8 @@ export interface DispatchServiceBindings {
   readonly council?: CouncilRegistry;
   /** Grant registry backing the `dispatch_approve` tool (issues approvals). */
   readonly grants?: MemoryGrantRegistry;
+  /** SDD evidence registry backing the `dispatch_sdd` tool (Stage B). */
+  readonly sdd?: SddRegistry;
 }
 
 /**
@@ -356,7 +359,10 @@ function routeServiceToolCall(
       const resumeCheck = input["resumeCheck"] as ResumeCheck | undefined;
       if (resumeCheck !== undefined && sessionId !== undefined) {
         attempt("delegation.resume.refused", () => {
-          const verdict = delegation.canResume(sessionId, resumeCheck);
+          // F2: the runtime resume path binds the SDD gates — a parked
+          // branch refuses here, and a covering impact check satisfies
+          // the spec gate here, not only in the tool/kernel tests.
+          const verdict = delegation.canResume(sessionId, resumeCheck, services?.sdd);
           log("delegation.resume", { hostSessionId: sessionId, ...verdict });
         });
       }
@@ -594,7 +600,12 @@ const DISPATCH_HOST_EVENT_TYPES: readonly string[] = [
 
 /** Mutating Dispatch tools: dispatcher-only in `tool.execute.before`. A
  * specialist (or absent) caller throws `DISPATCH-CALLER-DENIED`.
- * `dispatch_status` stays read-only for every seat. */
+ * `dispatch_status` stays read-only for every seat. `dispatch_sdd` is
+ * deliberately absent: its per-operation caller matrix (contest any
+ * seat, adjudicate expert-only, the rest dispatcher-only) cannot be
+ * expressed as a single dispatcher-only rule, so enforcement lives in
+ * the tool handler itself (Stage B), which binds identity from the
+ * verified context agent. */
 const DISPATCH_MUTATING_TOOLS: readonly string[] = [
   dispatchToolId("delegate"),
   dispatchToolId("complete"),
@@ -935,11 +946,15 @@ async function handleHostSessionEvent(
 }
 
 function dispatchToolServices(services: DispatchServiceBindings | undefined): DispatchToolServices {
+  // F1: every binding reaches the tools — including sdd. Without it,
+  // dispatch_sdd executes unbound (every op SDD-UNBOUND) and the
+  // delegate park gate never fires.
   return {
     delegation: services?.delegation,
     grants: services?.grants,
     beads: services?.beads,
     council: services?.council,
+    sdd: services?.sdd,
   };
 }
 

@@ -20,6 +20,7 @@ import {
 import type {
   AcceptanceRecord,
   ConflictRecord,
+  ContestSeat,
   DeviationRecord,
   DeviationStatus,
   ImpactCheckRecord,
@@ -39,6 +40,7 @@ function deviation(overrides: Partial<DeviationRecord> = {}): DeviationRecord {
     id: "dev-1",
     delegationId: "del-1",
     taskId: "task-1",
+    seat: "writer",
     whatDeviated: "renamed a local variable for clarity",
     justification: {
       outcome: "same behavior, same tests",
@@ -50,9 +52,33 @@ function deviation(overrides: Partial<DeviationRecord> = {}): DeviationRecord {
     dispatcherSignature: "dispatcher:rev-7",
     recordedAt: "2026-12-05T00:00:00Z",
     status: "nonmaterial",
+    classifierOutcome: "nonmaterial",
     ...overrides,
   };
 }
+
+// Stage B (G1): recordDeviation runs the classifier first — the stored
+// outcome must equal the classifier output, and material/uncertain
+// deviations carry their auto-park.
+const MAT_UNCHANGED: MaterialityInput = {
+  outcome: "unchanged",
+  scope: "unchanged",
+  acceptance: "unchanged",
+  consequences: "unchanged",
+};
+const MAT_CHANGED: MaterialityInput = {
+  outcome: "changed",
+  scope: "unchanged",
+  acceptance: "unchanged",
+  consequences: "unchanged",
+};
+const AUTOPARK = {
+  affectedBranch: "writer/task-1",
+  parkPoint: "pause at the revised plan step 3",
+  whatStaysFree: "independent research branch seeker/task-2",
+  perCaseMaterialityJustification: "outcome changes for this task: step 3 feeds acceptance check A2",
+  class: "user-needed" as const,
+};
 
 function park(overrides: Partial<ParkRecord> = {}): ParkRecord {
   return {
@@ -199,7 +225,7 @@ describe("dispatch-4sk DEVIATION schema: validation + immutability", () => {
   it("a complete nonmaterial record validates and records frozen", () => {
     const registry = new SddRegistry();
     assert.deepEqual(validateDeviationRecord(deviation()), []);
-    assert.deepEqual(registry.recordDeviation(deviation()), {
+    assert.deepEqual(registry.recordDeviation(deviation(), MAT_UNCHANGED), {
       recorded: true,
       reason: "SDD-DEVIATION-RECORDED",
     });
@@ -225,7 +251,7 @@ describe("dispatch-4sk DEVIATION schema: validation + immutability", () => {
         validateDeviationRecord(bad).includes("SDD-DEVIATION-NO-JUSTIFICATION"),
         `dim ${dim}`,
       );
-      assert.deepEqual(new SddRegistry().recordDeviation(bad), {
+      assert.deepEqual(new SddRegistry().recordDeviation(bad, MAT_UNCHANGED), {
         recorded: false,
         reason: "SDD-DEVIATION-INVALID",
       });
@@ -247,7 +273,7 @@ describe("dispatch-4sk DEVIATION schema: validation + immutability", () => {
       "user-arbitrated-nonmaterial",
     ];
     for (const status of routed) {
-      assert.deepEqual(new SddRegistry().recordDeviation(deviation({ status })), {
+      assert.deepEqual(new SddRegistry().recordDeviation(deviation({ status }), MAT_UNCHANGED), {
         recorded: false,
         reason: "SDD-DEVIATION-BAD-STATUS",
       });
@@ -257,7 +283,11 @@ describe("dispatch-4sk DEVIATION schema: validation + immutability", () => {
   it("material-or-uncertain records directly (pause path)", () => {
     const registry = new SddRegistry();
     assert.deepEqual(
-      registry.recordDeviation(deviation({ id: "dev-m", status: "material-or-uncertain" })),
+      registry.recordDeviation(
+        deviation({ id: "dev-m", status: "material-or-uncertain", classifierOutcome: "material" }),
+        MAT_CHANGED,
+        AUTOPARK,
+      ),
       { recorded: true, reason: "SDD-DEVIATION-RECORDED" },
     );
     assert.equal(registry.getDeviation("dev-m")?.status, "material-or-uncertain");
@@ -266,8 +296,8 @@ describe("dispatch-4sk DEVIATION schema: validation + immutability", () => {
   it("duplicate ids refuse; later input mutation cannot move the stored record", () => {
     const registry = new SddRegistry();
     const input = deviation();
-    assert.equal(registry.recordDeviation(input).recorded, true);
-    assert.deepEqual(registry.recordDeviation(deviation()), {
+    assert.equal(registry.recordDeviation(input, MAT_UNCHANGED).recorded, true);
+    assert.deepEqual(registry.recordDeviation(deviation(), MAT_UNCHANGED), {
       recorded: false,
       reason: "SDD-DEVIATION-DUPLICATE",
     });
@@ -466,7 +496,7 @@ describe("dispatch-4sk ACCEPTANCE schema (Stage C owns the completion wiring)", 
 describe("dispatch-4sk CONTEST routing: flag promotes, Expert adjudicates, user arbitrates", () => {
   function contestedRegistry(): SddRegistry {
     const registry = new SddRegistry();
-    assert.equal(registry.recordDeviation(deviation()).recorded, true);
+    assert.equal(registry.recordDeviation(deviation(), MAT_UNCHANGED).recorded, true);
     return registry;
   }
 
@@ -490,7 +520,7 @@ describe("dispatch-4sk CONTEST routing: flag promotes, Expert adjudicates, user 
       contested: false,
       reason: "SDD-NO-RECORD",
     });
-    assert.deepEqual(registry.contestDeviation("dev-1", "", "r"), {
+    assert.deepEqual(registry.contestDeviation("dev-1", "" as ContestSeat, "r"), {
       contested: false,
       reason: "SDD-CONTEST-NO-FLAGGER",
     });
@@ -503,8 +533,11 @@ describe("dispatch-4sk CONTEST routing: flag promotes, Expert adjudicates, user 
   it("flag refuses records that are already paused, routed, or terminal", () => {
     const registry = new SddRegistry();
     assert.equal(
-      registry.recordDeviation(deviation({ id: "dev-m", status: "material-or-uncertain" }))
-        .recorded,
+      registry.recordDeviation(
+        deviation({ id: "dev-m", status: "material-or-uncertain", classifierOutcome: "material" }),
+        MAT_CHANGED,
+        AUTOPARK,
+      ).recorded,
       true,
     );
     assert.deepEqual(registry.contestDeviation("dev-m", "writer", "r"), {
@@ -529,7 +562,10 @@ describe("dispatch-4sk CONTEST routing: flag promotes, Expert adjudicates, user 
     });
     assert.equal(registry.getDeviation("dev-1")?.status, "adjudicated-material");
     const registry2 = new SddRegistry();
-    assert.equal(registry2.recordDeviation(deviation({ id: "dev-2" })).recorded, true);
+    assert.equal(
+      registry2.recordDeviation(deviation({ id: "dev-2" }), MAT_UNCHANGED).recorded,
+      true,
+    );
     assert.equal(registry2.contestDeviation("dev-2", "seeker", "disputed").contested, true);
     assert.deepEqual(registry2.adjudicateDeviation("dev-2", "expert", "nonmaterial"), {
       adjudicated: true,
@@ -640,12 +676,15 @@ describe("dispatch-4sk HASH store: pointers only, spec file stays source of trut
 describe("dispatch-4sk REGISTRY: persist/restore round-trip", () => {
   function populated(): SddRegistry {
     const registry = new SddRegistry();
-    assert.equal(registry.recordDeviation(deviation()).recorded, true);
+    assert.equal(registry.recordDeviation(deviation(), MAT_UNCHANGED).recorded, true);
     assert.equal(registry.contestDeviation("dev-1", "writer", "disputed").contested, true);
     assert.equal(registry.adjudicateDeviation("dev-1", "expert", "nonmaterial").adjudicated, true);
     assert.equal(
-      registry.recordDeviation(deviation({ id: "dev-m", status: "material-or-uncertain" }))
-        .recorded,
+      registry.recordDeviation(
+        deviation({ id: "dev-m", status: "material-or-uncertain", classifierOutcome: "material" }),
+        MAT_CHANGED,
+        AUTOPARK,
+      ).recorded,
       true,
     );
     assert.equal(registry.recordPark(park()).recorded, true);

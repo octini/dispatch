@@ -13,6 +13,7 @@
 // authority — only a Dispatcher-issued envelope with validated identity does.
 
 import type { SeatId } from "./seats.js";
+import type { SddRegistry } from "./sdd.js";
 
 /** Identity equality covers model + variant + preset + seat config +
  * tools/skills + host version (F5-DS-02). A named backup is always a fresh
@@ -259,16 +260,35 @@ export class DelegationRegistry {
    * room — all must hold. Any failure parks; a failed check means fresh
    * revalidated dispatch, never a relaxed resume. Order is load-bearing:
    * floor checks first, identity before binding, binding before authority. */
-  canResume(hostSessionId: string, check: ResumeCheck): ResumeVerdict {
+  canResume(hostSessionId: string, check: ResumeCheck, sdd?: SddRegistry): ResumeVerdict {
     const record = this.sessions.get(hostSessionId);
     if (record === undefined) return { resumable: false, reason: "DELEG-NO-RECORD" };
     if (record.state !== "active") return { resumable: false, reason: "DELEG-TERMINAL" };
+    // Park gate (F3-SD-04, Stage B): a parked branch refuses resume;
+    // independent work proceeds. A floor check — before progress,
+    // identity, and binding — so the runtime path (which never records
+    // progress) still observes it.
+    const branch = `${record.seat}/${record.taskId}`;
+    if (sdd !== undefined && sdd.isBranchParked(branch)) {
+      return { resumable: false, reason: "DELEG-BRANCH-PARKED" };
+    }
     if (!record.progressRecorded) return { resumable: false, reason: "DELEG-NO-PROGRESS" };
     if (!identityEqual(record.identity, check.identity)) {
       return { resumable: false, reason: "DELEG-IDENTITY-MISMATCH" };
     }
     if (record.specRevision !== check.specRevision) {
-      return { resumable: false, reason: "DELEG-SPEC-MISMATCH" };
+      // Impact-check gate (F3-SD-07, Stage B): the mismatch refuses
+      // UNLESS a recorded impact check covers the affected branch at the
+      // new revision — the gate is satisfied per its items. Without the
+      // registry bound, the legacy refusal stands.
+      if (
+        sdd !== undefined &&
+        sdd.impactCoversRevision(check.specRevision, branch).covered
+      ) {
+        // Satisfied per items: fall through to the remaining floor checks.
+      } else {
+        return { resumable: false, reason: "DELEG-SPEC-MISMATCH" };
+      }
     }
     if (record.resumeContext.promptFingerprint !== check.promptFingerprint) {
       return { resumable: false, reason: "DELEG-PROMPT-MISMATCH" };
@@ -354,8 +374,15 @@ export class DelegationRegistry {
   registerIntent(
     envelope: DelegationEnvelope,
     parentSessionID?: string,
+    sdd?: SddRegistry,
   ): { registered: boolean; reason: string } {
     if (validateEnvelope(envelope).length > 0) return { registered: false, reason: "DELEG-BAD-ENVELOPE" };
+    // Park gate (F3-SD-04, Stage B): a parked branch refuses new
+    // delegations; independent branches proceed. Branch identity is
+    // seat/task — the same key the park record names.
+    if (sdd !== undefined && sdd.isBranchParked(`${envelope.seat}/${envelope.taskId}`)) {
+      return { registered: false, reason: "DELEG-BRANCH-PARKED" };
+    }
     if (this.intents.has(envelope.delegationId)) return { registered: false, reason: "DELEG-DUPLICATE" };
     this.intents.set(envelope.delegationId, {
       delegationId: envelope.delegationId,
