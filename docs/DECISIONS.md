@@ -745,6 +745,23 @@ as `F10-WR-01` … `F10-WR-13` (compositions).
    disclosed in the evidence record; the exact length is a section-7 build pin.
    (Normative: F10-WR-03.)
 
+## F10 Option-B amendment — retrieval chain (USER-APPROVED 2026-12-06)
+
+- 2026-12-06 — User decision Option B (the user's message is the approval):
+  the 2.4.4 native websearch/webfetch is PRIMARY (search + fetch lanes);
+  Context7 serves versioned docs (anonymous free tier default, BYOK raises);
+  donsetch is INTEGRATED as the deep-crawl/PDF lane behind the thin policy
+  adapter (the user's rationale: the native search's depth limits — the
+  Reddit-post example); Exa/Parallel REMAIN keyed BYOK diversity slots (the
+  grant + key two-gate governs); the Tavily/Firecrawl reserves are UNCHANGED
+  (documented exhaustion only); Brave/Serper STAY disqualified. Normative:
+  F10-WR-01/04/05/06/07 in `features/web-mcp-retrieval.md` section 2.1. V2
+  kernel: `src/v2/retrieval.ts` (chain kernel + quota ledger + two-gate +
+  unlocker/captcha + backoff + ship-gate wiring; tests
+  `src/tests/v2-retrieval-option-b.test.ts`). AGPL: the signed review is
+  required before the GitHub push (the user will sign; the ship gate
+  enforces) — no blanket clearance exists (F10-WR-11 with F6-Q5).
+
 ## F10 band-review record — Nirvana corrections applied 2026-09-22 (documentation only)
 
 Band verdict 2026-09-22: CONCERNS (2/3, majority rule applied — no averaging)

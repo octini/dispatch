@@ -1,6 +1,6 @@
 # Feature F10 — Web, docs, and MCP retrieval (Dispatch)
 
-Status: user-approved 2026-09-22 (F10-Q1 through F10-Q10 Agreed 2026-09-22, Q1 confirmed
+Status: user-approved 2026-09-22; F10-WR-01/04/05/06/07 amended Option B, USER-APPROVED 2026-12-06 (F10-Q1 through F10-Q10 Agreed 2026-09-22, Q1 confirmed
 after the thin-adapter mailroom explanation; band CONCERNS → 12 corrections → re-check READY); runtime
 unverified; scenarios FUTURE. Requirements F10-WR-01 … F10-WR-13 settled as
 directed 2026-09-22, plus F10-WR-14 (RD-Q2 surface-priming composition, Agreed
@@ -118,19 +118,28 @@ Not in this feature:
 
 ## 2. Interfaces
 
-### 2.1 Hybrid stack (Q51 + F10-Q2/Q3)
+### 2.1 Hybrid stack (Q51 + F10-Q2/Q3; amended Option B, USER-APPROVED 2026-12-06)
 
-- F10-WR-01 — HYBRID STACK: donsetch is the PRIMARY fetch/crawl/PDF engine;
-  Context7 serves versioned docs; ONE anonymous hosted search slot serves
-  hosted search (Exa anonymous PRIMARY, Parallel anonymous NAMED FALLBACK —
-  fall on 429 or empty results, never eager-chaining that burns both caps);
-  the keyless fetch fallback chain runs in the v1 default order markdown.new
-  (500/day on record) → Jina r.jina.ai (20 RPM on record) → TinyFish ($0/URL
-  on record). Exact artifacts pin at build per the F6 posture
-  (version + source URL + SHA). On-record caps are PROBE-PINNED — never
-  hard-coded as truth. Tavily/Firecrawl keyless (1k credits/mo each on record)
-  stand as RESERVES, activating only on DOCUMENTED chain exhaustion with disclosure (F10-WR-08) — never silently. BYOK storage stays a section-7 item. Brave/Serper remain DISQUALIFIED defaults
-  (`EVIDENCE.md:22`). (Q51; F10-Q2/Q3 Agreed 2026-09-22; F6 posture;
+- F10-WR-01 — HYBRID STACK (Option B): the 2.4.4 native websearch/webfetch is
+  the PRIMARY — native-websearch serves the search lane, native-webfetch
+  serves the fetch lane; Context7 serves versioned docs (anonymous free tier
+  default, BYOK raises — F10-WR-05); donsetch is INTEGRATED as the
+  deep-crawl/PDF lane behind the thin policy adapter (the rationale: the
+  native search's depth limits — the user's Reddit-post example); Exa and
+  Parallel REMAIN keyed BYOK diversity slots in the search lane (the grant +
+  key two-gate governs — F10-WR-04); the keyless fetch fallback chain keeps
+  the v1 default order markdown.new (500/day on record) → Jina r.jina.ai
+  (20 RPM on record) → TinyFish ($0/URL on record), reordered only by
+  measured reliability as a disclosed pin (F10-WR-07). Exact artifacts pin at
+  build per the F6 posture (version + source URL + SHA). On-record caps are
+  PROBE-PINNED — never hard-coded as truth. Tavily/Firecrawl keyless
+  (1k credits/mo each on record) stand as RESERVES, activating only on
+  DOCUMENTED chain exhaustion with disclosure (F10-WR-08) — never silently.
+  BYOK keys live in the config MCP server env (standard MCP pattern); the
+  kernel holds grant booleans + key-presence booleans only, never key values.
+  Brave/Serper remain DISQUALIFIED defaults (`EVIDENCE.md:22`). (Q51;
+  F10-Q2/Q3 Agreed 2026-09-22; Option-B amendment Agreed 2026-12-06 — the
+  user's message is the approval, recorded in `../DECISIONS.md`; F6 posture;
   `EVIDENCE.md:22`.)
 
 ### 2.2 Thin adapter (F10-Q1, the "mailroom")
