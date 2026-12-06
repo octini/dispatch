@@ -571,6 +571,30 @@ export class DelegationRegistry {
     return first;
   }
 
+  /** Task-scoped retrieval approvals for a calling session (deploy gap,
+   * F10-WR-03): the ACTIVE envelope's approvedLookups. Exact child link
+   * first (getIntentByChild — the jp2 exact-link work); then the
+   * parent+seat match for calls arriving on the parent session. Only
+   * non-terminal intents approve — a terminal intent's approvals expired
+   * with its task (Q40). Empty when no active intent holds the session
+   * (direct writer session: no per-delegation approval — the standing
+   * allowlist and the static bindings list still apply).
+   * Returns a fresh array (never the stored reference). */
+  approvedLookupsForSession(sessionID: string | undefined, seat: SeatId): readonly string[] {
+    if (sessionID === undefined || sessionID.length === 0) return [];
+    const byChild = this.getIntentByChild(sessionID);
+    if (byChild !== undefined && !isIntentTerminal(byChild.state)) {
+      return [...(byChild.envelope.approvedLookups ?? [])];
+    }
+    for (const intent of this.intents.values()) {
+      if (isIntentTerminal(intent.state)) continue;
+      if (intent.parentSessionID === sessionID && intent.seat === seat) {
+        return [...(intent.envelope.approvedLookups ?? [])];
+      }
+    }
+    return [];
+  }
+
   /** Oldest pending intent for a parent session plus seat (insertion
    * order): the session.created FIFO-fallback target (dispatch-jp2).
    * Exact after-links never consult this — already-linked children

@@ -19,6 +19,7 @@ import {
 } from "../v2/config-install.js";
 import {
   createQuotaLedger,
+  internalTestingProceeds,
   isByokGrantLive,
   nextTierInLane,
   resolveExhaustion,
@@ -640,7 +641,7 @@ describe("REVISION dispatch_retrieve: subprocess adapter path per seat", () => {
     assert.equal(out.ok, true);
     assert.equal((out["stamp"] as { url: string }).url, "https://x.example/a");
   });
-  it("writer approved-only: unapproved refuses, envelope-named passes", () => {
+  it("writer approved-only: unapproved refuses, static-named passes", () => {
     const call = retrieveDef({ retrieval: { donsetchRun: okRun, approvedLookups: ["https://ok.example/a"] } });
     const refused = call({ lane: "fetch", url: "https://random.example/x" }, "writer");
     assert.equal(refused.ok, false);
@@ -975,5 +976,303 @@ describe("ROUND-2 FIX E: subprocess timeout is config-data with a documented def
     const out = runDonsetchSubprocess(["echo", "hi"], { timeoutMs: 5_000 });
     assert.equal(out.status, 0);
     assert.match(out.stdout, /hi/);
+  });
+});
+
+// --------------------------------- DEPLOY GAP: active-envelope threading --
+
+describe("DEPLOY GAP: writer gate reads the ACTIVE envelope (three-source order)", () => {
+  function envelopeInput(): Record<string, unknown> {
+    return {
+      delegationId: "d1",
+      lineageId: "l1",
+      taskId: "t1",
+      seat: "writer",
+      issuedBy: "dispatcher",
+      taskContent: "do it",
+      requirements: [],
+      prohibitions: [],
+      artifacts: [],
+      omissions: [],
+      specRevision: "r1",
+      returnContract: "return",
+      issuedAt: NOW,
+      approvedLookups: ["https://ok.example/a"],
+    };
+  }
+  async function wired(): Promise<{
+    before: (event: ToolExecuteEvent) => void;
+    registry: DelegationRegistry;
+  }> {
+    const befores: Array<(event: ToolExecuteEvent) => void> = [];
+    const registry = new DelegationRegistry();
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          befores.push(listener as (event: ToolExecuteEvent) => void);
+        },
+        appendDecisionLog(): void {},
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      { delegation: registry } as never,
+    );
+    return { before: befores[0] as (event: ToolExecuteEvent) => void, registry };
+  }
+  function delegateToolFor(registry: DelegationRegistry): (input: Record<string, unknown>) => { registered?: boolean } {
+    const defs: Array<{ name: string; execute: (input: Record<string, unknown>, context: { sessionID: string; agent: string }) => { content: string } }> = [];
+    registerDispatchTools({ add: (def) => void defs.push(def as never) }, { delegation: registry } as never);
+    const found = defs.find((d) => d.name === "delegate");
+    assert.ok(found !== undefined);
+    return (input) =>
+      JSON.parse(found.execute(input, { sessionID: "parent-1", agent: "dispatcher" }).content) as { registered?: boolean };
+  }
+  it("(a) the active envelope approves: child link and parent match both pass; unapproved refuses", async () => {
+    const { before, registry } = await wired();
+    const delegate = delegateToolFor(registry);
+    assert.equal(delegate(envelopeInput()).registered, true);
+    assert.equal(registry.linkChildExact("d1", "child-1").linked, true);
+    const approved = { lane: "fetch", url: "https://ok.example/a" };
+    assert.doesNotThrow(() => before({ tool: "dispatch_retrieve", input: approved, agent: "writer", sessionID: "child-1" }));
+    assert.doesNotThrow(() => before({ tool: "dispatch_retrieve", input: approved, agent: "writer", sessionID: "parent-1" }));
+    assert.throws(
+      () => before({ tool: "dispatch_retrieve", input: { lane: "fetch", url: "https://random.example/x" }, agent: "writer", sessionID: "child-1" }),
+      /RETRIEVAL-NOT-APPROVED/,
+    );
+  });
+  it("(b) the standing allowlist approves without any envelope", async () => {
+    const befores: Array<(event: ToolExecuteEvent) => void> = [];
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          befores.push(listener as (event: ToolExecuteEvent) => void);
+        },
+        appendDecisionLog(): void {},
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      { retrieval: { standingAllowlist: ["allow.example"] } } as never,
+    );
+    const before = befores[0] as (event: ToolExecuteEvent) => void;
+    assert.doesNotThrow(() =>
+      before({ tool: "dispatch_retrieve", input: { lane: "fetch", url: "https://docs.allow.example/p" }, agent: "writer", sessionID: "ses-x" }),
+    );
+  });
+  it("(c) neither source refuses (unbound delegation, empty allowlist)", async () => {
+    const { before } = await wired();
+    assert.throws(
+      () => before({ tool: "dispatch_retrieve", input: { lane: "fetch", url: "https://random.example/x" }, agent: "writer", sessionID: "ses-orphan" }),
+      /RETRIEVAL-NOT-APPROVED/,
+    );
+  });
+});
+
+// --------------------------------- DEPLOY GAP ROUND 2: execute-gate threading --
+
+describe("DEPLOY GAP ROUND 2: execute matches the hook's three-source gate", () => {
+  const ENVELOPE_APPROVAL = "https://ok.example/a";
+  function envelopeInput(): Record<string, unknown> {
+    return {
+      delegationId: "d1",
+      lineageId: "l1",
+      taskId: "t1",
+      seat: "writer",
+      issuedBy: "dispatcher",
+      taskContent: "do it",
+      requirements: [],
+      prohibitions: [],
+      artifacts: [],
+      omissions: [],
+      specRevision: "r1",
+      returnContract: "return",
+      issuedAt: NOW,
+      approvedLookups: [ENVELOPE_APPROVAL],
+    };
+  }
+  const IDENTITY = { model: "m", variant: "v", preset: "p", seatConfig: "writer", tools: "t", hostVersion: "h" };
+  const CTX = { promptFingerprint: "fp", workspace: "/w", permissionEpoch: "e" };
+  const RUN = () => ({ status: 0 as number | null, stdout: "body https://ok.example/a", stderr: "" });
+  function toolsFor(registry: DelegationRegistry): {
+    delegate: (input: Record<string, unknown>) => { registered?: boolean };
+    retrieve: (input: Record<string, unknown>, sessionID: string, agent: string) => { ok?: boolean; reason?: string; [k: string]: unknown };
+  } {
+    const defs: Array<{ name: string; execute: (input: Record<string, unknown>, context: { sessionID: string; agent: string }) => { content: string } }> = [];
+    registerDispatchTools({ add: (def) => void defs.push(def as never) }, {
+      delegation: registry,
+      retrieval: { donsetchRun: RUN },
+    } as never);
+    const parse = (name: string) => {
+      const found = defs.find((d) => d.name === name);
+      assert.ok(found !== undefined, `${name} registered`);
+      return found;
+    };
+    const delegate = parse("delegate");
+    const retrieve = parse("retrieve");
+    return {
+      delegate: (input) =>
+        JSON.parse(delegate.execute(input, { sessionID: "parent-1", agent: "dispatcher" }).content) as { registered?: boolean },
+      retrieve: (input, sessionID, agent) =>
+        JSON.parse(retrieve.execute(input, { sessionID, agent }).content) as {
+          ok?: boolean;
+          reason?: string;
+          [k: string]: unknown;
+        },
+    };
+  }
+  async function hookFor(registry: DelegationRegistry): Promise<(event: ToolExecuteEvent) => void> {
+    const befores: Array<(event: ToolExecuteEvent) => void> = [];
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          befores.push(listener as (event: ToolExecuteEvent) => void);
+        },
+        appendDecisionLog(): void {},
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      { delegation: registry } as never,
+    );
+    return befores[0] as (event: ToolExecuteEvent) => void;
+  }
+  it("(a) envelope-approved passes BOTH hook and execute; unapproved refuses at both", async () => {
+    const registry = new DelegationRegistry();
+    const { delegate, retrieve } = toolsFor(registry);
+    assert.equal(delegate(envelopeInput()).registered, true);
+    assert.equal(registry.linkChildExact("d1", "child-1").linked, true);
+    const before = await hookFor(registry);
+    const approved = { lane: "fetch", url: ENVELOPE_APPROVAL };
+    assert.doesNotThrow(() => before({ tool: "dispatch_retrieve", input: approved, agent: "writer", sessionID: "child-1" }));
+    assert.equal(retrieve(approved, "child-1", "writer").ok, true);
+    const denied = { lane: "fetch", url: "https://random.example/x" };
+    assert.throws(() => before({ tool: "dispatch_retrieve", input: denied, agent: "writer", sessionID: "child-1" }), /RETRIEVAL-NOT-APPROVED/);
+    const out = retrieve(denied, "child-1", "writer");
+    assert.equal(out.ok, false);
+    assert.equal(out.reason, "RETRIEVAL-NOT-APPROVED");
+  });
+  it("(c) terminal delegation expires the approval at execute (Q40)", async () => {
+    const registry = new DelegationRegistry();
+    const { retrieve } = toolsFor(registry);
+    const terminalEnv = {
+      ...envelopeInput(),
+      delegationId: "d9",
+      lineageId: "l9",
+      taskId: "t9",
+    } as unknown as import("../v2/delegation.js").DelegationEnvelope;
+    assert.deepEqual(registry.register("ses-1", terminalEnv, IDENTITY, CTX), {
+      registered: true,
+      reason: "DELEG-REGISTERED",
+    });
+    registry.complete("ses-1");
+    const out = retrieve({ lane: "fetch", url: ENVELOPE_APPROVAL }, "ses-1", "writer");
+    assert.equal(out.ok, false);
+    assert.equal(out.reason, "RETRIEVAL-NOT-APPROVED");
+    const before = await hookFor(registry);
+    assert.throws(
+      () => before({ tool: "dispatch_retrieve", input: { lane: "fetch", url: ENVELOPE_APPROVAL }, agent: "writer", sessionID: "ses-1" }),
+      /RETRIEVAL-NOT-APPROVED/,
+    );
+  });
+});
+
+// --------------------------------- STAGE C: ship gate, doc, listener --
+
+describe("STAGE C: ship-gate flag wired config -> bindings -> gate", () => {
+  async function setupLines(services?: Record<string, unknown>): Promise<Array<{ kind: string; data: Record<string, unknown> }>> {
+    const lines: string[] = [];
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(): void {},
+        appendDecisionLog(line: string): void {
+          lines.push(line);
+        },
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      services as never,
+    );
+    return lines.map((l) => JSON.parse(l) as { kind: string; data: Record<string, unknown> });
+  }
+  it("absent flag reads fail-closed: the gate refuses, testing unaffected", async () => {
+    const kinds = await setupLines();
+    const gate = kinds.find((l) => l.kind === "retrieval.ship-gate");
+    assert.ok(gate !== undefined, "ship-gate disclosed at setup");
+    assert.equal(gate.data["agplReviewSigned"], false);
+    assert.equal(gate.data["gate"], "refused");
+    assert.equal(internalTestingProceeds(), true);
+  });
+  it("signed flag threads the adapter option into the gate: proceed", async () => {
+    const kinds = await setupLines({ agplReviewSigned: true });
+    const gate = kinds.find((l) => l.kind === "retrieval.ship-gate");
+    assert.equal(gate?.data["agplReviewSigned"], true);
+    assert.equal(gate?.data["gate"], "proceed");
+  });
+  it("kernel gate: false refuses, true proceeds (resolveShipGate direct)", async () => {
+    const { resolveShipGate: gate } = await import("../v2/retrieval.js");
+    assert.equal(gate({ sharedArtifact: true, agplReviewSigned: false }), false);
+    assert.equal(gate({ sharedArtifact: true }), false);
+    assert.equal(gate({ sharedArtifact: true, agplReviewSigned: true }), true);
+    assert.equal(gate({ sharedArtifact: false }), true);
+  });
+});
+
+describe("STAGE C: live-listener parked dispatch_retrieve is observable", () => {
+  it("the plugin-bound after-hook logs retrieval.skipped, never stamp/failure", async () => {
+    const lines: string[] = [];
+    const afters: Array<(event: ToolExecuteAfterEvent) => void> = [];
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(): void {},
+        onToolExecuteAfter(listener): void {
+          afters.push(listener as (event: ToolExecuteAfterEvent) => void);
+        },
+        appendDecisionLog(line: string): void {
+          lines.push(line);
+        },
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      undefined,
+    );
+    assert.ok(afters.length > 0, "after-hook registered");
+    afters[0]({
+      tool: "dispatch_retrieve",
+      input: { lane: "fetch", url: "https://x.example/a" },
+      result: { ok: false, reason: "RETRIEVAL-NOT-APPROVED" },
+      agent: "writer",
+    });
+    const kinds = lines.map((l) => (JSON.parse(l) as { kind: string }).kind);
+    assert.ok(kinds.includes("retrieval.skipped"), "parked early return observable");
+    for (const banned of ["retrieval.stamp", "retrieval.failure", "retrieval.degraded-stamp", "retrieval.list"]) {
+      assert.ok(!kinds.includes(banned), `no ${banned} for a skipped adapter call`);
+    }
+  });
+});
+
+describe("STAGE C: AGPL doc reflects the as-built shape", () => {
+  it("the review carries the subprocess adapter, the absent MCP, the skew, the caveats, and the awaiting signature", () => {
+    const doc = readFileSync(new URL("../../docs/AGPL-BOUNDARY-REVIEW.md", import.meta.url), "utf8");
+    assert.match(doc, /dispatch_retrieve/);
+    assert.match(doc, /NEVER linked as a library/);
+    assert.match(doc, /MCP surface is NOT\s+used/);
+    assert.match(doc, /2\.3\.4/);
+    assert.match(doc, /experimental/);
+    assert.match(doc, /context7/i);
+    assert.match(doc, /AWAITING SIGNATURE/);
+    assert.match(doc, /agplReviewSigned/);
   });
 });

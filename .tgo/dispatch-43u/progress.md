@@ -442,3 +442,109 @@ model to list `tools.donsetch.*`, explicitly out of scope here).
   Awkwardness note (recorded): none — the adapter's `opts`/`PILOT_ROOT`/`log` locals made the threading a straight setup-time block; the resolver import follows the file's existing absolute-path import style. Pre-existing `MODULE_TYPELESS_PACKAGE_JSON` warning on the dist import (deps/package.json lacks `type: module`) — same shape as all other dist imports, not introduced here.
 - DEPLOY: `npm run build` green (postbuild closure gate: 9 files, deployed layout resolves); Target 1 `dist/v2/*` -> `deps/dispatch-dist/` (58 files, incl. new retrieval-tools.js); Target 2 9-file closure -> `deps/` root; `diff -r dist/v2 deps/dispatch-dist` IDENTICAL; all 9 closure files cmp-identical; `node --check` adapter OK; `deps/v2 -> dispatch-dist` symlink intact; service restarted (old PID 97671 -> new PID 28916 LISTEN); `/tmp/pollgate.sh` POLL_PASS iter=3; `api plugin.list` 106 total / 0 failed, dispatch local-path active.
 - 9-TOOL LIVE BATTERY: tools.add since boot = 9 distinct dispatch tools — delegate, status, complete, approve, bead, review, sdd, memory, retrieve (36 add lines across the host's per-setup re-imports). `retrieval.bindings` in the boot log: grantTiers [exa], keyPresentTiers [], standingCount -1. `retrieval.donsetch.version`: 2.3.4 vs pinned 4.3.3 mismatch disclosure (known skew, advisory).
+- Commit: d6edfb5 — exactly 14 files (10 Stage B sources/tests + 3 tool-count battery files + force-added progress.md); `git show --name-only` matches. AGENTS.md, .beads/interactions.jsonl, all other .tgo files excluded. No push.
+
+Status: committed + deployed, Horowitz READY.
+
+## Stage B revision (deploy gap)
+- The writer gate read static services.retrieval.approvedLookups (empty at
+  runtime → always refuse). FIXED in plugin.ts: the gate resolves the ACTIVE
+  envelope's approvedLookups from the calling session —
+  DelegationRegistry.approvedLookupsForSession (exact child link first, then
+  the parent+seat match; non-terminal intents only — terminal approvals
+  expired with the task per Q40; fresh array, never the stored reference).
+- Three-source order recorded: (a) active envelope (primary per F10-WR-03),
+  (b) standing allowlist, (c) static bindings default. ANY match approves.
+  Unbound delegation (no registry, or no active intent — e.g. a direct
+  writer session) falls through to (b)/(c) only.
+- Tests: (a) delegate registers intent with approvedLookups → linkChildExact
+  → writer call on the child session passes, on the parent session passes
+  (parent+seat match), unapproved target refuses; (b) standing allowlist
+  approves with no envelope; (c) neither refuses; (d) the rollover carry
+  test still passes with the new source order.
+- Delta note: Stage B round 2 2407/0 → deploy gap 2410/0 (+3 tests).
+- No commit, no deploy (the fix rides the Stage C deploy).
+
+## Stage B revision (deploy gap, round 2)
+- FIX 1: dispatch_retrieve's own execute repeated the writer check on the
+  STATIC bindings only — an envelope-approved URL passed the hook then
+  refused at execute. FIXED in tools.ts: retrieveTool takes the delegation
+  registry alongside the retrieval bindings (registration passes both);
+  execute resolves approvedLookupsForSession(context.sessionID, "writer")
+  with the identical three-source order as the hook (active envelope →
+  standing allowlist → static bindings).
+- FIX 2: naming drift fixed — "envelope-named passes" retitled
+  "static-named passes" (it threads the static list); the retrieve-tool
+  comment uses the three-source vocabulary.
+- FIX 3: terminal-intent expiry pinned at execute (Q40) — a completed
+  delegation's approvals return [] and the writer call refuses at BOTH hook
+  and execute.
+- Tests: (a) envelope-approved passes hook + execute end-to-end (delegate →
+  intent → child link → hook pass → execute ok); unapproved refuses at both;
+  (c) terminal delegation refuses at both. Delta note: 2410/0 → 2412/0 (+2).
+- No commit, no deploy (rides the Stage C deploy).
+
+## Stage C (2026-12-06)
+- AGPL review finalized for signature (docs/AGPL-BOUNDARY-REVIEW.md): §§1–7
+  stand as the historical 2026-09-29 record; new §8 Option-B as-built
+  addendum (subprocess adapter ONLY via dispatch_retrieve, guard-enforced,
+  never linked; MCP surface NOT used — probe-verified; exa entry stays with
+  the recorded Code Mode experimental caveat; aggregation-not-derivative
+  conclusion carried to the as-built facts) + §9 signature block AWAITING
+  SIGNATURE (reviewer/date/scope/signature; gate refuses until signed,
+  testing proceeds). As-built disclosures recorded: 2.3.4-vs-4.3.3 skew,
+  context7 absence.
+- Ship-gate flag wired end-to-end: DispatchServiceBindings.agplReviewSigned?
+  (adapter-read plugin option, default false fail-closed); setup logs
+  retrieval.ship-gate (flag + proceed/refused verdict + disclosure — the
+  wiring made observable); kernel resolveShipGate consumes it (unchanged).
+  Release-flow consumption is F6's distribution surface (recorded).
+- Disclosure-surface decision (record): the decision log is the v1
+  disclosure surface (stamps/failures/ledger already logged; WR-08 both
+  branches covered); a status-board retrieval line is a FOLLOW-UP, no code.
+- Stage B nits folded: live-listener test added (plugin-bound after-hook on
+  dispatch_retrieve → retrieval.skipped observable, no stamp/failure lines —
+  new retrieval.skipped kind, trivial, never-silent consistent);
+  AGENTS.md/.beads/.tgo out of scope (recorded).
+- Tests: flag absent → refused + testing proceeds; signed → proceed; kernel
+  direct all four branches; live-listener parked observable; AGPL doc
+  content pinned (machine-checkable via import.meta.url). Delta note:
+  2412/0 → 2417/0 (+5). The bead's test count is green end-to-end.
+- No commit, no deploy (Stage C deploy follows review; the AGPL signature is
+  a USER step before any push). This completes the F10 bead implementation.
+
+## Stage C commit + deploy (2026-12-06)
+
+- FOLD-IN (Horowitz READY three non-blocking gaps):
+  (a) adapter read — live-owned `deps/dispatch-adapter/index.js` reads
+  `opts.agplReviewSigned` (boolean-only; absent -> omitted) in the same
+  setup block that reads `retrievalStandingAllowlist` (Stage B precedent)
+  and passes it as top-level `services.agplReviewSigned`; per-setup merged
+  object preserves the no-mutate-singletons rule; `node --check` OK. This
+  makes plugin.ts:379 TRUE at deploy (no comment change).
+  (b) scan citation — `src/tests/adapter.test.ts` no-donsetch-import scan
+  now covers `src/v2/*.ts` (29 files) plus
+  `src/adapter/donsetch-adapter.ts` via `readdirSync`; same
+  from/require-donsetch assertions per file; AGPL-BOUNDARY-REVIEW.md:81-82
+  stays accurate with the extended scan.
+  (c) naming nit — AGPL-BOUNDARY-REVIEW.md:104 now cites the log KIND name
+  `retrieval.donsetch.version` (not the `version-mismatch` disclosure-string
+  prefix).
+- GATES: `npm test` 2417 pass / 0 fail (681 suites); `npx tsc --noEmit`
+  clean (exit 0). Scan extension adds assertions inside the existing test
+  (count stays 2417/0).
+- DEPLOY: `npm run build` green (postbuild closure gate: 9 files, deployed
+  layout resolves); Target 1 `dist/v2/*` -> `deps/dispatch-dist/` (58 files);
+  Target 2 9-file closure -> `deps/` root; `diff -r dist/v2
+  deps/dispatch-dist` IDENTICAL; all 9 closure files cmp-identical; `node
+  --check` adapter OK; `deps/v2 -> dispatch-dist` symlink intact; service
+  restarted (old PID 28916 -> new PID 55754 LISTEN); `/tmp/pollgate.sh`
+  POLL_PASS iter=3; `api plugin.list` 106 total / 0 failed, dispatch active.
+- 9-TOOL LIVE BATTERY: tools.add since boot = 9 distinct dispatch tools —
+  approve, bead, complete, delegate, memory, retrieve, review, sdd, status
+  (72 add lines across the host's per-setup re-imports).
+  `retrieval.bindings` in the boot log: grantTiers [exa], keyPresentTiers
+  [], standingCount -1. `retrieval.ship-gate`: agplReviewSigned False ->
+  gate refused + testing-proceeds disclosure (the fail-closed default
+  observable — the live config carries no flag). `retrieval.donsetch.version`:
+  2.3.4 vs pinned 4.3.3 mismatch disclosure (known skew, advisory).

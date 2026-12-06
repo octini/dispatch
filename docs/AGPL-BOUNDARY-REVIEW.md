@@ -1,6 +1,7 @@
 # AGPL BOUNDARY REVIEW — Dispatch / donsetch (SIGNED 2026-09-29 — user's sign-off)
 
 Status: **SIGNED 2026-09-29 (the user's sign-off) — the v1 release gate's AGPL ship-blocker (PS-SEAM-07) is satisfied.**
+Addendum 2026-12-06 (§8): the as-built Option-B shape — AWAITING user signature before any GitHub push (the ship gate enforces; §8 states the block).
 This is a factual boundary review, not a legal opinion. Nothing here is legal advice.
 
 ## 1. Scope + date
@@ -62,3 +63,66 @@ By signing, the user agrees to the following statement:
 - The tokenizer pins, other model/extension pins, keyless-cap figures, and the five user-worded value pins (PIN-RECORD section 9.2) are NOT this review's concern.
 - CLOSED 2026-09-29 (issue tgo-esi6): donsetch LICENSE identity (AGPL-3.0-only, sourced — see section 5) and tarball pin (integrity + shasum + tarball URL + gitHead — see sections 3/5 and PIN-RECORD). The boundary ruling is now sourced.
 - CLOSED 2026-09-29 (the user's sign-off): the user's signature. PS-SEAM-07 satisfied; no open items remain.
+
+## 8. Option-B as-built addendum (2026-12-06 — AWAITING SIGNATURE)
+
+Scope: the as-built Option-B retrieval shape (dispatch-43u Stages A/B,
+USER-APPROVED 2026-12-06): the 2.4.4 native websearch/webfetch primary,
+Context7 versioned docs, donsetch integrated as the deep-crawl/PDF lane,
+Exa/Parallel keyed BYOK diversity slots. This addendum extends §§1–7 (which
+stand as the historical record for the Pi-era posture); it re-states the
+boundary for what was actually built.
+
+As-built mechanism (F10-WR-02): donsetch 4.3.3 (AGPL-3.0-only, §5 pin
+unchanged) is integrated via the SUBPROCESS ADAPTER ONLY — the plugin's own
+`dispatch_retrieve` tool shells out to the `donsetch` binary per call
+(permission-check → subprocess invoke → stamp → fallback route;
+`guardProductionSeam` enforces the subprocess form; `buildDonsetchInvocation`
+owns the argv). NEVER linked as a library: no donsetch import exists in the
+plugin (the adapter-test source scan pins this). The MCP surface is NOT
+used — the 2026-12-06 surfacing probe verified both MCP servers connect and
+advertise yet NO MCP tool reaches the model's direct surface (RUN8C holds on
+2.4.4); the `mcp.servers.donsetch` entry was removed from the live config as
+dead weight. The Exa MCP entry STAYS: it feeds the Code Mode
+(`tools.exa.web_fetch_exa` model-observed; `tools.exa.web_search_exa`
+m6-confirmed working path) — with the recorded experimental caveat: Code
+Mode is an experimental host surface and a host change could remove it; the
+native + dispatch_retrieve lanes are the stable paths.
+
+Boundary analysis (unchanged conclusion, as-built facts): the subprocess
+spawn is AGGREGATION, not a derivative work — the standard GPL/AGPL boundary
+for separate-process invocation (§2 analysis applies verbatim: separate
+programs, arm's-length CLI communication, no vendored/forked/linked code).
+The dispatch_retrieve tool is the plugin's own code calling the subprocess;
+it contains no donsetch code. The public-repo dimension (§3) is unchanged:
+stock pinned release, unmodified, not offered as a network service by this
+project; any shared-network-service deployment stays out of scope and
+requires its own review.
+
+As-built disclosures (advisory, never silent): the installed donsetch binary
+reports 2.3.4 vs the pinned 4.3.3 — the setup-time version check discloses
+`retrieval.donsetch.version` on every plugin setup. No context7
+server is configured on this host — the docs lane degrades to native
+webfetch; the context7 integration is a follow-up when the host surfaces
+MCP tools or via a REST adapter.
+
+## 9. Signature block (Option-B as-built — AWAITING SIGNATURE)
+
+By signing, the user agrees to the following statement:
+
+> "I have read this review including the §8 Option-B as-built addendum and
+> accept the AGPL boundary posture for shipping Dispatch: donsetch as a
+> separate unlinked subprocess (unmodified, pinned 4.3.3, invoked only via
+> the dispatch_retrieve subprocess adapter), the MCP surface unused, the Exa
+> MCP entry retained for the Code Mode path with its experimental caveat;
+> not offered as a network service by this project; the native-extension
+> fallback is not shipped; any shared network deployment is out of scope
+> and requires a separate decision."
+
+- Reviewer: the user (ryangking)
+- Date: ________________
+- Scope: the as-built Option-B shape (§8)
+- Signature: ________________
+- Status: AWAITING SIGNATURE — the ship gate (`agplReviewSigned`, default
+  false) refuses shipment and any shared build until signed; internal pinned
+  testing proceeds without it (F10-WR-11).

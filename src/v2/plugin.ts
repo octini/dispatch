@@ -52,6 +52,7 @@ import {
   type StagedEntry,
 } from "./memory-context.js";
 import {
+  AGPL_REVIEW_SIGNED_DEFAULT,
   assertByokCallAuth,
   boundSnippet,
   createQuotaLedger,
@@ -60,6 +61,7 @@ import {
   recordFailure,
   resolveExhaustion,
   resolvePaidRoute,
+  resolveShipGate,
   seatRetrievalAccess,
   stampEvidence,
   TIER_REGISTRY,
@@ -371,6 +373,13 @@ export interface DispatchServiceBindings {
   /** Configured quota-warning threshold, provider percent (F7-MP-07c): no
    * invented default — absent means NO threshold warning fires. */
   readonly usageWarnPercent?: number | undefined;
+  /** AGPL ship-gate flag (Stage C, F10-WR-11): the adapter reads the
+   * config/plugin option and passes it here; default false (fail-closed).
+   * The kernel's resolveShipGate consumes it. The flag is wired end-to-end
+   * (config -> adapter -> bindings -> gate); the release-flow consumption
+   * (the GitHub push / distribution build check) lands with F6's
+   * distribution surface — this plugin only carries and discloses it. */
+  readonly agplReviewSigned?: boolean | undefined;
   /** Configured per-session cost ceiling in USD (F7-MP-08/BQ3): no invented
    * default — absent means no ceiling check. */
   readonly costCeilingUsd?: number | undefined;
@@ -1564,8 +1573,17 @@ export async function setupDispatchPlugin(
     // BYOK tiers consume the two-gate here (FIX 4/G5): no live grant —
     // RETRIEVAL-NO-GRANT; grant without key — the call fails auth (the
     // failure records verbatim). Keyless lanes (native, donsetch adapter)
-    // need no gate. Writer search/fetch calls require an approved lookup;
-    // every seat's calls pass the read-only gate.
+    // need no gate. Writer search/fetch calls require an approved lookup
+    // (deploy gap fix, F10-WR-03): THREE sources in order — (a) the ACTIVE
+    // delegation envelope's approvedLookups (per-delegation approval, the
+    // primary source: resolved from the calling session via the child link,
+    // else the parent+seat match), (b) the standing allowlist (user-level
+    // approval), (c) the static bindings list (deploy-time default, usually
+    // empty). ANY match approves. Unbound delegation (no registry, or the
+    // writer's session holds no active intent — e.g. a direct writer
+    // session) falls through to (b)/(c) only: no envelope, no
+    // per-delegation approval. Recorded semantics, never silent.
+    // Every seat's calls pass the read-only gate.
     if (isRetrievalTool(event.tool) && typeof event.agent === "string" && isDispatchSeat(event.agent)) {
       const op = toolRetrievalOpFor(event.tool, event.input);
       const tier = resolveAfterTier(event.tool, event.input);
@@ -1589,8 +1607,10 @@ export async function setupDispatchPlugin(
       }
       if (event.agent === "writer" && (op === "search" || op === "fetch")) {
         try {
+          const envelopeApprovals =
+            bound?.delegation?.approvedLookupsForSession(event.sessionID, event.agent) ?? [];
           assertWriterRetrievalCall(event.tool, event.input, {
-            named: bound?.retrieval?.approvedLookups ?? [],
+            named: [...envelopeApprovals, ...(bound?.retrieval?.approvedLookups ?? [])],
             allowlist: bound?.retrieval?.standingAllowlist ?? [],
           });
         } catch (err) {
@@ -1613,6 +1633,18 @@ export async function setupDispatchPlugin(
     }
   });
 
+  // Stage C: ship-gate flag disclosure (F10-WR-11). The adapter threads the
+  // config/plugin option into the bindings; absent reads as the fail-closed
+  // default (unsigned). The gate governs SHIPMENT (F6's release flow), not
+  // testing — this line discloses the wired state, never blocks setup.
+  const agplSigned = bound?.agplReviewSigned ?? AGPL_REVIEW_SIGNED_DEFAULT;
+  log("retrieval.ship-gate", {
+    agplReviewSigned: agplSigned,
+    gate: resolveShipGate({ sharedArtifact: true, agplReviewSigned: agplSigned }) ? "proceed" : "refused",
+    disclosure: agplSigned
+      ? "AGPL boundary review signed: shared builds may proceed (F10-WR-11)"
+      : "AGPL boundary review unsigned: shipment and shared builds refused until the user signs; internal pinned testing proceeds (F10-WR-11)",
+  });
   // FIX 6 (G8): setup-time donsetch version check (F10-WR-02 — the adapter
   // owns version; the session-bootstrap precedent). Advisory: the MCP
   // server still registers on mismatch/absence; the disclosure is the
@@ -1686,6 +1718,8 @@ export async function setupDispatchPlugin(
               ...outcome.failure,
               ledger: outcome.ledgerDisclosure,
             });
+          } else if (outcome.kind === "parked") {
+            log("retrieval.skipped", { tool: event.tool, disclosure: outcome.disclosure });
           }
         }
       } catch {

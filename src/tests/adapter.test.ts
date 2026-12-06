@@ -6,7 +6,7 @@
 // and probe-pinned backoff values (UNVERIFIED).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import {
   ADAPTER_FORM,
   BACKOFF_STATUS,
@@ -397,9 +397,16 @@ describe("AGPL separate-process boundary (F6-Q5, PS-SEAM-07)", () => {
   });
 
   it("adapter source carries no donsetch static import or require", () => {
-    const source = readFileSync(new URL("../../src/adapter/donsetch-adapter.ts", import.meta.url), "utf8");
-    assert.ok(!/from\s+['"]donsetch/.test(source));
-    assert.ok(!/require\(\s*['"]donsetch/.test(source));
+    const sources = [
+      readFileSync(new URL("../../src/adapter/donsetch-adapter.ts", import.meta.url), "utf8"),
+      ...readdirSync(new URL("../../src/v2/", import.meta.url))
+        .filter((name) => typeof name === "string" && name.endsWith(".ts"))
+        .map((name) => readFileSync(new URL(`../../src/v2/${name}`, import.meta.url), "utf8")),
+    ];
+    for (const source of sources) {
+      assert.ok(!/from\s+['"]donsetch/.test(source));
+      assert.ok(!/require\(\s*['"]donsetch/.test(source));
+    }
   });
 
   it("default runner pins the donsetch command and refuses anything else", () => {

@@ -2389,7 +2389,10 @@ type SddToolCallerSeat = "dispatcher" | "writer" | "seeker" | "expert";
 // (envelope approvedLookups OR the standing allowlist); the
 // dispatcher/expert run LIST-ONLY ENFORCED (shapeListOnlyResult applied in
 // this execute — the G3 fix for this path; the native path cannot be
-// mutated by the after-hook, recorded). Failures classify verbatim, the
+// mutated by the after-hook, recorded). The writer gate resolves the same
+// three sources as the hook (the active envelope → the standing allowlist
+// → the static bindings) via the delegation registry the registration
+// passes alongside the retrieval bindings. Failures classify verbatim, the
 // quota ledger records the attempt, the read-only gate applies. Version
 // trust comes from setup (the setup logs the check); execute trusts setup.
 const RETRIEVE_SCHEMA: Record<string, unknown> = {
@@ -2402,7 +2405,10 @@ const RETRIEVE_SCHEMA: Record<string, unknown> = {
   },
 };
 
-function retrieveTool(retrieval: RetrievalRuntimeBindings | undefined): DispatchToolDefinition {
+function retrieveTool(
+  retrieval: RetrievalRuntimeBindings | undefined,
+  delegation: DelegationRegistry | undefined,
+): DispatchToolDefinition {
   return {
     name: "retrieve",
     description: "Retrieve from the web via the donsetch subprocess adapter (search a query; fetch or crawl a URL). Seeker full; writer approved-only (the lookup must be named in the delegation envelope or on the standing allowlist); dispatcher/expert list-only (titles + URLs + bounded snippets). Read-only: no posts, no state changes.",
@@ -2425,8 +2431,10 @@ function retrieveTool(retrieval: RetrievalRuntimeBindings | undefined): Dispatch
       }
       if (seat === "writer" && (op === "search" || op === "fetch")) {
         try {
+          const envelopeApprovals =
+            delegation?.approvedLookupsForSession(context.sessionID, "writer") ?? [];
           assertWriterRetrievalCall("dispatch_retrieve", { lane, ...(lane === "search" ? { query: target } : { url: target }) }, {
-            named: retrieval?.approvedLookups ?? [],
+            named: [...envelopeApprovals, ...(retrieval?.approvedLookups ?? [])],
             allowlist: retrieval?.standingAllowlist ?? [],
           });
         } catch (err) {
@@ -2500,7 +2508,7 @@ export function registerDispatchTools(
       preset: services?.modelPreset,
       disclose: services?.disclose,
     }),
-    retrieveTool(services?.retrieval),
+    retrieveTool(services?.retrieval, services?.delegation),
   ];
   for (const def of defs) {
     editor.add(def);
