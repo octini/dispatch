@@ -20,5 +20,15 @@ source-family label for the same skill — one skill, not two.
 
 Front-matter carries name, description, seat, and provenance metadata.
 The prose body of each file passes `gateSkillTextAdmission`
-(`src/v2/skills.ts`, F8-PS-13). Packaging via the F6-PD-04 artifact path
-is Stage B work, not here.
+(`src/v2/skills.ts`, F8-PS-13).
+
+Stage B pipeline (F8-PS-01/04/05/07/08/09): `loadSkillBody`
+(`src/prompt.ts`) reads these files from the artifact's `skills/` tree
+(resolved from the artifact root, enforced inside it, exposure-counted at
+load); the license verdicts resolve from `LICENSE_VERDICT_TABLE`
+(`src/v2/skills.ts`, PIN-RECORD section 2) with the `skillLicenseVerdicts`
+plugin override; the required schema rides `SKILL_INDEX.required`
+(all false — the spec declares none); user skills admit via
+`admitUserSkillDir` (absent dir = DISABLED). Deploy copies this tree to
+`deps/skills/` (LIVE-INSTALL Deploy, Target 3, F6-PD-04 whole-artifact
+parity) — no separate skill channel.

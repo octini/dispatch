@@ -164,3 +164,166 @@ Stage A: the packaged skill bodies (content authoring + tests; no commit).
 - Message: "dispatch-vml Stage A: 20 skill bodies (F6Q4 PASS
   source-adapted, provenance complete, claim-gate green, detector tuned
   for procedure verbs); Horowitz READY". No push.
+
+### Commit hash
+- Committed 5e24a9b838b153ec635f87da2358df3ef1fa3cb9
+  ("dispatch-vml Stage A: 20 skill bodies (F6Q4 PASS source-adapted,
+  provenance complete, claim-gate green, detector tuned for procedure
+  verbs); Horowitz READY"). `git show --name-only` matches the 25-file
+  set (20 SKILL.md + README + skills-bodies.test.ts + v2-claims.test.ts +
+  claims-detector.ts + this progress.md); AGENTS.md,
+  .beads/interactions.jsonl, all other .tgo files excluded. No push.
+
+## Stage B: the skill admission pipeline (F8-PS-01/04/05/07/08/09)
+
+### Objective
+Wire the Stage A bodies into a live pipeline: real-body loader, license-verdict fetch, required-declaration schema, user-dir admission, tooling decision, staging definition. Implementation + tests; no commit (Horowitz review follows).
+
+### Tooling note
+The `edit`/`write` tools were down for the whole stage (AFT store floor
+mismatch: storage_requires_newer_reader — reads worked, writes failed).
+All changes landed via bash + python exact-match patching (anchors asserted
+unique), verified by `git diff`, `tsc`, and the suite. No content difference
+vs the normal path; Horowitz should weigh the patch method only for
+provenance, not correctness.
+
+### Touch set
+- src/v2/skills.ts (pure kernel, still no I/O): LICENSE_VERDICT_TABLE +
+  SkillPluginOptions + normalizeLicenseFamily + licenseVerdictForFamily +
+  licenseNoticeForFamily + admitRosterSkillByFamily (F8-PS-01); requiredSkillsIn
+  + checkRequiredSuperset (F8-PS-04); isUserSkillsEnabled +
+  assertUserSkillSeat + userSkillsForSeat (F8-PS-07); SKILLS_DIR_NAME +
+  parseSkillFrontMatter + assertSkillNameSafe + resolveSkillBodyPath +
+  assertPathInsideArtifact (F8-PS-05/08).
+- src/prompt.ts (I/O-capable assembly, node:fs precedent): discoverArtifactRoot
+  + LoadSkillBodyOptions/LoadedSkillBody + loadSkillBody real loader +
+  requiredSkillsFor + loadRequiredSkillBodies (F8-PS-04/05/08/09);
+  AdmittedUserSkill/UserSkillDirResult + admitUserSkillDir (F8-PS-07);
+  measurement-tooling record on the estimator (F8-PS-09).
+- src/config.ts: DispatchConfig.skills?: SkillPluginOptions (optional; no
+  existing construction breaks — session-attach.test.ts untouched).
+- src/tests/skills-stage-b.test.ts (new): 24 tests.
+- docs/v2-migration/LIVE-INSTALL.md: Deploy gains Target 3 (skills/ →
+  deps/skills/) + verify line + deploy-time-not-build-time record.
+- skills/README.md: packaging note replaced with the Stage B pipeline record.
+
+### Decisions (all recorded per the spec task)
+- Verdict table as CODE CONSTANT (not config-read): verdicts are spec-phase
+  pins, identical every run; the skillLicenseVerdicts? plugin override covers
+  the user level. Absent the override, the table stands.
+- Unknown license family → admission REFUSES fail-closed (throw, never silent).
+  Body with NO family field = Dispatch-fresh (no upstream text, nothing to
+  gate) → admits original. addyosmani/agent-skills stays tabled though no
+  body adapts its text (exception stands).
+- Staging = DEPLOY-TIME copy skills/ → deps/skills/ (Target 3), matching the
+  F6-PD-04 staging-and-swap whole-artifact pattern. No build change: tsc
+  rootDir is src/ (never emits skills/ into dist/), and package.json `files`
+  already ships skills/ at the package root. LIVE-INSTALL.md updated (the
+  deploy procedure is doc-owned).
+- Required schema ships ALL-FALSE: the spec declares none required
+  (section 2.4 names no workflow). The schema (SKILL_INDEX.required) +
+  the enforcement path (deterministic load, add-never-drop superset,
+  trim-exempt) are proven by tests, not by live required rows.
+- User-dir mirrors the roster layout (<dir>/<name>/SKILL.md); absent =
+  DISABLED (no invented default). Seat declarations accept exactly the roster
+  designations (four seats + any + human-only); unknown seat refuses. User
+  skills skip the roster license gate (user-licensed, recorded). Per-body
+  exposure-bound refusal applies at admission; whole-prompt accounting stays
+  in buildPromptCore.
+- Tooling: NOT chosen. estimateTokens_UNVERIFIED stays the unit for build
+  check AND runtime accounting with the UNVERIFIED caveat; the assigned-model
+  tokenizer is the section-7 contract. No new dependency (pinned by test:
+  no token* deps).
+- Loader returns the prose body (front-matter stripped, prompt-ready) with
+  tokens counted over it; verdict disclosure rides along. Claim gate stays
+  build-time for roster bodies; user bodies gate live at admission.
+- assertInsideArtifact(channel) is called at every roster load (default
+  plugin-artifact): the no-separate-channel rule is enforced at the load
+  site, not just declared.
+
+### Gates
+- `npm test`: 2542 pass / 0 fail (705 suites). Baseline 2518/0 + 24 new.
+- `npx tsc --noEmit`: clean (also via the build step inside npm test).
+- Postbuild closure gate: green inside the build (prompt.ts adds only bare
+  node: imports + the existing ./v2/skills.js edge — no closure change).
+
+### Status
+- Stage B COMPLETE. No commit, no deploy (the skills/ staging lands at
+  deploy with the review).
+
+## Stage B revision (review findings; Horowitz READY with seven non-blocking notes — three folds)
+
+### Folds (code + tests, this revision)
+- Nit 1 (tokenizer pin, F8-PS-09): the no-tokenizer test iterated
+  `pkg.dependencies ?? {}` — package.json carries no `dependencies` field,
+  so the loop never ran. Fixed to iterate ALL dep fields (dependencies +
+  devDependencies + peerDependencies); the pin now actually checks.
+- Nit 2 (walk-up sentinel, F8-PS-08): `discoverArtifactRoot` adopted the
+  nearest ancestor with a bare `skills/` dir — a degraded install could
+  adopt an ancestor project's tree. Fixed: the sentinel requires
+  `skills/README.md` present (the Dispatch skills dir is identifiable; a
+  bare `skills/` dir alone does not qualify). Tests: the bare-skills
+  ancestor is NOT adopted (throws); the README-marked dir is; the
+  deployed-layout fixture now marks its tree.
+- Nit 5 (canonical loader, F8-PS-05): `loadSkillBody` found by raw name, so
+  `loadSkillBody("bmad-deep-recon")` threw "unknown skill". Fixed: the
+  loader canonicalizes via `canonicalSkillName` before the `SKILL_INDEX`
+  lookup (`bmad-deep-recon` → `deep-recon` resolves). Test: the canonical
+  input loads with the canonical name and exposure accounting.
+
+### Records (no code change)
+- Nit 3 (provenance-keyed fail-open): the verdict fetch keys off the
+  body's front-matter `family` field, so a tampered artifact carrying a
+  tabled family string would still admit — the artifact-tamper class, out
+  of the v1 threat model (trusted artifact tree per F8-PS-08). Recorded as
+  a hardening note for a future integrity pass; no change this revision.
+- Nit 4 (figure correction 1929/2529): the review corrects the cited
+  figure 1929 → 2529; the direction (and the bound it supports) is
+  unchanged. Record only.
+- Nit 6 (CRLF fragility): `parseSkillFrontMatter` splits on `"\n"`, so a
+  CRLF-authored SKILL.md would leave `\r` residue in fields. Negligible:
+  bodies are authored and deployed on macOS/Unix (LF) via the Target 3
+  copy. Record only; no normalization added.
+- Nit 7 (margin coupling): the warn-path test holds ~71 tokens of headroom
+  against the bound — coupled to current body sizes. Calibrate the padding
+  when the bodies next change rather than pinning a wider bound now.
+  Record only.
+
+## Stage B commit (folds + gates + deploy; Horowitz READY)
+
+### Gates (post-fold)
+- `npm test`: 2544 pass / 0 fail (705 suites). Baseline 2518/0 + 24 Stage B
+  + 2 fold tests (bare-skills sentinel, canonical input). `npx tsc
+  --noEmit`: clean.
+
+### Deploy (code + bodies, three targets)
+- `npm run build` green (postbuild: "dist closure complete (9 files)",
+  deployed layout resolves).
+- Three-target copy to `/Users/ryan/opencode/dispatch-live-244/deps/`:
+  Target 1 `dist/v2/*` -> `deps/dispatch-dist/`; Target 2 9-file closure
+  -> `deps/` root (pi-bootstrap.js, prompt.js, seat-models.js,
+  tool-surface.js, seats/*.js, bootstrap/index.js); Target 3 `skills/.` ->
+  `deps/skills/` (`mkdir -p` first; 20 dirs + README.md).
+- `diff -r dist/v2 deps/dispatch-dist` IDENTICAL; root-4 `diff -q` clean;
+  seats `diff -rq --exclude=*.d.ts` clean; bootstrap `diff -q` clean;
+  `diff -r skills deps/skills` IDENTICAL; `deps/v2` symlink intact
+  (`dispatch-dist`, skills.js resolves); `node --check
+  deps/dispatch-adapter/index.js` OK.
+- Service 49378 restarted (old PID 50424 -> new PID 68072 LISTEN); poll
+  gate `/tmp/pollgate.sh` POLL_PASS (iter=3); `api plugin.list` 106 total /
+  0 failed, `dispatch` active.
+- 9-tool battery: NINE dispatch-namespace `tools.add` distinct in the
+  post-restart burst: approve, bead, complete, delegate, memory, retrieve,
+  review, sdd, status.
+- Loader live-check: the deployed `deps/skills/` tree is readable from the
+  plugin artifact root (README.md present, tdd body 2743 bytes with
+  front-matter, deep-recon present). No runtime consumer calls
+  `loadSkillBody`/`loadRequiredSkillBodies`/`admitUserSkillDir` outside
+  tests — the loader is wired but unconsumed at runtime until Stage C's
+  wiring; the deploy verifies the FILES are in place.
+
+### Commit
+- Message: "dispatch-vml Stage B: skill admission pipeline (real-body
+  loader, license-verdict fetch, required schema, user-dir admission,
+  artifact staging); Horowitz READY". No push.
+

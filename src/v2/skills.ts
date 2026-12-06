@@ -10,7 +10,14 @@
 // roster NAMES live here (F8-PS-01); bodies stay on the disclosed exposure
 // budget behind on-demand loads. Order is load-bearing throughout: license
 // gate, then seat filter, then budget check, then trim in priority order.
+//
+// Stage B additions stay pure: the license-verdict TABLE is a code constant
+// (PIN-RECORD section 2, no fetch — the fetch already happened at spec
+// phase); the artifact-path helpers are string computation only (the I/O
+// lives in the assembly loader, src/prompt.ts, per the session-bootstrap
+// node:fs precedent).
 
+import { join, resolve, sep } from "node:path";
 import type { SeatId } from "./seats.js";
 import { classifyAttribution, looksLikeClaim, splitSentences } from "./claims-detector.js";
 
@@ -117,6 +124,114 @@ export function admitRosterSkill(skill: string, verdict: LicenseVerdict): Admiss
   };
 }
 
+// ------------------ LICENSE-VERDICT TABLE (F8-PS-01, Stage B) --
+
+// The LIC records from docs/PIN-RECORD.md section 2 as a code constant
+// (Stage B decision: a constant, not a config-read — the verdicts are
+// spec-phase pins, identical every run; the plugin option below covers the
+// user-level override without re-reading the record). No fetch happens here:
+// the F6Q4 fetch already happened at spec phase; this table is its outcome.
+// Keys are normalized family names (see normalizeLicenseFamily).
+export interface LicenseVerdictRecord {
+  readonly license: string;
+  readonly verdict: "VERIFIED-PERMISSIVE";
+  /** Trace to the record, e.g. the LIC id + section. */
+  readonly notice: string;
+}
+
+export const LICENSE_VERDICT_TABLE: Readonly<Record<string, LicenseVerdictRecord>> = {
+  "mattpocock/skills": {
+    license: "MIT",
+    verdict: "VERIFIED-PERMISSIVE",
+    notice: "LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)",
+  },
+  "obra/superpowers": {
+    license: "MIT",
+    verdict: "VERIFIED-PERMISSIVE",
+    notice: "verified-MIT exception on record (docs/PIN-RECORD.md:136-137)",
+  },
+  "BMAD-METHOD": {
+    license: "MIT + trademark notice",
+    verdict: "VERIFIED-PERMISSIVE",
+    notice: "LIC-02 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2; marks retained as labels, none claimed",
+  },
+  "addyosmani/agent-skills": {
+    license: "MIT",
+    verdict: "VERIFIED-PERMISSIVE",
+    notice: "verified-MIT exception on record, 0.6.8 (docs/PIN-RECORD.md:136-137)",
+  },
+};
+
+/** Plugin option surface for the skill pipeline (F8-PS-01/07, Stage B).
+ * Every field optional: absent reads as table verdicts + user skills
+ * DISABLED + loader-discovered artifact root. No invented defaults: the
+ * user skills path is config-data, never guessed. */
+export interface SkillPluginOptions {
+  /** Per-family license-verdict override, checked BEFORE the table.
+   * Absent the table stands. */
+  readonly skillLicenseVerdicts?: Readonly<Record<string, LicenseVerdict>> | undefined;
+  /** Local user-managed skills dir. Absent the user skills are DISABLED. */
+  readonly userSkillsDir?: string | undefined;
+  /** Explicit artifact root for body loads. Absent the loader discovers it
+   * by walking up from its own module to the skills/ sibling. */
+  readonly artifactRoot?: string | undefined;
+}
+
+/** Normalize a front-matter family value to a table key: trim, strip the
+ * parenthetical source-label suffix ("BMAD-METHOD (bmad-code-org/...)" →
+ * "BMAD-METHOD"). Matching past that is exact and fail-closed. */
+export function normalizeLicenseFamily(family: string): string {
+  return family.replace(/\s*\(.*\)\s*$/, "").trim();
+}
+
+/** Resolve a family to its gate verdict: the plugin override first, then
+ * the table (every tabled record is VERIFIED-PERMISSIVE, i.e. pass).
+ * Returns null for an unknown family — the caller refuses fail-closed;
+ * null is never a silent pass. */
+export function licenseVerdictForFamily(
+  family: string,
+  overrides?: Readonly<Record<string, LicenseVerdict>>,
+): LicenseVerdict | null {
+  const key = normalizeLicenseFamily(family);
+  const overridden = overrides?.[key];
+  if (overridden !== undefined) return overridden;
+  if (LICENSE_VERDICT_TABLE[key] === undefined) return null;
+  return "pass";
+}
+
+/** The table notice for a known family (empty for unknown — the admission
+ * refuses before any notice is needed). */
+export function licenseNoticeForFamily(family: string): string {
+  return LICENSE_VERDICT_TABLE[normalizeLicenseFamily(family)]?.notice ?? "";
+}
+
+/** Verdict fetch at admission (F8-PS-01, Stage B): the verdict resolves
+ * from the body's front-matter family field via the table above (or the
+ * plugin override), then the existing gate decides. Fail-closed: a body
+ * WITH a family field outside the table refuses (throw) — never a silent
+ * admission. A body with NO family field is Dispatch-fresh (no upstream
+ * text, nothing to gate) and admits as original. */
+export function admitRosterSkillByFamily(
+  skill: string,
+  family: string | null | undefined,
+  overrides?: Readonly<Record<string, LicenseVerdict>>,
+): AdmissionDecision {
+  if (family === null || family === undefined || family.trim() === "") {
+    return {
+      admitted: true,
+      mode: "original",
+      disclosure: `${canonicalSkillName(skill)} authored fresh for Dispatch: no upstream family, no license gate applies (F8-PS-01)`,
+    };
+  }
+  const verdict = licenseVerdictForFamily(family, overrides);
+  if (verdict === null) {
+    throw new Error(
+      `refused: unknown license family "${family}" for skill "${skill}" — fail-closed, no silent admission (F8-PS-01)`,
+    );
+  }
+  return admitRosterSkill(skill, verdict);
+}
+
 // ------------------------------------------- BUDGETS (F8-PS-02 / F8-PS-09) --
 
 // Lean prompt budget: <=500-token per-agent-prompt target, 1000 hard cap on
@@ -221,6 +336,24 @@ export function assertRequiredLoaded(required: readonly string[], loaded: readon
   }
 }
 
+/** Design-time required-declaration rows (F8-PS-04): the index rows marked
+ * required:true. The spec declares none required, so the live index ships
+ * all-false and this returns [] — the schema and the enforcement path below
+ * are what this stage proves. */
+export function requiredSkillsIn(
+  index: readonly { readonly name: string; readonly required: boolean }[],
+): string[] {
+  return index.filter((row) => row.required).map((row) => row.name);
+}
+
+/** The assembly's loaded set must be a SUPERSET of the required set: the
+ * Dispatcher may add, never drops (F8-PS-04). Returns the missing names
+ * (empty = satisfied); assertRequiredLoaded throws on the same condition. */
+export function checkRequiredSuperset(required: readonly string[], loaded: readonly string[]): string[] {
+  const have = loaded.map(canonicalSkillName);
+  return required.filter((name) => !have.includes(canonicalSkillName(name)));
+}
+
 // ------------------------------------------ LAZY LOADING + PROSE (F8-PS-05/06) --
 
 // Thin always-on hard rules + seat-filtered skill metadata + on-demand skill
@@ -272,12 +405,108 @@ export function assertNoAutoFetch(proposed: { fetch: boolean; store: boolean }):
   }
 }
 
+/** User-skills enablement (F8-PS-07): the user skills dir is config-data.
+ * Absent or blank the user skills are DISABLED — never an invented path. */
+export function isUserSkillsEnabled(options?: SkillPluginOptions): boolean {
+  return (options?.userSkillsDir ?? "").trim().length > 0;
+}
+
+/** Seat designations a user skill may declare: exactly the roster rule —
+ * the four seats plus any-seat plus human-only. Anything else refuses
+ * (no invented default seat — fail-closed). */
+const USER_SKILL_SEATS: readonly string[] = [
+  "dispatcher",
+  "writer",
+  "seeker",
+  "expert",
+  "any",
+  "human-only",
+];
+
+/** Validate a user skill's declared front-matter seat. Returns it for the
+ * seat filter below. */
+export function assertUserSkillSeat(seat: string, name: string): string {
+  if (!USER_SKILL_SEATS.includes(seat)) {
+    throw new Error(`user skill "${name}" refused: unknown seat "${seat}" — no invented default (F8-PS-07)`);
+  }
+  return seat;
+}
+
+/** Seat-filter admitted user skills the roster way: a matching seat, or
+ * any-seat rides along (human-only never loads for a seat, like wizard). */
+export function userSkillsForSeat<T extends { readonly seat: string }>(
+  seat: SeatId,
+  admitted: readonly T[],
+): T[] {
+  return admitted.filter((skill) => skill.seat === seat || skill.seat === "any");
+}
+
 /** Skills ship INSIDE the plugin artifact and ride the F6-PD-04 self-update
  * path; no separate skill channel in v1. */
 export function assertInsideArtifact(channel: "plugin-artifact" | "separate-channel"): void {
   if (channel !== "plugin-artifact") {
     throw new Error("refused: skills ship INSIDE the plugin artifact via F6-PD-04; no separate skill channel in v1 (F8-PS-08)");
   }
+}
+
+// ----------------- SKILL BODIES: FRONT-MATTER + PATHS (F8-PS-05/08) --
+
+// Pure string computation only: the I/O lives in the assembly loader
+// (src/prompt.ts). The deployed layout keeps bodies at
+// <artifactRoot>/skills/<name>/SKILL.md — resolved from the artifact root,
+// never from the dist dir (the plugin dist lives at
+// deps/dispatch-dist/, the skills at deps/skills/).
+export const SKILLS_DIR_NAME = "skills" as const;
+export const SKILL_FILE_NAME = "SKILL.md" as const;
+
+export interface SkillFrontMatter {
+  readonly meta: Readonly<Record<string, string>>;
+  /** Prose body after the front-matter: the prompt-ready text. */
+  readonly body: string;
+}
+
+/** Split a SKILL.md file into front-matter fields + prose body.
+ * Front-matter is metadata (name, description, seat, provenance), NOT gated
+ * text — the claim gate runs on the body only. */
+export function parseSkillFrontMatter(text: string): SkillFrontMatter {
+  const lines = text.split("\n");
+  if (lines[0] !== "---") throw new Error("refused: SKILL.md opens without front-matter (expected ---)");
+  const end = lines.indexOf("---", 1);
+  if (end < 0) throw new Error("refused: SKILL.md never closes front-matter");
+  const meta: Record<string, string> = {};
+  for (const line of lines.slice(1, end)) {
+    const match = /^([A-Za-z]+):\s*(.*)$/.exec(line.trim());
+    if (match !== null) meta[match[1] as string] = (match[2] as string).trim();
+  }
+  return { meta, body: lines.slice(end + 1).join("\n") };
+}
+
+/** Roster/user skill names are single path segments: lowercase alnum plus
+ * hyphen. Anything else (slashes, dots, absolute paths) refuses — no
+ * traversal reaches the loader (F8-PS-08). Family labels map first. */
+export function assertSkillNameSafe(name: string): string {
+  const canonical = canonicalSkillName(name);
+  if (!/^[a-z0-9-]+$/.test(canonical)) {
+    throw new Error(`refused: skill name "${name}" is not a safe path segment (F8-PS-08)`);
+  }
+  return canonical;
+}
+
+/** Artifact-relative body path: <artifactRoot>/skills/<name>/SKILL.md. */
+export function resolveSkillBodyPath(artifactRoot: string, name: string): string {
+  return join(artifactRoot, SKILLS_DIR_NAME, assertSkillNameSafe(name), SKILL_FILE_NAME);
+}
+
+/** The resolved skills path must stay INSIDE the artifact root (not an
+ * external channel — F8-PS-08's no-separate-channel rule). A path escaping
+ * the root refuses. Returns the resolved target for the loader. */
+export function assertPathInsideArtifact(artifactRoot: string, candidate: string): string {
+  const root = resolve(artifactRoot);
+  const target = resolve(candidate);
+  if (target !== root && !target.startsWith(root + sep)) {
+    throw new Error("refused: skill path escapes the plugin artifact root (F8-PS-08)");
+  }
+  return target;
 }
 
 // ----------------------------------------------- CLAIM DISCIPLINE (F8-PS-13) --

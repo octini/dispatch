@@ -1,5 +1,6 @@
 // Dispatch Slice 1 — seat + policy config types.
 // Spec authority: F1 (roles), F2 (permissions), F7 (models), PIN-RECORD (candidates).
+import type { SkillPluginOptions } from "./v2/skills.js";
 // Section-7 pins stay open: every not-yet-pinned value is a typed placeholder
 // marked UNVERIFIED or CANDIDATE. Nothing here pins finally (confirm is Phase 2).
 
@@ -99,4 +100,8 @@ export interface DispatchConfig {
   adapter: AdapterShape;
   /** Machine-wide specialist ceiling; default 8 (F1-AR-10). Configurable. */
   globalCeiling: number;
+  /** Skill pipeline options (F8 Stage B): license-verdict overrides, user
+   * skills dir, artifact-root override. Absent the table stands and user
+   * skills stay DISABLED. */
+  skills?: SkillPluginOptions;
 }

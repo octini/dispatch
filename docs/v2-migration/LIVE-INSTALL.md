@@ -67,7 +67,7 @@ since boot.
 `npm run build` output is deploy-complete: `tsc` emits the V2 bundle at
 `dist/v2/` and the session-bootstrap closure at the dist root, and the
 `postbuild` check (`scripts/check-dist-closure.mjs`) fails the build if any
-closure file is missing. Deploy copies two targets (paths below use the
+closure file is missing. Deploy copies three targets (paths below use the
 2.4.4 root; the 2.3.0 rollback root is untouched). `dist/` = the repo
 checkout; `deps/` = the live root's deps dir — no single cwd satisfies
 the cp/diff commands below, so path both sides explicitly (e.g. checkout
@@ -81,7 +81,16 @@ cp -f dist/v2/* deps/dispatch-dist/
 cp -f dist/pi-bootstrap.js dist/prompt.js dist/seat-models.js dist/tool-surface.js deps/
 cp -f dist/seats/*.js deps/seats/
 cp -f dist/bootstrap/index.js deps/bootstrap/
+# Target 3 — skill bodies (F8-PS-08 Stage B: DATA, not code — the
+# artifact-root skills/ tree the real-body loader reads)
+mkdir -p deps/skills
+cp -rf skills/. deps/skills/
 ```
+
+Target 3 is deploy-time, not build-time (Stage B decision, F6-PD-04
+staging-and-swap parity: the whole artifact — code plus bodies — updates as
+one; `tsc` never emits `skills/` into `dist/` because the rootDir is `src/`,
+and the npm `files` entry already ships `skills/` at the package root).
 
 Verify before restart:
 
@@ -90,6 +99,7 @@ diff -r dist/v2 deps/dispatch-dist  # identical
 for f in pi-bootstrap.js prompt.js seat-models.js tool-surface.js; do diff -q dist/$f deps/$f; done
 diff -rq dist/seats deps/seats --exclude='*.d.ts'       # .js identical (.d.ts not deployed)
 diff -q dist/bootstrap/index.js deps/bootstrap/index.js
+diff -r skills deps/skills  # identical
 node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
 ```
 

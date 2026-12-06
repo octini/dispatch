@@ -17,8 +17,29 @@
 //
 // EXPOSURE BOUND (band re-check, unanimous) PINNED (user-worded 2026-09-28): The exposure budget (the lazy skill bodies + tool schemas + injected policy + handoff material per F8-PS-09) is a CONFIGURABLE BOUND — the default is 2000 tokens (DEFAULT_EXPOSURE_BOUND); warnings at 75%; the breach path is enforced now: the F8-Q9 trim order (evidence, then skill-meta) then park/escalate — never unbounded, never silent.
 
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { PresetPath, SeatId } from "./config.js";
-import { PROMPT_HARD_CAP_TOKENS, PROMPT_TARGET_TOKENS } from "./v2/skills.js";
+import {
+  PROMPT_HARD_CAP_TOKENS,
+  PROMPT_TARGET_TOKENS,
+  SKILLS_DIR_NAME,
+  admitRosterSkillByFamily,
+  admitUserSkill,
+  assertInsideArtifact,
+  assertNoAutoFetch,
+  assertPathInsideArtifact,
+  assertPermissionsInvariant,
+  assertRequiredLoaded,
+  assertUserSkillSeat,
+  canonicalSkillName,
+  gateSkillTextAdmission,
+  parseSkillFrontMatter,
+  resolveSkillBodyPath,
+  userSkillsForSeat,
+  type LicenseVerdict,
+} from "./v2/skills.js";
 import { FRESH_FACT_CATEGORIES } from "./tool-surface.js";
 import { seatIdentityLine } from "./seat-models.js";
 import * as dispatcher from "./seats/dispatcher.js";
@@ -113,16 +134,219 @@ export function skillIndexFor(seat: SeatId): SkillMeta[] {
 }
 
 /**
- * Lazy skill-body load. Bodies ride the exposure budget; this stub reports
- * the lazy contract (real bodies ship inside the artifact per F8-PS-08).
+ * Real body loader (F8-PS-05/08, Stage B): reads the artifact's skills/
+ * tree — the deployed layout keeps bodies at <artifactRoot>/skills/<name>/
+ * SKILL.md, resolved from the artifact root, never the dist dir. Lazy
+ * semantics hold: bodies load on demand; the exposure accounting lands at
+ * load (tokens). The delivery channel must be the plugin artifact; the
+ * resolved path must stay inside the artifact root; an unknown license
+ * family refuses fail-closed.
  */
-export function loadSkillBody(name: string): { name: string; body: string; budget: "exposure" } {
-  const meta = SKILL_INDEX.find((s) => s.name === name);
+export interface LoadSkillBodyOptions {
+  /** Explicit artifact root (tests, deploy fixtures). Absent the loader
+   * discovers the root by walking up from its own module. */
+  readonly artifactRoot?: string | undefined;
+  /** Delivery channel (F8-PS-08): anything but the plugin artifact refuses. */
+  readonly channel?: "plugin-artifact" | "separate-channel" | undefined;
+  /** Per-family license-verdict override (plugin option). Absent the table stands. */
+  readonly licenseOverrides?: Readonly<Record<string, LicenseVerdict>> | undefined;
+}
+
+export interface LoadedSkillBody {
+  readonly name: string;
+  /** Prose body (front-matter stripped): the prompt-ready text. */
+  readonly body: string;
+  readonly budget: "exposure";
+  /** Whole-prose-body tokens on the exposure ledger, counted at load (F8-PS-09). */
+  readonly tokens: number;
+  /** Upstream family from front-matter, or null for Dispatch-fresh bodies. */
+  readonly family: string | null;
+  readonly disclosure: string;
+}
+
+/** Artifact-root discovery (F8-PS-08): the nearest ancestor of this module
+ * carrying the identifiable skills/ tree (skills/README.md present — a bare
+ * skills/ dir alone does not qualify). Covers the repo layout
+ * (dist/prompt.js → repo root), the deployed layout (deps/prompt.js →
+ * deps/), and the dispatch-dist copy
+ * (deps/dispatch-dist/v2/skills.js → deps/). */
+export function discoverArtifactRoot(fromUrl: string = import.meta.url): string {
+  let dir = dirname(fileURLToPath(fromUrl));
+  for (let i = 0; i < 6; i++) {
+    if (existsSync(join(dir, SKILLS_DIR_NAME, "README.md"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error("skill artifact root not found: no skills/ sibling up the tree (F8-PS-08)");
+}
+
+export function loadSkillBody(name: string, opts?: LoadSkillBodyOptions): LoadedSkillBody {
+  const canonical = canonicalSkillName(name);
+  const meta = SKILL_INDEX.find((s) => s.name === canonical);
   if (meta === undefined) throw new Error(`unknown skill: ${name}`);
-  return { name, body: `[lazy body for ${name}; ships inside the plugin artifact]`, budget: "exposure" };
+  assertInsideArtifact(opts?.channel ?? "plugin-artifact");
+  const root = opts?.artifactRoot ?? discoverArtifactRoot();
+  const path = resolveSkillBodyPath(root, meta.name);
+  assertPathInsideArtifact(root, path);
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf-8");
+  } catch {
+    throw new Error(`skill body for "${meta.name}" missing at the artifact path (F8-PS-08)`);
+  }
+  const parsed = parseSkillFrontMatter(raw);
+  const declared = parsed.meta["family"] ?? "";
+  const family = declared.trim() === "" ? null : declared.trim();
+  const decision = admitRosterSkillByFamily(meta.name, family, opts?.licenseOverrides);
+  const tokens = estimateTokens_UNVERIFIED(parsed.body);
+  return {
+    name: meta.name,
+    body: parsed.body,
+    budget: "exposure",
+    tokens,
+    family,
+    disclosure: decision.disclosure,
+  };
+}
+
+/** Design-time required rows for one seat (F8-PS-04). The spec declares
+ * none required: every row ships required:false and this returns []. */
+export function requiredSkillsFor(seat: SeatId): SkillMeta[] {
+  return SKILL_INDEX.filter((s) => s.seats.includes(seat) && s.required);
+}
+
+/** Deterministic required load (F8-PS-04): required bodies load at
+ * assembly — never lazy. The Dispatcher may add (extra exposureBodies),
+ * never drops: the loaded set is superset-checked before return. */
+export function loadRequiredSkillBodies(seat: SeatId, opts?: LoadSkillBodyOptions): LoadedSkillBody[] {
+  const required = requiredSkillsFor(seat);
+  const loaded = required.map((row) => loadSkillBody(row.name, opts));
+  assertRequiredLoaded(
+    required.map((row) => row.name),
+    loaded.map((body) => body.name),
+  );
+  return loaded;
+}
+
+export interface AdmittedUserSkill {
+  readonly name: string;
+  readonly seat: string;
+  readonly body: string;
+  /** Whole-body tokens counted at admission (F8-PS-09 caps). */
+  readonly tokens: number;
+  readonly disclosure: string;
+}
+
+export interface UserSkillDirResult {
+  readonly enabled: boolean;
+  readonly admitted: AdmittedUserSkill[];
+  readonly refused: { readonly name: string; readonly reason: string }[];
+  readonly disclosures: string[];
+}
+
+export interface AdmitUserSkillDirOptions {
+  /** Exposure-bound cap applied per body at admission. Absent the pinned default. */
+  readonly exposureBound?: number | undefined;
+  /** Pre-filter admissions to one seat (roster rule: match or any-seat). */
+  readonly seat?: SeatId | undefined;
+}
+
+/** User-dir admission (F8-PS-07, Stage B): reads <dir>/<name>/SKILL.md —
+ * the roster layout mirrored. Same filtering (seat match or any-seat) and
+ * caps (claim gate + exposure accounting) as roster skills; roster-name
+ * collisions REFUSE with disclosure; user skills are USER-LICENSED (the
+ * roster license gate never runs on user text — no verification here);
+ * the loader never fetches (assertNoAutoFetch runs live on the no-fetch
+ * shape); skill text never grants (the permission invariant runs live
+ * around every admission, and the record carries no authority surface).
+ * Absent dir the user skills are DISABLED. */
+export function admitUserSkillDir(
+  userSkillsDir: string | undefined,
+  opts?: AdmitUserSkillDirOptions,
+): UserSkillDirResult {
+  if ((userSkillsDir ?? "").trim() === "") {
+    return {
+      enabled: false,
+      admitted: [],
+      refused: [],
+      disclosures: ["user skills DISABLED: no userSkillsDir configured (F8-PS-07)"],
+    };
+  }
+  assertNoAutoFetch({ fetch: false, store: false });
+  const dir = (userSkillsDir as string).trim();
+  const bound = opts?.exposureBound ?? DEFAULT_EXPOSURE_BOUND;
+  const admitted: AdmittedUserSkill[] = [];
+  const refused: { name: string; reason: string }[] = [];
+  const disclosures: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return {
+      enabled: true,
+      admitted: [],
+      refused: [],
+      disclosures: [`user skills dir unreadable: ${dir} (F8-PS-07)`],
+    };
+  }
+  const grantsBefore = { grants: "none" };
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const name = entry.name;
+    const path = join(dir, name, "SKILL.md");
+    try {
+      assertPathInsideArtifact(dir, path);
+    } catch {
+      refused.push({ name, reason: `user skill "${name}" refused: path escapes the user skills dir (F8-PS-07)` });
+      continue;
+    }
+    try {
+      admitUserSkill(name);
+      let raw: string;
+      try {
+        raw = readFileSync(path, "utf-8");
+      } catch {
+        throw new Error(`user skill "${name}" refused: SKILL.md missing (F8-PS-07)`);
+      }
+      const parsed = parseSkillFrontMatter(raw);
+      const seat = assertUserSkillSeat(parsed.meta["seat"] ?? "", name);
+      const gate = gateSkillTextAdmission(parsed.body);
+      if (!gate.admitted) {
+        throw new Error(gate.disclosure ?? `user skill "${name}" refused: unsourced claims (F8-PS-07)`);
+      }
+      const tokens = estimateTokens_UNVERIFIED(parsed.body);
+      if (tokens > bound) {
+        throw new Error(
+          `user skill "${name}" refused: body ${tokens} tokens exceeds the exposure bound ${bound} (F8-PS-07)`,
+        );
+      }
+      assertPermissionsInvariant(grantsBefore, { grants: "none" });
+      admitted.push({
+        name,
+        seat,
+        body: parsed.body,
+        tokens,
+        disclosure: `user skill "${name}" admitted user-managed under the same seat filtering and cap accounting (F8-PS-07)`,
+      });
+    } catch (error) {
+      refused.push({ name, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  disclosures.push(
+    `user skills admission: ${admitted.length} admitted, ${refused.length} refused from ${dir} (F8-PS-07)`,
+  );
+  const visible = opts?.seat === undefined ? admitted : userSkillsForSeat(opts.seat, admitted);
+  return { enabled: true, admitted: visible, refused, disclosures };
 }
 
 /**
+ * Measurement-tooling decision (F8-PS-09, Stage B record): NO tooling is
+ * chosen — the whitespace estimate stays the unit for BOTH the build-time
+ * check and the runtime accounting, WITH the UNVERIFIED caveat below. The
+ * assigned-model tokenizer is the section-7 downstream contract. No new
+ * dependency.
+ *
  * Token estimate. The TOKEN UNIT is UNVERIFIED overall (PIN-RECORD 10.1; PS-SEAM-15:
  * budget certification REFUSED without the pin record). Retrieval-recorded 2026-09-29:
  * the work-path unit (the three gpt-5.6 SKUs) is o200k_base; Go-path seats stay
