@@ -50,19 +50,41 @@ export type FreshFactCategory = (typeof FRESH_FACT_CATEGORIES)[number];
 const CATEGORY_PATTERNS: { category: FreshFactCategory; pattern: RegExp }[] = [
   { category: "versions", pattern: /\bv\d+\.\d+|\bversion\s+\d|\b\d+\.\d+\.\d+/i },
   { category: "prices", pattern: /\$\s?\d|\bUSD\b|\bUSDC\b|\bcredits?\s*\/\s*mo\b|\bper\s+1M\b/i },
-  { category: "apis", pattern: /\bAPI\b|\bendpoint\b|\b(GET|POST|PUT|DELETE)\b\s*\/?[a-z]|\brequest\b.*\bresponse\b/i },
-  { category: "library-behavior", pattern: /\breturns?\b|\bthrows?\b|\bdefaults?\s+to\b|\bbehaves?\b/i },
+  // TUNED (Stage A revision; record: .tgo/dispatch-vml/progress.md): shouted
+  // HTTP verbs count on their own; lowercase procedure verbs ("put
+  // decisions", "post the answer", "delete the") count only with a
+  // path-like token (slash-led or digit-led) after them. "GET /api/users"
+  // still flags; "delete the branch" does not.
+  { category: "apis", pattern: /\bapi\b|\bendpoint\b|\brequest\b.*\bresponse\b/i },
+  { category: "apis", pattern: /\b(GET|POST|PUT|DELETE)\b/ },
+  { category: "apis", pattern: /\b(get|post|put|delete)\b\s*(?:\/\S|\d)/i },
+  // TUNED (Stage A revision; record: .tgo/dispatch-vml/progress.md): throws,
+  // defaults-to, and behaves count as before; returns/costs/supports here
+  // carry the same fact-object bar as the claim-verb lane, so procedure
+  // prose ("returns nothing usable", "supports it") stays free while
+  // "returns 429" and "supports retries" still count as library behavior.
+  { category: "library-behavior", pattern: /\bthrows?\b|\bdefaults?\s+to\b|\bbehaves?\b/i },
+  { category: "library-behavior", pattern: /\breturns?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\b(?:status|errors?|responses?|payload|versions?|limits?|tokens?|keys?|urls?)\b))/i },
+  { category: "library-behavior", pattern: /\bcosts?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\$\s?\d|\bUSD\b|\bUSDC\b|\bper\s+1M\b))/i },
+  { category: "library-behavior", pattern: /\bsupports?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\b(?:changelog|docs?|documentation|spec|sources?|api|endpoint|releases?|versions?|price|pricing|limits?|retries|modes?|features?)\b))/i },
   { category: "standards", pattern: /\bRFC\s*\d+|\bISO\b|\bW3C\b|\bspec\s+(says|requires|states)\b/i },
   { category: "release-dates", pattern: /\brelease[sd]?\b|\b20\d\d-\d\d-\d\d|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}/i },
 ];
 
 /** Sentence patterns asserting external facts. */
+// TUNED (Stage A revision; record: .tgo/dispatch-vml/progress.md): the
+// procedure verbs costs/supports/returns count only with fact-object
+// context later in the sentence (a number, a URL, or a source-like noun).
+// "supports retries" and "returns 429" still flag; "supports it", "returns
+// the diff to the reviewer", and "proportionate cost, safety, and effort"
+// pass. throws/was-released/as-of/according-to are untouched.
 const CLAIM_PATTERNS: RegExp[] = [
   /\bis\s+(version|priced|released|available)\b/i,
-  /\bcosts?\b/i,
+  /\bcosts?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\$\s?\d|\bUSD\b|\bUSDC\b|\bper\s+1M\b))/i,
   /\bwas\s+released\b/i,
   /\bas\s+of\b/i,
-  /\bsupports?\b/i,
+  /\bsupports?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\b(?:changelog|docs?|documentation|spec|sources?|api|endpoint|releases?|versions?|price|pricing|limits?|retries|modes?|features?)\b))/i,
+  /\breturns?\b(?=[^.!?;\n]*(?:\d|https?:\/\/|\b(?:status|errors?|responses?|payload|versions?|limits?|tokens?|keys?|urls?)\b))/i,
   /\baccording\s+to\b/i,
 ];
 

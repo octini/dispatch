@@ -553,3 +553,32 @@ describe("F15 wiring (review round 1): catch-all rule and tool-boundary refusal"
     assert.equal(out["reason"], "COUNCIL-BAD-REQUEST");
   });
 });
+
+describe("F15 detector (Stage A revision): procedure verbs pass, fact-object verbs flag", () => {
+  it("lowercase procedure verbs without path tokens pass", () => {
+    for (const sentence of [
+      "Find facts yourself; put decisions to the user.",
+      "Record the resolution: post the answer as a comment.",
+      "Delete the branch on merge.",
+      "Prepare only the support the path needs.",
+      "Falsify in cost order.",
+      "Run the loop when narrow returns nothing usable.",
+    ]) {
+      assert.equal(looksLikeClaim(sentence), false, `false positive: ${sentence}`);
+    }
+  });
+
+  it("shouted verbs and path-like tokens still flag apis", () => {
+    assert.ok(freshFactCategories("GET /api/users").includes("apis"));
+    assert.ok(looksLikeClaim("get /api/users"));
+  });
+
+  it("claim verbs need fact-object context", () => {
+    assert.equal(looksLikeClaim("returns the diff to the reviewer."), false);
+    assert.ok(looksLikeClaim("returns 429."));
+    assert.equal(looksLikeClaim("if the env supports it."), false);
+    assert.ok(looksLikeClaim("The adapter supports retries."));
+    assert.equal(looksLikeClaim("a path with proportionate cost, safety, and effort."), false);
+    assert.ok(looksLikeClaim("Each search costs $0.007 USDC."));
+  });
+});
