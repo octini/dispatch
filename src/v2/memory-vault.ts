@@ -263,7 +263,15 @@ export interface VaultIndexEntry {
 
 export interface VaultLogLine {
   readonly at: string;
-  readonly op: "stage" | "promote" | "supersede" | "delete" | "tombstone" | "user-direct-write";
+  readonly op:
+    | "stage"
+    | "promote"
+    | "supersede"
+    | "delete"
+    | "tombstone"
+    | "user-direct-write"
+    | "compile"
+    | "migrate";
   readonly id: string;
   readonly vault: VaultKind;
   readonly detail?: string;
@@ -305,9 +313,20 @@ export type DeleteResult =
 
 const ENTRY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+/** Index meta files: never entries (the version stamp, the wiki page map).
+ * Declared up here so assertEntryId can refuse the reserved names — an
+ * entry id occupying one would brick the vault (maintenance throws on the
+ * shadowed meta file) and phantom-skip the entry (listEntries skips metas). */
+const INDEX_RESERVED_FILES: ReadonlySet<string> = new Set(["version.json", "wiki-pages.json"]);
+
 export function assertEntryId(id: string): void {
   if (!ENTRY_ID_PATTERN.test(id)) {
     throw new Error(`invalid entry id "${id}" (alphanumeric + ._- only; path traversal refused)`);
+  }
+  // FIX 3 (review round 1): the id "version" stages index/version.json and
+  // bricks every maintenance op — refuse reserved names outright.
+  if (INDEX_RESERVED_FILES.has(id) || INDEX_RESERVED_FILES.has(`${id}.json`)) {
+    throw new Error(`invalid entry id "${id}" (reserved index name — never an entry)`);
   }
 }
 
@@ -376,6 +395,14 @@ export function readLog(root: string): VaultLogLine[] {
 /** Machine auto-commit on write. Failure discloses (never silent) but NEVER
  * rolls back the file write: the file is the record, the commit is durability.
  * The disclosure carries the git error detail (Stage-B Gap 4). */
+/** Commit-on-write for maintenance jobs (Stage C): the compile job writes
+ * wiki/index/log files, so a machine-vault compile auto-commits exactly like
+ * the admission writes (file-only on project vaults — never touched here).
+ * Failure discloses via the shared path and never rolls back. */
+export function commitVaultWrite(root: string, message: string, deps: VaultDeps): { committed: boolean } {
+  return autoCommitMachine(root, message, deps);
+}
+
 function autoCommitMachine(root: string, message: string, deps: VaultDeps): { committed: boolean } {
   const git = deps.git ?? realVaultGit();
   let committed = false;
@@ -697,7 +724,7 @@ export function listEntries(paths: VaultPaths, kind: VaultKind, filter: ListFilt
   if (!existsSync(dir)) return [];
   const out: VaultIndexEntry[] = [];
   for (const file of readdirSync(dir)) {
-    if (!file.endsWith(".json")) continue;
+    if (!file.endsWith(".json") || INDEX_RESERVED_FILES.has(file)) continue;
     const entry = JSON.parse(readFileSync(join(dir, file), "utf-8")) as VaultIndexEntry;
     if (filter.status !== undefined && entry.status !== filter.status) continue;
     if (filter.textQuery !== undefined) {

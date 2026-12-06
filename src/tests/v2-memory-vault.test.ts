@@ -513,3 +513,18 @@ describe("VAULT STAGE-B gaps: tombstone re-delete, symmetric one-home, init-once
     assert.equal(existsSync(join(resolveVaultRoot(paths, "project"), "raw", "new.json")), false);
   });
 });
+
+describe("VAULT STAGE-C review round 1: reserved entry ids", () => {
+  it("FIX 3: version / wiki-pages ids refuse (the bricked state is impossible)", () => {
+    const { paths } = fixture();
+    const { deps } = depsWithFakeGit();
+    for (const reserved of ["version", "wiki-pages", "version.json", "wiki-pages.json"]) {
+      assert.throws(
+        () => stageEntry(paths, "project", { id: reserved, content: "c", sourceLink: "s", scopeStamp: STAMP }, deps),
+        /reserved/,
+      );
+    }
+    const ok = stageEntry(paths, "project", { id: "versions", content: "c", sourceLink: "s", scopeStamp: STAMP }, deps);
+    assert.equal(ok.status, "staged");
+  });
+});

@@ -191,3 +191,150 @@ with code + test gaps + one note-only). No commit, no deploy (re-review).
 ### Status
 - COMPLETE (uncommitted): `npx tsc --noEmit` clean; `npm test` 2228 pass /
   0 fail (baseline 2224/0 + 4 new). No commit, no deploy. Ready for re-review.
+
+### Stage B commit + deploy record (2026-12-05)
+- Commit: f35b23f — "dispatch-oma Stage B: durable-memory admission flow
+  (dispatch_memory 8 ops, auto-stamp, ephemeral verifier pass, gated
+  promotion, recall mirror); Horowitz READY". Staged exactly
+  src/v2/memory-vault.ts + src/v2/memory-admission.ts + src/v2/tools.ts +
+  src/v2/plugin.ts + src/tests/v2-memory-vault.test.ts +
+  src/tests/v2-memory-tool.test.ts + src/tests/v2-tools.test.ts +
+  src/tests/v2-plugin-load.test.ts + src/tests/v2-service-binding.test.ts +
+  force-added .tgo/dispatch-oma/progress.md; AGENTS.md,
+  .beads/interactions.jsonl, all other .tgo files excluded. No push.
+- Gates: `npm test` 2228 pass / 0 fail; `npx tsc --noEmit` 0 errors.
+- Deploy: `npm run build` (postbuild closure gate: 9 files, deployed layout
+  resolves); Target 1 `cp -f dist/v2/* deps/dispatch-dist/` (52 files);
+  Target 2 closure `cp -f dist/pi-bootstrap.js dist/prompt.js
+  dist/seat-models.js dist/tool-surface.js deps/` +
+  `dist/seats/*.js deps/seats/` + `dist/bootstrap/index.js
+  deps/bootstrap/`; `diff -r dist/v2 deps/dispatch-dist` identical;
+  all 4 root + seats + bootstrap diffs identical; `node --check
+  deps/dispatch-adapter/index.js` OK; `deps/v2 -> dispatch-dist` symlink
+  intact.
+- Live verify (port 49378 restart): `plugin.list` 106 total / 0 failed,
+  dispatch active; tools.add since boot = EIGHT tools (delegate, status,
+  complete, approve, bead, review, sdd, memory) — dispatch_memory (the
+  eighth tool) ACTIVE with the admission flow live; none missing.
+
+## Stage C — wiki compile, chain lint, migration/export, probe disclosure
+
+### Objective
+Implement dispatch-oma STAGE C (F11-DM-04/06/09/02): the deterministic wiki
+compile job, the structural supersedes-chain lint, the migration/recovery
+skeleton + export surface, and the recall-probe disclosure. Tests + gates;
+no commit, no deploy (Horowitz review follows). This completes the F11 bead.
+
+### Touch set
+- `src/v2/memory-compile.ts` (NEW): VAULT_VERSION=1 + index/version.json
+  (self-healing stamp, future refuses); lintSupersedeChain (dangling,
+  cross-vault, tombstoned-target, forward/back mismatch, gap-9 log-missing);
+  runWikiCompile (queue + uncompiled-log triggers, chain-first, per-vault
+  scope+task pages, index/wiki-pages.json both directions, transitions
+  compile line, machine auto-commit); plan/applyMigration (v0→v1, kernel
+  approval gate); exportVault (absolute target, provenance intact).
+- `src/v2/memory-vault.ts`: VaultLogLine +compile/+migrate; commitVaultWrite
+  export; listEntries skips INDEX_RESERVED_FILES (version/wiki-pages never
+  phantom-scan — caught live during Stage C testing).
+- `src/v2/memory-admission.ts`: MEMORY_TOOL_OPERATIONS += export;
+  drainCompileQueue (requeue-on-failure contract).
+- `src/v2/tools.ts`: trigger-time compile at the end of promote (both
+  gates), supersede, user-write (enqueue + drain, failure rides the result,
+  never fails the mutation); compile op drains + runs at fire time
+  (MEMORY-COMPILE-FAILED keeps the queue for retry); NEW export op
+  (dispatcher-only, F2-Q6 evidence, absolute target); recall results carry
+  `backend: RECALL_BACKEND_SELECTION` on both paths.
+- Tests: `v2-memory-compile.test.ts` (NEW, 20 its) + 7 tool-level Stage C
+  its + 2 updated Stage B expectations (queue drains at fire time) + the
+  meta-file regression test.
+
+### Decisions (all recorded per the Stage C spec)
+- Compile runs at TRIGGER TIME (synchronously at the end of the mutating
+  ops + when the compile op fires) — ephemeral, no timers, no standing
+  seat (kernel compileWiki consumed per trigger; standingSeat:false out).
+- Caps: the Stage B numerals applied consistently — at most 50 pages per
+  vault (VERIFIER_WIKI_CONTEXT_ENTRIES), at most 200 entries per page (the
+  200-char shaping numeral as the entry bound; the wiki keeps full content).
+  Over-cap parks to overflow pages + memory.compile.parked (never silent,
+  nothing dropped).
+- Log choice: the transitions log (one stream; last-compile tracking per
+  vault). Index choice: index/wiki-pages.json (page→entries + entry→page).
+- Chain lint is STRUCTURAL only (semantic contradictions stay the Stage B
+  verifier lint); the gap-9 link-without-log-line state is detected and
+  disclosed (observability closes the gap; the window itself is unchanged).
+- Version enforced at the maintenance entry points (compile/export/migrate:
+  missing self-heals to v1, future refuses); hot record reads untouched.
+- Migration scope: the skeleton proves dry-run → approval → apply with a
+  synthetic v0 delta; real converters land with a second version. No
+  downgrades, no unknown targets. Migration appends one transitions line.
+- Export is user-directed via the dispatch_memory export op (no separate
+  surface). Recall disclosure is the kernel string verbatim at use time.
+
+### Blockers
+- None. Write/edit tool persistence still down — heredoc + python writes.
+
+### Status
+- SUPERSEDED by the review round 1 revision below (gates at the time:
+  `npx tsc --noEmit` clean; `npm test` 2256 pass / 0 fail).
+
+## Stage C revision (review round 1)
+
+### Objective
+Close the six Horowitz findings on Stage C (plus the note-only item).
+No commit, no deploy (re-review).
+
+### Touch set
+- FIX 1: ensureVaultVersion detects-before-stamps — a v0-shaped vault
+  (no version.json + scopeless raw) REFUSES maintenance with
+  MEMORY-VAULT-NEEDS-MIGRATION (migrate-before-maintenance direction),
+  never stamps v0 as v1. Reached from runWikiCompile + exportVault.
+- FIX 2: applyMigration gates requireVaultVersion at ENTRY — forged plans
+  on future-version vaults refuse before any file write (absent stamp
+  reads as v1, so the legit v0 apply is unaffected).
+- FIX 3: assertEntryId refuses reserved names (version, wiki-pages, and
+  the .json members) — the id "version" can no longer shadow
+  index/version.json and brick maintenance / phantom-skip the entry.
+- FIX 4: the compile line carries the max-consumed-timestamp cursor
+  (queued ats + consumed log lines, floored at the handler at); the
+  uncompiled-trigger skip uses the cursor. Production-ordering simulation
+  pinned (handler T0 < write T1 → line at T1 → second compile nothing-to-do).
+- FIX 5: the caller-matrix test now enumerates all nine ops (export pinned
+  dispatcher-only).
+- FIX 6: tool-level test — promote succeeds while the trigger-time compile
+  fails (future version): the result rides compile:{compiled:false},
+  memory.compile.failed discloses, the queue entry stays (length 1).
+- ITEM 7 (notes, no action): stale wiki/overflow pages are never deleted
+  (recompiles overwrite in place; orphaned keys after task renames linger
+  — a future GC, not this round); the lint walks forward supersedes links
+  only (reverse reachability unneeded — the old side is checked via its
+  own supersededBy when IT carries a link); skippedStaged is a counted but
+  unreported local (structural wiki rule, kept minimal); the chain.broken
+  tag is reused for raw-missing index rows (both are "indexed but
+  unrenderable" — one disclosure path); the per-vault compile log detail
+  carries global excluded/parked counts (per-vault pages + entries are
+  exact; the totals are build-wide); wikiPageKey sanitization can collide
+  distinct scope/task pairs (deterministic merge — documented, acceptable
+  for v1); the export overwrites its target unguarded (the F2-Q6 user
+  evidence is the control); the migration stays module-only (no user-facing
+  dry-run tool surface yet — a future op if needed).
+
+### DOC NITS (re-review, pre-commit — description drift only, no logic change)
+- `src/tests/v2-memory-tool.test.ts`: caller-matrix title "all eight ops"
+  retitled to "all nine ops" (the enumerated list has nine).
+- `src/v2/tools.ts`: dispatch_memory description adds the export op and
+  rewords the compile entry from "records the wiki compile trigger" to
+  "runs the wiki compile at fire time" (schema/enum/behavior unchanged).
+
+### Status
+- GATES + DEPLOYED (committing now): `npx tsc --noEmit` clean;
+  `npm test` 2261 pass / 0 fail; `npm run build` clean (postbuild closure
+  gate: 9 files, deployed layout resolves); two-target deploy to
+  dispatch-live-244 verified (Target 1 `dist/v2/*` → `deps/dispatch-dist/`
+  `diff -r` identical; Target 2 9-file closure identical incl.
+  `diff -rq dist/seats deps/seats --exclude='*.d.ts'`; `node --check`
+  adapter OK; `deps/v2` symlink intact); live-244 service restarted on port
+  49378 — `api plugin.list` 106 total / 0 failed, dispatch active, EIGHT
+  dispatch.* tools registered since boot (delegate, status, complete,
+  approve, bead, review, sdd, memory). This deploy ACTIVATES the
+  compile/chain-lint/migration/export surface (nine dispatch_memory ops).
+  Horowitz READY.

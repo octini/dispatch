@@ -117,9 +117,9 @@ function plantFailingStaged(paths: VaultPaths, id: string): void {
 }
 
 describe("MEMORY TOOL: per-op caller matrix", () => {
-  it("unknown agents refuse on all eight ops (never a silent default)", async () => {
+  it("unknown agents refuse on all nine ops (never a silent default)", async () => {
     const h = harness();
-    for (const operation of ["stage", "verify", "promote", "delete", "recall", "supersede", "user-write", "compile"]) {
+    for (const operation of ["stage", "verify", "promote", "delete", "recall", "supersede", "user-write", "compile", "export"]) {
       const out = await run(h.def, { operation }, "custom-agent");
       assert.equal(out["reason"], "MEMORY-CALLER-DENIED", operation);
     }
@@ -135,7 +135,7 @@ describe("MEMORY TOOL: per-op caller matrix", () => {
       "expert",
     );
     assert.notEqual(sup["reason"], "MEMORY-CALLER-DENIED");
-    for (const operation of ["verify", "promote", "delete", "user-write", "compile"]) {
+    for (const operation of ["verify", "promote", "delete", "user-write", "compile", "export"]) {
       const out = await run(h.def, { operation }, "writer");
       assert.equal(out["reason"], "MEMORY-CALLER-DENIED", operation);
     }
@@ -445,7 +445,9 @@ describe("MEMORY TOOL: supersede + compile", () => {
     const out = await run(h.def, { operation: "compile", trigger: "promotion", entryId: "p1" }, "dispatcher");
     assert.equal(out["reason"], "MEMORY-COMPILE-QUEUED");
     assert.equal(out["queueLength"], 1);
-    assert.equal(h.memory.getCompileQueue().length, 1);
+    // Stage C consumes at fire time: the queue drains into the compile.
+    assert.equal(h.memory.getCompileQueue().length, 0);
+    assert.equal((out["compile"] as Record<string, unknown>)["compiled"], true);
     assert.equal((await run(h.def, { operation: "compile", trigger: "bogus" }, "dispatcher"))["reason"], "MEMORY-BAD-REQUEST");
   });
 });
@@ -458,7 +460,8 @@ describe("MEMORY TOOL: adapter snapshot round-trip (files are the record)", () =
     const snap = h.memory.snapshot();
     assert.equal(snap.version, 1);
     assert.ok(snap.outcomes["project:s1"] !== undefined);
-    assert.equal(snap.compileQueue.length, 1);
+    // Stage C consumes the queue at fire time (the manual compile drained it).
+    assert.equal(snap.compileQueue.length, 0);
     assert.equal(snap.passRuns.length, 1);
     assert.ok(snap.mirror["project:s1"] !== undefined);
     const fresh = new MemoryAdmissionRegistry();
@@ -586,5 +589,168 @@ describe("MEMORY TOOL review round 1: stale outcomes, unbound pass, mixed batche
       /malformed memory admission snapshot/,
     );
     assert.equal(h.memory.getOutcome("project", "x"), undefined);
+  });
+});
+
+describe("MEMORY TOOL stage C: trigger-time compile", () => {
+  it("promote compiles at trigger time and records the compile in the result", async () => {
+    const h = harness({ verifier: fakeVerifier({ t1: "promoted" }) });
+    await run(h.def, { operation: "stage", id: "t1", content: "trigger note", sourceLink: "s" }, "writer");
+    const out = await run(h.def, { operation: "promote", id: "t1", by: "verifier-pass" }, "dispatcher");
+    assert.equal(out["reason"], "MEMORY-PROMOTED");
+    const compile = out["compile"] as Record<string, unknown>;
+    assert.equal(compile["compiled"], true);
+    assert.deepEqual(compile["triggers"], ["promotion"]);
+    const { existsSync } = await import("node:fs");
+    const { resolveVaultRoot } = await import("../v2/memory-vault.js");
+    const { join: joinPath } = await import("node:path");
+    const pages = (compile["pages"] as string[] | undefined) ?? [];
+    assert.ok(pages.length >= 1);
+    for (const page of pages) {
+      const [, file] = page.split(":");
+      assert.equal(existsSync(joinPath(resolveVaultRoot(h.paths, "project"), "wiki", file ?? "")), true);
+    }
+    const manual = await run(h.def, { operation: "compile", trigger: "promotion", entryId: "t1" }, "dispatcher");
+    assert.equal(manual["reason"], "MEMORY-COMPILE-QUEUED");
+    assert.equal((manual["compile"] as Record<string, unknown>)["compiled"], true);
+  });
+
+  it("compile failure discloses and keeps the queue for retry", async () => {
+    const h = harness({ verifier: fakeVerifier({ f1: "promoted" }) });
+    await run(h.def, { operation: "stage", id: "f1", content: "c", sourceLink: "s" }, "writer");
+    const { resolveVaultRoot, ensureVaultLayout } = await import("../v2/memory-vault.js");
+    const { join: joinPath } = await import("node:path");
+    const { writeFileSync } = await import("node:fs");
+    const root = resolveVaultRoot(h.paths, "project");
+    ensureVaultLayout(root);
+    writeFileSync(joinPath(root, "index", "version.json"), `${JSON.stringify({ version: 99 })}\n`, "utf-8");
+    const out = await run(h.def, { operation: "compile", trigger: "promotion", entryId: "f1" }, "dispatcher");
+    assert.equal(out["reason"], "MEMORY-COMPILE-FAILED");
+    assert.match(String(out["detail"] ?? ""), /MEMORY-VAULT-FUTURE-VERSION/);
+    assert.ok(h.disclosed.some((l) => l.includes("memory.compile.failed")));
+    assert.equal(h.memory.getCompileQueue().length, 1);
+  });
+});
+
+describe("MEMORY TOOL stage C: export op", () => {
+  it("user-directed export writes the JSON dump with provenance", async () => {
+    const h = harness();
+    await run(
+      h.def,
+      { operation: "user-write", id: "e1", provenanceKind: "user-direct", instruction: "exportable note" },
+      "dispatcher",
+    );
+    const { join: joinPath } = await import("node:path");
+    const { tmpdir: osTmpdir } = await import("node:os");
+    const { readFileSync, existsSync } = await import("node:fs");
+    const target = joinPath(osTmpdir(), `dispatch-tool-export-${Date.now()}.json`);
+    const out = await run(
+      h.def,
+      { operation: "export", target, provenanceKind: "explicit-instruction", instruction: "back it up" },
+      "dispatcher",
+    );
+    assert.equal(out["reason"], "MEMORY-EXPORTED");
+    assert.equal(out["instruction"], "back it up");
+    assert.equal(existsSync(target), true);
+    const payload = JSON.parse(readFileSync(target, "utf-8")) as {
+      raw: Array<{ content: string; sourceLink: string }>;
+    };
+    assert.ok(payload.raw.some((r) => r.content === "exportable note"));
+  });
+
+  it("export refuses forged provenance and relative targets", async () => {
+    const h = harness();
+    const forged = await run(
+      h.def,
+      { operation: "export", target: "/tmp/x.json", provenanceKind: "quote", instruction: "x" },
+      "dispatcher",
+    );
+    assert.equal(forged["reason"], "MEMORY-BAD-PROVENANCE");
+    const relative = await run(
+      h.def,
+      { operation: "export", target: "relative.json", provenanceKind: "user-direct", instruction: "x" },
+      "dispatcher",
+    );
+    assert.equal(relative["reason"], "MEMORY-BAD-REQUEST");
+  });
+});
+
+describe("MEMORY TOOL stage C: recall probe disclosure + riders", () => {
+  it("every recall result carries the backend disclosure (probe pending visible)", async () => {
+    const h = harness();
+    await run(h.def, { operation: "stage", id: "r1", content: "disclosed recall", sourceLink: "s" }, "writer");
+    for (const extra of [{}, { mirror: true }]) {
+      const out = await run(h.def, { operation: "recall", query: "disclosed", ...extra }, "seeker");
+      assert.equal(out["reason"], "MEMORY-RECALLED");
+      assert.match(String(out["backend"] ?? ""), /file-index/);
+      assert.match(String(out["backend"] ?? ""), /probe pending/);
+    }
+  });
+
+  it("rider a: restore refuses malformed at/model/batchId", () => {
+    const h = harness();
+    const base = { verdict: "promoted", contradictions: [], at: "t", model: "m", batchId: "b" };
+    for (const bad of [
+      { ...base, at: 7 },
+      { ...base, model: null },
+      { ...base, batchId: ["b"] },
+      { ...base, contradictions: "x" },
+    ]) {
+      assert.throws(
+        () => h.memory.restore({ version: 1, outcomes: { "project:x": bad }, compileQueue: [], passRuns: [], mirror: {} } as never),
+        /malformed memory admission snapshot/,
+      );
+    }
+    assert.equal(h.memory.getOutcome("project", "x"), undefined);
+  });
+
+  it("rider b: tombstone consumes the outcome; re-stage needs a fresh pass", async () => {
+    let phase: "promote" | "fail" = "promote";
+    const calls: VerifierGenerateInput[] = [];
+    const h = harness({
+      verifier: {
+        calls,
+        generateText: async (input: VerifierGenerateInput): Promise<{ text: string }> => {
+          calls.push(input);
+          if (phase === "fail") throw new Error("model down");
+          return { text: JSON.stringify({ verdicts: [{ id: "t1", verdict: "promoted", contradictions: [] }] }) };
+        },
+      },
+    });
+    await run(h.def, { operation: "stage", id: "t1", content: "first", sourceLink: "s" }, "writer");
+    const tombstoned = await run(
+      h.def,
+      { operation: "delete", id: "t1", actor: "user", provenanceKind: "user-direct", instruction: "junk", worthless: true, reason: "junk" },
+      "dispatcher",
+    );
+    assert.equal(tombstoned["reason"], "MEMORY-TOMBSTONED");
+    phase = "fail";
+    await run(h.def, { operation: "stage", id: "t1", content: "second", sourceLink: "s" }, "writer");
+    const refused = await run(h.def, { operation: "promote", id: "t1", by: "verifier-pass" }, "dispatcher");
+    assert.equal(refused["reason"], "MEMORY-PROMOTE-UNVERIFIED");
+    phase = "promote";
+    await run(h.def, { operation: "verify", ids: ["t1"] }, "dispatcher");
+    const promoted = await run(h.def, { operation: "promote", id: "t1", by: "verifier-pass" }, "dispatcher");
+    assert.equal(promoted["reason"], "MEMORY-PROMOTED");
+  });
+});
+
+describe("MEMORY TOOL stage C review round 1: compile failure rides the mutation", () => {
+  it("FIX 6: promote succeeds while the trigger-time compile fails, disclose + queue stay", async () => {
+    const h = harness({ verifier: fakeVerifier({ f1: "promoted" }) });
+    await run(h.def, { operation: "stage", id: "f1", content: "c", sourceLink: "s" }, "writer");
+    const { resolveVaultRoot, ensureVaultLayout } = await import("../v2/memory-vault.js");
+    const { join: joinPath } = await import("node:path");
+    const { writeFileSync } = await import("node:fs");
+    const root = resolveVaultRoot(h.paths, "project");
+    ensureVaultLayout(root);
+    writeFileSync(joinPath(root, "index", "version.json"), `${JSON.stringify({ version: 99 })}\n`, "utf-8");
+    const out = await run(h.def, { operation: "promote", id: "f1", by: "verifier-pass" }, "dispatcher");
+    assert.equal(out["reason"], "MEMORY-PROMOTED");
+    const compile = out["compile"] as Record<string, unknown>;
+    assert.equal(compile["compiled"], false);
+    assert.match(String(compile["detail"] ?? ""), /MEMORY-VAULT-FUTURE-VERSION/);
+    assert.ok(h.disclosed.some((l) => l.includes("memory.compile.failed")));
+    assert.equal(h.memory.getCompileQueue().length, 1);
   });
 });

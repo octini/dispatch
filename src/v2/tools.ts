@@ -87,7 +87,12 @@ import {
   type VaultDeps,
   type VaultPaths,
 } from "./memory-vault.js";
-import type { VaultKind } from "./memory-context.js";
+import { RECALL_BACKEND_SELECTION, type CompileTrigger, type VaultKind } from "./memory-context.js";
+import {
+  exportVault,
+  runWikiCompile,
+  type WikiCompileResult,
+} from "./memory-compile.js";
 
 /** Tool namespace: every registered tool executes as `dispatch_<name>`. */
 export const DISPATCH_TOOL_NAMESPACE = "dispatch" as const;
@@ -1783,6 +1788,46 @@ function sddTool(sdd: SddRegistry | undefined): DispatchToolDefinition {
   };
 }
 
+/** Trigger-time wiki compile (Stage C): drain the queue, compile the
+ * mutated kinds, re-queue whatever was not consumed (and everything, when the
+ * compile throws — the queue entry stays for retry on the next trigger).
+ * A compile failure never fails the mutation op; it rides the result. */
+function triggerTimeCompile(
+  memory: MemoryAdmissionRegistry,
+  paths: VaultPaths,
+  kinds: readonly VaultKind[],
+  at: string,
+  disclose: ((line: string) => void) | undefined,
+): {
+  compiled: boolean;
+  triggers?: CompileTrigger[];
+  pages?: string[];
+  entries?: number;
+  excluded?: number;
+  parked?: number;
+  detail?: string;
+} {
+  const queued = memory.drainCompileQueue();
+  try {
+    const { result, unconsumed } = runWikiCompile({ paths, kinds, disclose, at, queued });
+    for (const q of unconsumed) memory.queueCompile(q);
+    if (!result.compiled) return { compiled: false, detail: "nothing to compile" };
+    return {
+      compiled: true,
+      triggers: [...result.triggers],
+      pages: [...result.pages],
+      entries: result.entries,
+      excluded: result.excluded.length,
+      parked: result.parked.length,
+    };
+  } catch (err) {
+    for (const q of queued) memory.queueCompile(q);
+    const detail = err instanceof Error ? err.message : String(err);
+    disclose?.(`memory.compile.failed :: ${detail}`);
+    return { compiled: false, detail };
+  }
+}
+
 /** Vault field: `project` (default) or `machine`. An explicit other value
  * refuses (MEMORY-BAD-REQUEST) — never a silent default. */
 function memoryVaultField(input: Record<string, unknown>, key = "vault"): VaultKind | { bad: true } {
@@ -1824,7 +1869,7 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
       "recall (any seat; file-index floor with citations, optional mirror fast path), " +
       "supersede (any seat; auto-stamped correction chain, one-home rule), " +
       "user-write (dispatcher-only; verbatim instruction plus user-direct|explicit-instruction kind, direct promote), " +
-      "compile (dispatcher-only; records the wiki compile trigger for Stage C). Returns the record or the refusal tag.",
+      "compile (dispatcher-only; runs the wiki compile at fire time). export (dispatcher-only; user-directed vault export to an absolute target). Returns the record or the refusal tag.",
     input: MEMORY_INPUT_SCHEMA,
     options: { namespace: "dispatch", codemode: false },
     execute: async (input, context) => {
@@ -1947,7 +1992,9 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
               const promoted = promoteEntry(paths, vault, id, "verifier", vaultDeps);
               memory.mirrorSyncFromFiles(paths, vault, id);
               memory.consumeOutcome(vault, id);
-              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted });
+              memory.queueCompile({ trigger: "promotion", vault, entryId: id, at, by: agent });
+              const compile = triggerTimeCompile(memory, paths, [vault], at, deps.disclose);
+              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted, compile });
             } catch (err) {
               const refused = vaultRefusalFromError(err);
               return result({ ok: false, ...refused });
@@ -1964,7 +2011,9 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
             try {
               const promoted = promoteEntry(paths, vault, id, "user", vaultDeps);
               memory.mirrorSyncFromFiles(paths, vault, id);
-              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted, by: "user-direct" });
+              memory.queueCompile({ trigger: "promotion", vault, entryId: id, at, by: agent });
+              const compile = triggerTimeCompile(memory, paths, [vault], at, deps.disclose);
+              return result({ ok: true, reason: "MEMORY-PROMOTED", ...promoted, by: "user-direct", compile });
             } catch (err) {
               const refused = vaultRefusalFromError(err);
               return result({ ok: false, ...refused });
@@ -2053,14 +2102,14 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
             const kinds: VaultKind | undefined =
               vaultField === undefined || typeof vaultField !== "string" ? undefined : vaultField;
             const mirrored = recallFromMirror(paths, memory.mirrorMap(), query, kinds);
-            return result({ ok: true, reason: "MEMORY-RECALLED", mirror: true, ...mirrored });
+            return result({ ok: true, reason: "MEMORY-RECALLED", mirror: true, backend: RECALL_BACKEND_SELECTION, ...mirrored });
           }
           const kinds: readonly VaultKind[] =
             vaultField === undefined || typeof vaultField !== "string" ? (["project", "machine"] as const) : [vaultField];
           const hits = kinds.flatMap((kind) =>
             recallEntries(paths, query, kind).map((hit) => ({ vault: kind, ...hit })),
           );
-          return result({ ok: true, reason: "MEMORY-RECALLED", mirror: false, hits });
+          return result({ ok: true, reason: "MEMORY-RECALLED", mirror: false, backend: RECALL_BACKEND_SELECTION, hits });
         }
         case "supersede": {
           const oldId = stringField(input, "oldId");
@@ -2107,7 +2156,10 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
             memory.mirrorSyncFromFiles(paths, newVault, newId);
             memory.mirrorSyncFromFiles(paths, oldVault, oldId);
             const verifier = await pass([{ vault: newVault, id: newId }]);
-            return result({ ok: true, reason: "MEMORY-SUPERSEDED", ...chained, overrodeStamp, verifier });
+            memory.queueCompile({ trigger: "supersede", vault: newVault, entryId: newId, at, by: agent });
+            const kinds = oldVault === newVault ? [newVault] : [oldVault, newVault];
+            const compile = triggerTimeCompile(memory, paths, kinds, at, deps.disclose);
+            return result({ ok: true, reason: "MEMORY-SUPERSEDED", ...chained, overrodeStamp, verifier, compile });
           } catch (err) {
             const refused = vaultRefusalFromError(err);
             return result({ ok: false, ...refused });
@@ -2144,7 +2196,9 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
               vaultDeps,
             );
             memory.mirrorSyncFromFiles(paths, vault, id);
-            return result({ ok: true, reason: "MEMORY-USER-WROTE", instruction: provenance.instruction, ...written });
+            memory.queueCompile({ trigger: "user-request", vault, entryId: id, at, by: agent });
+            const compile = triggerTimeCompile(memory, paths, [vault], at, deps.disclose);
+            return result({ ok: true, reason: "MEMORY-USER-WROTE", instruction: provenance.instruction, ...written, compile });
           } catch (err) {
             const refused = vaultRefusalFromError(err);
             return result({ ok: false, ...refused });
@@ -2167,14 +2221,54 @@ function memoryTool(deps: MemoryToolDeps): DispatchToolDefinition {
             at,
             by: agent,
           });
-          return result({ ok: true, reason: "MEMORY-COMPILE-QUEUED", trigger, queueLength });
+          const kinds: readonly VaultKind[] =
+            vaultField === undefined || typeof vaultField !== "string" ? (["project", "machine"] as const) : [vaultField];
+          const queued = memory.drainCompileQueue();
+          try {
+            const { result: compiled, unconsumed } = runWikiCompile({
+              paths,
+              kinds,
+              disclose: deps.disclose,
+              at,
+              queued,
+            });
+            for (const q of unconsumed) memory.queueCompile(q);
+            return result({ ok: true, reason: "MEMORY-COMPILE-QUEUED", trigger, queueLength, compile: { ...compiled } });
+          } catch (err) {
+            for (const q of queued) memory.queueCompile(q);
+            const detail = err instanceof Error ? err.message : String(err);
+            deps.disclose?.(`memory.compile.failed :: ${detail}`);
+            return result({ ok: false, reason: "MEMORY-COMPILE-FAILED", trigger, queueLength, detail });
+          }
+        }
+        case "export": {
+          const vaultField = memoryVaultField(input);
+          if (typeof vaultField !== "string") {
+            return memoryBadRequest("export needs vault project|machine");
+          }
+          const vault = vaultField;
+          const target = stringField(input, "target");
+          if (target.length === 0) return memoryBadRequest("export needs an absolute target path");
+          const provenance = checkUserProvenance({
+            provenanceKind: input["provenanceKind"],
+            instruction: input["instruction"],
+          });
+          if (!provenance.ok) {
+            return result({ ok: false, reason: "MEMORY-BAD-PROVENANCE", detail: provenance.detail });
+          }
+          try {
+            const exported = exportVault(paths, vault, target, { at });
+            return result({ ok: true, reason: "MEMORY-EXPORTED", instruction: provenance.instruction, ...exported });
+          } catch (err) {
+            const refused = vaultRefusalFromError(err);
+            return result({ ok: false, ...refused });
+          }
         }
       }
     },
   };
 }
 
-/** Verified contest-caller seats at the tool boundary: the four seats. */
 /** Verified contest-caller seats at the tool boundary: the four seats.
  * The user flags through a seat's tool call; the registry accepts the
  * literal "user" only from direct (non-tool) kernel paths. */

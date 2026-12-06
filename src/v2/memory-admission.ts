@@ -77,6 +77,7 @@ export const MEMORY_TOOL_OPERATIONS = [
   "supersede",
   "user-write",
   "compile",
+  "export",
 ] as const;
 
 export type MemoryToolOperation = (typeof MEMORY_TOOL_OPERATIONS)[number];
@@ -490,6 +491,15 @@ export class MemoryAdmissionRegistry {
   queueCompile(request: CompileRequest): number {
     this.queue.push(request);
     return this.queue.length;
+  }
+
+  /** Drain the compile queue for a trigger-time run (order preserved).
+   * The caller re-queues the unconsumed entries (and everything, on a
+   * compile failure — the queue entry stays for retry on the next trigger). */
+  drainCompileQueue(): CompileRequest[] {
+    const out = [...this.queue];
+    this.queue.length = 0;
+    return out;
   }
 
   getCompileQueue(): readonly CompileRequest[] {
