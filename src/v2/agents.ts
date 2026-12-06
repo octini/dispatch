@@ -100,6 +100,109 @@ export const MODEL_PRESETS: Readonly<Record<"personal" | "work", ModelPreset>> =
   work: WORK_MODEL_PRESET,
 };
 
+// --- F7 backup-dispatch machinery (dispatch-cy0 piece 1: F7-MP-04/05/06). ---
+//
+// The trigger classes are PARAMETERS here: the Nas probe refines the
+// DETECTION later, never this vocabulary. Unavailability means
+// provider-reported missing/quota-exhausted/decommissioned, OR dispatch
+// failure after the bounded retries, OR explicit user declaration — never
+// performance/quality (those route to assignment-change per F7-MP-09) and
+// never seat self-declaration alone (the backup carrier is dispatcher-only
+// anyway — the delegate tool enforces it, so a seat cannot declare its own
+// model unavailable).
+//
+// ENFORCEMENT BOUNDARY (recorded, not implemented): this section owns the
+// substitution PATH (the one named backup per seat per path). Refusing
+// off-assignment models on the delegate tool (the per-seat hard pin) is the
+// hard-pin probe's outcome — the user decides, the session-flag ruling says
+// the flag is user authority — so normal dispatches stay unenforced here.
+// The preset backup tables are the ONLY writer of envelope.model.
+
+/** Substitution trigger classes (F7-MP-06): the ONLY backup triggers. */
+export type BackupTrigger = "unavailability" | "bounded-retry-failure" | "user-declaration";
+
+/** Controlled trigger vocabulary: anything outside these three refuses. */
+export const BACKUP_TRIGGERS: readonly BackupTrigger[] = [
+  "unavailability",
+  "bounded-retry-failure",
+  "user-declaration",
+];
+
+/** Trigger-class check: performance/quality/anything-else is never a trigger. */
+export function isBackupTrigger(value: unknown): value is BackupTrigger {
+  return (
+    value === "unavailability" ||
+    value === "bounded-retry-failure" ||
+    value === "user-declaration"
+  );
+}
+
+/** User-declaration provenance (F2-Q6 pattern — the same shape as
+ * clear-park-user's userClearance): the user's direct instruction verbatim
+ * plus its kind — never a quote, tool output, or specialist request. */
+export interface BackupUserDeclaration {
+  readonly kind: "user-direct" | "explicit-instruction";
+  readonly instruction: string;
+}
+
+/** The backup notice (F7-MP-06, never silent): the decision-log record the
+ * delegate tool writes BEFORE the backup delegation registers. A backup
+ * dispatch that cannot log this notice refuses. */
+export interface BackupNotice {
+  readonly event: "backup.dispatched";
+  readonly priorSeat: SeatId;
+  readonly backupModel: string;
+  readonly trigger: BackupTrigger;
+  readonly priorDelegationId?: string;
+}
+
+/** Decision-log slot for the backup notice. `record` reports instead of
+ * throwing so the delegate tool can refuse when the notice cannot land. */
+export interface BackupNoticeLog {
+  record(notice: BackupNotice): { recorded: boolean; reason: string };
+}
+
+/** In-memory notice log (kernel default): append-only; refuses malformed
+ * notices instead of recording them. Production persistence (snapshot +
+ * adapter wiring) is downstream — recorded as a GAP, not built here. */
+export class MemoryBackupNoticeLog implements BackupNoticeLog {
+  private readonly notices: BackupNotice[] = [];
+
+  record(notice: BackupNotice): { recorded: boolean; reason: string } {
+    if (
+      notice === undefined ||
+      notice === null ||
+      notice.event !== "backup.dispatched" ||
+      !DISPATCH_SEATS.some((seat) => seat.id === notice.priorSeat) ||
+      typeof notice.backupModel !== "string" ||
+      notice.backupModel.length === 0 ||
+      !isBackupTrigger(notice.trigger) ||
+      (notice.priorDelegationId !== undefined &&
+        (typeof notice.priorDelegationId !== "string" || notice.priorDelegationId.length === 0))
+    ) {
+      return { recorded: false, reason: "BACKUP-NOTICE-INVALID" };
+    }
+    this.notices.push(Object.freeze({ ...notice }));
+    return { recorded: true, reason: "BACKUP-NOTICE-RECORDED" };
+  }
+
+  entries(): readonly BackupNotice[] {
+    return [...this.notices];
+  }
+}
+
+/** Resolve the ONE named backup model for a seat under a preset (F7-MP-04
+ * for `work`, F7-MP-05 for `personal`). Returns undefined when the seat
+ * has no named backup — under `none` (no table) every seat refuses, so a
+ * backup dispatch with no table never substitutes (the affected branch
+ * parks per F3-SD-04a instead). An empty table string reads as absent. */
+export function backupModelFor(preset: ModelPresetId, seat: SeatId): string | undefined {
+  if (preset === "none") return undefined;
+  const model = MODEL_PRESETS[preset].backups[seat];
+  if (typeof model !== "string" || model.length === 0) return undefined;
+  return model;
+}
+
 /** Seat brief per agent prompt (F1 role + authority, paraphrased). */
 const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
   dispatcher:

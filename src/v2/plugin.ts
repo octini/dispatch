@@ -96,6 +96,7 @@ import {
   resolveBootstrapCwd,
 } from "./session-bootstrap.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
+import { MemoryBackupNoticeLog } from "./agents.js";
 import { DISPATCH_PLUGIN_ID } from "./server-package.js";
 import {
   dispatchToolId,
@@ -949,12 +950,19 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
   // F1: every binding reaches the tools — including sdd. Without it,
   // dispatch_sdd executes unbound (every op SDD-UNBOUND) and the
   // delegate park gate never fires.
+  // F7 (dispatch-cy0): the backup carrier needs the preset backup tables
+  // plus a bound notice log — without the log every backup dispatch
+  // refuses (never silent). The preset defaults to `personal`
+  // (pi-delegate precedent); selecting `work` is downstream config work.
+  // The in-memory log is kernel state: snapshot persistence is a GAP.
   return {
     delegation: services?.delegation,
     grants: services?.grants,
     beads: services?.beads,
     council: services?.council,
     sdd: services?.sdd,
+    modelPreset: "personal",
+    backupNotices: new MemoryBackupNoticeLog(),
   };
 }
 

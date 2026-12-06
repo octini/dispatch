@@ -14,6 +14,8 @@
 
 import type { SeatId } from "./seats.js";
 import type { SddRegistry } from "./sdd.js";
+import { isBackupTrigger, type BackupTrigger } from "./agents.js";
+import { isIsoTimestamp } from "./sdd.js";
 
 /** Identity equality covers model + variant + preset + seat config +
  * tools/skills + host version (F5-DS-02). A named backup is always a fresh
@@ -55,6 +57,12 @@ export interface DelegationEnvelope {
   readonly specRevision: string;
   readonly returnContract: string;
   readonly issuedAt: string;
+  /** F7-MP-04/05/06 (dispatch-cy0): the dispatched model. Written ONLY by
+   * the delegate tool from the preset backup table on the backup carrier —
+   * never from caller input (input.model is never read: per-seat hard-pin
+   * enforcement is the probe's outcome — recorded boundary, not built here).
+   * Absent on normal dispatches. */
+  readonly model?: string;
 }
 
 /**
@@ -178,6 +186,17 @@ export type DelegationIntentState = "pending" | "active" | "completed" | "cancel
  * separate by construction. */
 export type HostSessionOutcome = "succeeded" | "failed" | "interrupted";
 
+/** Backup provenance stored on a backup delegation intent (F7-MP-06,
+ * dispatch-cy0): which seat it substitutes for, under which trigger class,
+ * with which table-resolved model. Present ONLY on backup-carrier intents
+ * (via the registerIntent backup param) — never resumed: a resume-shaped
+ * backup refuses at the tool. */
+export interface BackupIntentInfo {
+  readonly forSeat: SeatId;
+  readonly trigger: BackupTrigger;
+  readonly backupModel: string;
+}
+
 /** A stored delegation intent: the envelope plus the parent session it was
  * delegated from, the seat it targets, the linked child once the host
  * reports it, and the round count. Keyed by delegationId. */
@@ -190,6 +209,7 @@ export interface DelegationIntent {
   readonly state: DelegationIntentState;
   readonly rounds: number;
   readonly lastOutcome: HostSessionOutcome | undefined;
+  readonly backup?: BackupIntentInfo;
 }
 
 export function isIntentTerminal(state: DelegationIntentState): boolean {
@@ -467,8 +487,25 @@ export class DelegationRegistry {
     envelope: DelegationEnvelope,
     parentSessionID?: string,
     sdd?: SddRegistry,
+    backup?: BackupIntentInfo,
   ): { registered: boolean; reason: string } {
     if (validateEnvelope(envelope).length > 0) return { registered: false, reason: "DELEG-BAD-ENVELOPE" };
+    // F7-MP-06 (dispatch-cy0): backup provenance must name this intent's
+    // own seat with a controlled trigger and a resolved model — anything
+    // else refuses (never a silent misfile).
+    if (backup !== undefined) {
+      // The stored model must BE the named backup — a table-external
+      // envelope model paired with valid-looking backup info refuses.
+      if (
+        backup.forSeat !== envelope.seat ||
+        !isBackupTrigger(backup.trigger) ||
+        typeof backup.backupModel !== "string" ||
+        backup.backupModel.length === 0 ||
+        envelope.model !== backup.backupModel
+      ) {
+        return { registered: false, reason: "DELEG-BACKUP-BAD-REQUEST" };
+      }
+    }
     // Park gate (F3-SD-04, Stage B): a parked branch refuses new
     // delegations; independent branches proceed. Branch identity is
     // seat/task — the same key the park record names.
@@ -485,6 +522,7 @@ export class DelegationRegistry {
       state: "pending",
       rounds: 0,
       lastOutcome: undefined,
+      ...(backup === undefined ? {} : { backup: { ...backup } }),
     });
     return { registered: true, reason: "DELEG-INTENT-REGISTERED" };
   }
@@ -735,6 +773,106 @@ export class DelegationRegistry {
     return { crashed: true, reason: "DELEG-CRASHED" };
   }
 
+  /**
+   * Backup-delegation crash detector (F7-MP-06 dual-unavailable,
+   * dispatch-cy0): the trigger class arrives as a PARAMETER (the Nas probe
+   * refines the detection later, never this vocabulary). A non-backup intent
+   * refuses (DELEG-NOT-BACKUP — ordinary crashes use the normal crash path);
+   * a trigger outside the three refuses. The intent marks crashed in every
+   * recorded case. Only the unavailability class escalates: the affected
+   * branch parks (mechanical) then marks parked-escalated — the F3 terminal,
+   * never a second chain. The crash never touches the crash budget (backup
+   * DISPATCHES charge it per item 2); this method only reports it. `at`
+   * stamps the escalation park (the kernel is clock-less); without sdd the
+   * crash records but the escalation stays pending (fail-closed detail).
+   */
+  noteBackupCrash(
+    delegationId: string,
+    triggerClass: string,
+    sdd?: SddRegistry,
+    at?: string,
+  ): {
+    crashed: boolean;
+    reason: string;
+    escalated: boolean;
+    parkId?: string;
+    escalationReason?: string;
+  } {
+    const intent = this.intents.get(delegationId);
+    if (intent === undefined) return { crashed: false, reason: "DELEG-NO-RECORD", escalated: false };
+    if (intent.backup === undefined) {
+      return { crashed: false, reason: "DELEG-NOT-BACKUP", escalated: false };
+    }
+    if (isIntentTerminal(intent.state)) {
+      return { crashed: false, reason: "DELEG-TERMINAL", escalated: false };
+    }
+    if (!isBackupTrigger(triggerClass)) {
+      return { crashed: false, reason: "DELEG-BACKUP-BAD-TRIGGER", escalated: false };
+    }
+    this.intents.set(delegationId, { ...intent, state: "crashed" });
+    if (triggerClass !== "unavailability") {
+      return { crashed: true, reason: "DELEG-BACKUP-CRASHED", escalated: false };
+    }
+    if (sdd === undefined) {
+      return {
+        crashed: true,
+        reason: "DELEG-BACKUP-CRASHED",
+        escalated: false,
+        escalationReason: "DELEG-BACKUP-NO-SDD",
+      };
+    }
+    if (typeof at !== "string" || at.length === 0) {
+      return {
+        crashed: true,
+        reason: "DELEG-BACKUP-CRASHED",
+        escalated: false,
+        escalationReason: "DELEG-BACKUP-NO-TIME",
+      };
+    }
+    // The escalation park stamps `at`: a malformed timestamp refuses BEFORE
+    // anything parks — a mechanical park clearable by the dispatcher must
+    // never sit on a branch whose only resolution is user action (P7-18).
+    if (!isIsoTimestamp(at)) {
+      return {
+        crashed: true,
+        reason: "DELEG-BACKUP-CRASHED",
+        escalated: false,
+        escalationReason: "DELEG-BACKUP-BAD-TIME",
+      };
+    }
+    const branch = `${intent.seat}/${intent.envelope.taskId}`;
+    const parkId = `backup-dual-${delegationId}`;
+    const parked = sdd.parkBranch({
+      id: parkId,
+      affectedBranch: branch,
+      parkPoint: "backup-dispatch",
+      whatStaysFree: "independent branches proceed",
+      perCaseMaterialityJustification: `backup delegation ${delegationId} crashed (${triggerClass}); the named backup is also unavailable — F7-MP-06 dual-unavailable terminal`,
+      class: "mechanical",
+      parkedAt: at,
+    });
+    if (!parked.parked) {
+      return {
+        crashed: true,
+        reason: "DELEG-BACKUP-CRASHED",
+        escalated: false,
+        parkId,
+        escalationReason: parked.reason,
+      };
+    }
+    const escalated = sdd.markParkEscalated(parkId, at);
+    if (!escalated.escalated) {
+      return {
+        crashed: true,
+        reason: "DELEG-BACKUP-CRASHED",
+        escalated: false,
+        parkId,
+        escalationReason: escalated.reason,
+      };
+    }
+    return { crashed: true, reason: "DELEG-BACKUP-CRASHED", escalated: true, parkId };
+  }
+
   cancelByChild(childSessionID: string): { cancelled: boolean; reason: string } {
     const intent = this.getIntentByChild(childSessionID);
     if (intent === undefined) return { cancelled: false, reason: "DELEG-NO-RECORD" };
@@ -806,9 +944,22 @@ export class DelegationRegistry {
         this.crashAttempts.clear();
         throw new Error("malformed delegation snapshot");
       }
+      if (
+        intent.backup !== undefined &&
+        (intent.backup.forSeat !== intent.seat ||
+          !isBackupTrigger(intent.backup.trigger) ||
+          typeof intent.backup.backupModel !== "string" ||
+          intent.backup.backupModel.length === 0)
+      ) {
+        this.sessions.clear();
+        this.intents.clear();
+        this.crashAttempts.clear();
+        throw new Error("malformed delegation snapshot");
+      }
       this.intents.set(intent.delegationId, {
         ...intent,
         envelope: { ...intent.envelope },
+        ...(intent.backup === undefined ? {} : { backup: { ...intent.backup } }),
       });
     }
     this.crashAttempts.clear();

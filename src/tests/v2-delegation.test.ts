@@ -14,6 +14,7 @@ import {
   type RolloverCheckpoint,
   type SessionIdentity,
 } from "../v2/delegation.js";
+import { SddRegistry } from "../v2/sdd.js";
 
 const IDENTITY: SessionIdentity = {
   model: "m",
@@ -631,5 +632,126 @@ describe("Phase-3 RESUME-BINDING: spec, prompt, workspace, permission epoch", ()
         crashAttempts: {},
       }),
     );
+  });
+});
+
+describe("dispatch-cy0 BACKUP: registerIntent model cross-check (finding 3)", () => {
+  const BACKUP = {
+    forSeat: "writer",
+    trigger: "unavailability",
+    backupModel: "opencode-go/mimo-v2.6-flash",
+  } as const;
+
+  it("refuses a table-external model paired with valid backup info", () => {
+    const registry = new DelegationRegistry();
+    const r = registry.registerIntent(
+      envelope({ model: "someone-else/model" }),
+      "parent-1",
+      undefined,
+      { ...BACKUP },
+    );
+    assert.equal(r.registered, false);
+    assert.equal(r.reason, "DELEG-BACKUP-BAD-REQUEST");
+    assert.equal(registry.getIntent("del-1"), undefined);
+  });
+
+  it("refuses backup info without the envelope carrying it", () => {
+    const registry = new DelegationRegistry();
+    const r = registry.registerIntent(envelope(), "parent-1", undefined, { ...BACKUP });
+    assert.equal(r.registered, false);
+    assert.equal(r.reason, "DELEG-BACKUP-BAD-REQUEST");
+  });
+
+  it("registers when the envelope model is the named backup", () => {
+    const registry = new DelegationRegistry();
+    const r = registry.registerIntent(
+      envelope({ model: BACKUP.backupModel }),
+      "parent-1",
+      undefined,
+      { ...BACKUP },
+    );
+    assert.equal(r.registered, true);
+    assert.deepEqual(registry.getIntent("del-1")?.backup, { ...BACKUP });
+  });
+});
+
+describe("dispatch-cy0 BACKUP: snapshot round-trips backup provenance (finding 5b)", () => {
+  const BACKUP = {
+    forSeat: "writer",
+    trigger: "bounded-retry-failure",
+    backupModel: "opencode-go/mimo-v2.6-flash",
+  } as const;
+
+  function backupRegistry(): DelegationRegistry {
+    const registry = new DelegationRegistry();
+    const r = registry.registerIntent(
+      envelope({ model: BACKUP.backupModel }),
+      "parent-1",
+      undefined,
+      { ...BACKUP },
+    );
+    assert.equal(r.registered, true);
+    return registry;
+  }
+
+  it("preserves backup info through snapshot/restore", () => {
+    const restored = new DelegationRegistry();
+    restored.restore(JSON.parse(JSON.stringify(backupRegistry().snapshot())));
+    assert.deepEqual(restored.getIntent("del-1")?.backup, { ...BACKUP });
+    assert.equal(restored.getIntent("del-1")?.state, "pending");
+  });
+
+  it("rejects a malformed backup snapshot", () => {
+    const snapshot = JSON.parse(JSON.stringify(backupRegistry().snapshot()));
+    assert.equal(snapshot.intents.length, 1);
+    const emptyModel = JSON.parse(JSON.stringify(snapshot));
+    emptyModel.intents[0].backup.backupModel = "";
+    assert.throws(() => new DelegationRegistry().restore(emptyModel), /malformed/);
+    const forgedSeat = JSON.parse(JSON.stringify(snapshot));
+    forgedSeat.intents[0].backup.forSeat = "expert";
+    assert.throws(() => new DelegationRegistry().restore(forgedSeat), /malformed/);
+    const forgedTrigger = JSON.parse(JSON.stringify(snapshot));
+    forgedTrigger.intents[0].backup.trigger = "performance";
+    assert.throws(() => new DelegationRegistry().restore(forgedTrigger), /malformed/);
+  });
+});
+
+describe("dispatch-cy0 BACKUP: crash detector timestamp gate (findings 2/5c)", () => {
+  const BACKUP = {
+    forSeat: "writer",
+    trigger: "unavailability",
+    backupModel: "opencode-go/mimo-v2.6-flash",
+  } as const;
+
+  function crashedRegistry(): { registry: DelegationRegistry; sdd: SddRegistry } {
+    const registry = new DelegationRegistry();
+    const sdd = new SddRegistry();
+    const r = registry.registerIntent(
+      envelope({ model: BACKUP.backupModel }),
+      "parent-1",
+      undefined,
+      { ...BACKUP },
+    );
+    assert.equal(r.registered, true);
+    return { registry, sdd };
+  }
+
+  it("records the crash but refuses escalation on a malformed at", () => {
+    const { registry, sdd } = crashedRegistry();
+    const out = registry.noteBackupCrash("del-1", "unavailability", sdd, "yesterday");
+    assert.equal(out.crashed, true);
+    assert.equal(out.escalated, false);
+    assert.equal(out.escalationReason, "DELEG-BACKUP-BAD-TIME");
+    assert.equal(sdd.getPark("backup-dual-del-1"), undefined);
+    assert.equal(sdd.isBranchParked("writer/task-1"), false);
+  });
+
+  it("refuses escalation without a timestamp", () => {
+    const { registry, sdd } = crashedRegistry();
+    const out = registry.noteBackupCrash("del-1", "unavailability", sdd);
+    assert.equal(out.crashed, true);
+    assert.equal(out.escalated, false);
+    assert.equal(out.escalationReason, "DELEG-BACKUP-NO-TIME");
+    assert.equal(sdd.getPark("backup-dual-del-1"), undefined);
   });
 });

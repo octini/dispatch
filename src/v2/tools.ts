@@ -53,6 +53,13 @@ import {
 import path from "node:path";
 import { normalizeAction } from "./authority-gate.js";
 import { DISPATCH_SEATS, type SeatId } from "./seats.js";
+import {
+  backupModelFor,
+  isBackupTrigger,
+  type BackupNoticeLog,
+  type BackupUserDeclaration,
+  type ModelPresetId,
+} from "./agents.js";
 
 /** Tool namespace: every registered tool executes as `dispatch_<name>`. */
 export const DISPATCH_TOOL_NAMESPACE = "dispatch" as const;
@@ -118,6 +125,13 @@ export interface DispatchToolServices {
   readonly council?: CouncilRegistry | undefined;
   /** SDD evidence registry backing the `dispatch_sdd` tool. */
   readonly sdd?: SddRegistry | undefined;
+  /** Active model preset selecting the backup tables (F7-MP-04/05).
+   * Defaults to `personal` when absent (pi-delegate precedent); `none`
+   * carries no table, so every backup dispatch refuses. */
+  readonly modelPreset?: ModelPresetId | undefined;
+  /** Decision-log slot for the backup notice (F7-MP-06, never silent).
+   * A backup dispatch with no log bound refuses. */
+  readonly backupNotices?: BackupNoticeLog | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -242,6 +256,30 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     specRevision: { type: "string" },
     returnContract: { type: "string" },
     issuedAt: { type: "string" },
+    // dispatch-cy0 piece 1 (F7-MP-04/05/06): optional backup carrier —
+    // dispatches the ONE named backup from the preset table as a FRESH
+    // intent with a logged notice. Host-enforced where the host enforces
+    // schemas; the tool re-validates strictly.
+    backup: {
+      type: "object",
+      required: ["forSeat", "trigger"],
+      properties: {
+        forSeat: { type: "string", enum: ["dispatcher", "writer", "seeker", "expert"] },
+        trigger: {
+          type: "string",
+          enum: ["unavailability", "bounded-retry-failure", "user-declaration"],
+        },
+        priorDelegationId: { type: "string" },
+        userDeclaration: {
+          type: "object",
+          required: ["kind", "instruction"],
+          properties: {
+            kind: { type: "string" },
+            instruction: { type: "string" },
+          },
+        },
+      },
+    },
     // Round 1 F2: optional repair carrier — a re-review delegation spends
     // one repair cycle (the tool derives the cycle; the dispatcher never
     // supplies it). Absent = a fresh dispatch, no budget touched.
@@ -257,13 +295,240 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
   },
 };
 
+/**
+ * F7 backup carrier (dispatch-cy0 piece 1: F7-MP-04/05/06) — the ONLY
+ * substitution path. The envelope's model resolves from the preset backup
+ * table (personal path; work path when the preset is work); a seat with no
+ * named backup refuses. The notice logs BEFORE registration (a dispatch
+ * that cannot log refuses — never silent); the backup is a NEW intent
+ * (a resume-shaped carrier refuses); the affected branch parks until the
+ * backup registration owns it (mechanical clear, no user ask). Backup
+ * dispatches charge the SAME per-task crash budget (F5-Q2 ≤2/task — reuse);
+ * at the max the dispatch refuses and the branch escalates. Only the
+ * unavailability crash class escalates a backup crash (dual-unavailable —
+ * kernel `noteBackupCrash`); the trigger classes stay parameters throughout.
+ *
+ * ENFORCEMENT BOUNDARY (recorded, not implemented): this carrier is the
+ * substitution path only. Refusing off-assignment models on normal
+ * dispatches (the per-seat hard pin) is the hard-pin probe's outcome — not
+ * built here: normal dispatches ignore input.model entirely.
+ */
+function executeBackupDelegate(
+  delegation: DelegationRegistry | undefined,
+  sdd: SddRegistry | undefined,
+  preset: ModelPresetId,
+  notices: BackupNoticeLog | undefined,
+  envelope: DelegationEnvelope,
+  backupInput: Record<string, unknown>,
+  input: Record<string, unknown>,
+  context: DispatchToolExecuteContext,
+): DispatchToolResult {
+  const delegationId = envelope.delegationId;
+  // The envelope seat does the work; the carrier names whose substitution
+  // this is — they must agree, or the parked branch is ambiguous.
+  const forSeat: unknown = backupInput["forSeat"];
+  if (!isSeatId(forSeat)) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-SEAT", delegationId });
+  }
+  if (forSeat !== envelope.seat) {
+    return result({ registered: false, reason: "DELEG-BACKUP-SEAT-MISMATCH", delegationId });
+  }
+  // The preset table is the ONLY model source: a caller-supplied model on
+  // a backup carrier refuses (normal dispatches ignore input.model —
+  // assignment enforcement is the probe's outcome, recorded boundary).
+  if (input["model"] !== undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
+  }
+  // Backup + repair never compose (unspecified composition refuses).
+  if (recordField(input, "repair") !== undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
+  }
+  const trigger: unknown = backupInput["trigger"];
+  if (!isBackupTrigger(trigger)) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-TRIGGER", delegationId });
+  }
+  // Fresh session, never a resume: relabeling the prior delegation refuses
+  // here — before every probe and side effect, so the resume shape is named
+  // even for a registered or parked id. A present-but-malformed prior id
+  // refuses (never silently dropped).
+  const priorRaw = backupInput["priorDelegationId"];
+  if (priorRaw !== undefined && typeof priorRaw !== "string") {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
+  }
+  const priorDelegationId = typeof priorRaw === "string" ? priorRaw : "";
+  if (priorDelegationId !== "" && priorDelegationId === delegationId) {
+    return result({ registered: false, reason: "DELEG-BACKUP-RESUME", delegationId });
+  }
+  // Tool-level park gate + duplicate-id probe (normal-path order): a parked
+  // branch or a reused id refuses BEFORE the budget charge and the notice —
+  // neither is spent on a dispatch that cannot register.
+  const branch = `${forSeat}/${envelope.taskId}`;
+  if (sdd !== undefined && sdd.isBranchParked(branch)) {
+    return result({ registered: false, reason: "DELEG-BRANCH-PARKED", delegationId });
+  }
+  if (delegation !== undefined && delegation.getIntent(delegationId) !== undefined) {
+    return result({ registered: false, reason: "DELEG-DUPLICATE", delegationId });
+  }
+  // The prior delegation must own this branch (same seat, same task).
+  if (priorDelegationId !== "") {
+    if (delegation === undefined) {
+      return result({ registered: false, reason: "DELEG-UNBOUND", delegationId });
+    }
+    const prior = delegation.getIntent(priorDelegationId);
+    if (
+      prior === undefined ||
+      prior.seat !== forSeat ||
+      prior.envelope.taskId !== envelope.taskId
+    ) {
+      return result({ registered: false, reason: "DELEG-BACKUP-BAD-PRIOR", delegationId });
+    }
+  }
+  // User-declaration provenance (F2-Q6 pattern): required on its trigger,
+  // refused elsewhere; only the two kinds count, verbatim + non-empty.
+  const declarationRaw = backupInput["userDeclaration"];
+  const declarationInput = recordField(backupInput, "userDeclaration");
+  if (declarationRaw !== undefined && declarationInput === undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
+  }
+  let declaration: BackupUserDeclaration | undefined;
+  if (trigger === "user-declaration") {
+    if (declarationInput === undefined) {
+      return result({ registered: false, reason: "DELEG-BACKUP-NO-INSTRUCTION", delegationId });
+    }
+    const kind = declarationInput["kind"];
+    const instruction = declarationInput["instruction"];
+    if (kind !== "user-direct" && kind !== "explicit-instruction") {
+      return result({ registered: false, reason: "DELEG-BACKUP-BAD-PROVENANCE", delegationId });
+    }
+    if (typeof instruction !== "string" || instruction.length === 0) {
+      return result({ registered: false, reason: "DELEG-BACKUP-NO-INSTRUCTION", delegationId });
+    }
+    declaration = { kind, instruction };
+  } else if (declarationInput !== undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-BAD-REQUEST", delegationId });
+  }
+  // One named backup per seat per path — no backup means no substitution
+  // (the affected branch parks per F3-SD-04a instead — caller duty).
+  const backupModel = backupModelFor(preset, forSeat);
+  if (backupModel === undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-NO-BACKUP", delegationId });
+  }
+  if (delegation === undefined) {
+    return result({ registered: false, reason: "DELEG-UNBOUND", delegationId });
+  }
+  // Park-until-owned and the exhausted-path escalation need the park
+  // lifecycle: without sdd the backup refuses (fail-closed, never silent).
+  if (sdd === undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-NO-SDD", delegationId });
+  }
+  // Item 2: backup dispatches charge the SAME per-task crash budget (F5-Q2
+  // ≤2/task — reuse, recorded). At the max the dispatch refuses and the
+  // affected branch parks + escalates (the parked-escalated terminal).
+  const budget = delegation.noteCrash(envelope.taskId);
+  if (!budget.allowed) {
+    const now = new Date().toISOString();
+    const branch = `${forSeat}/${envelope.taskId}`;
+    const parkId = `backup-exhausted-${delegationId}`;
+    const parked = sdd.parkBranch({
+      id: parkId,
+      affectedBranch: branch,
+      parkPoint: "backup-dispatch",
+      whatStaysFree: "independent branches proceed",
+      perCaseMaterialityJustification: `backup dispatch refused: per-task crash/recovery budget exhausted (attempt ${budget.attempt}) — F7-MP-06`,
+      class: "mechanical",
+      parkedAt: now,
+    });
+    const escalated = parked.parked
+      ? sdd.markParkEscalated(parkId, now)
+      : { escalated: false, reason: parked.reason };
+    return result({
+      registered: false,
+      reason: "DELEG-BACKUP-EXHAUSTED",
+      delegationId,
+      detail: budget.reason,
+      escalatedParkId: parkId,
+      escalated: escalated.escalated,
+    });
+  }
+  // Item 1 (F7-MP-06, never silent): the notice lands BEFORE registration.
+  // A dispatch that cannot log the notice refuses — the intent never stores.
+  if (notices === undefined) {
+    return result({ registered: false, reason: "DELEG-BACKUP-NOTICE-UNBOUND", delegationId });
+  }
+  const logged = notices.record({
+    event: "backup.dispatched",
+    priorSeat: forSeat,
+    backupModel,
+    trigger,
+    ...(priorDelegationId === "" ? {} : { priorDelegationId }),
+  });
+  if (!logged.recorded) {
+    return result({ registered: false, reason: "DELEG-BACKUP-NO-NOTICE", delegationId });
+  }
+  // Fresh session, never an identity-equality exception: a NEW intent.
+  const stored: DelegationEnvelope = { ...envelope, model: backupModel };
+  const storedIntent = delegation.registerIntent(
+    stored,
+    context.sessionID,
+    sdd,
+    { forSeat, trigger, backupModel },
+  );
+  if (!storedIntent.registered) {
+    return result({ registered: false, reason: storedIntent.reason, delegationId });
+  }
+  // Park-until-owned: the affected branch parks (mechanical — no user ask)
+  // and the backup registration itself clears it (clearEvidence names the
+  // registration; the dispatcher clears when the backup owns the work).
+  const now = new Date().toISOString();
+  const parkId = `backup-park-${delegationId}`;
+  const parked = sdd.parkBranch({
+    id: parkId,
+    affectedBranch: branch,
+    parkPoint: "backup-dispatch",
+    whatStaysFree: "independent branches proceed",
+    perCaseMaterialityJustification: `backup dispatch ${delegationId}: ${forSeat} unavailable (${trigger}); fresh ${backupModel} session dispatched — F7-MP-06`,
+    class: "mechanical",
+    parkedAt: now,
+  });
+  const cleared = parked.parked
+    ? sdd.clearPark(parkId, {
+        clearEvidence: `backup-registration:${delegationId}`,
+        clearedAt: now,
+      })
+    : { cleared: false, reason: parked.reason };
+  return result({
+    registered: true,
+    reason: storedIntent.reason,
+    delegationId,
+    promptPrefix: delegationPromptPrefix(delegationId, envelope.seat),
+    seat: envelope.seat,
+    backup: {
+      forSeat,
+      backupModel,
+      trigger,
+      ...(priorDelegationId === "" ? {} : { priorDelegationId }),
+      ...(declaration === undefined ? {} : { userDeclaration: { ...declaration } }),
+      parkId,
+      parkCleared: cleared.cleared,
+      ...(cleared.cleared ? {} : { parkDetail: cleared.reason }),
+      attempt: budget.attempt,
+    },
+  });
+}
+
 function delegateTool(
   delegation: DelegationRegistry | undefined,
   sdd: SddRegistry | undefined,
+  backup?: {
+    readonly preset?: ModelPresetId | undefined;
+    readonly notices?: BackupNoticeLog | undefined;
+  },
 ): DispatchToolDefinition {
+  const backupPreset = backup?.preset ?? "personal";
+  const backupNotices = backup?.notices;
   return {
     name: "delegate",
-    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start the child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY). Optional repair:{taskId, kind:task|integration, findingId?} spends one repair cycle from the task or integration budget (the cycle derives from the used count); an exhausted budget refuses the delegation (DELEG-REPAIR-EXHAUSTED).",
+    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start every child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY). Optional repair:{taskId, kind:task|integration, findingId?} spends one repair cycle from the task or integration budget (the cycle derives from the used count); an exhausted budget refuses the delegation (DELEG-REPAIR-EXHAUSTED). Optional backup:{forSeat, trigger:unavailability|bounded-retry-failure|user-declaration, priorDelegationId?, userDeclaration?} (F7-MP-04/05/06) dispatches the ONE named backup from the preset table as a FRESH intent with a logged notice before registration, parks the affected branch until the backup registration owns it, and charges the per-task crash budget; at the max the branch escalates. Backup + repair never compose.",
     input: ENVELOPE_SCHEMA,
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {
@@ -276,6 +541,30 @@ function delegateTool(
       }
       if (!isSeatId(input["seat"])) {
         return result({ registered: false, reason: "DELEG-BAD-SEAT" });
+      }
+      // F7 backup carrier (dispatch-cy0): the substitution path.
+      // Present-but-malformed shapes refuse (never a silent fall-through
+      // to a normal dispatch — the never-silent posture).
+      const backupRaw = input["backup"];
+      const backupInput = recordField(input, "backup");
+      if (backupRaw !== undefined && backupInput === undefined) {
+        return result({
+          registered: false,
+          reason: "DELEG-BAD-REQUEST",
+          delegationId: envelope.delegationId,
+        });
+      }
+      if (backupInput !== undefined) {
+        return executeBackupDelegate(
+          delegation,
+          sdd,
+          backupPreset,
+          backupNotices,
+          envelope,
+          backupInput,
+          input,
+          context,
+        );
       }
       // Park gate (F3-SD-04, Stage B): a parked branch refuses new
       // delegations; independent branches proceed.
@@ -1439,7 +1728,10 @@ export function registerDispatchTools(
   services?: DispatchToolServices,
 ): string[] {
   const defs: DispatchToolDefinition[] = [
-    delegateTool(services?.delegation, services?.sdd),
+    delegateTool(services?.delegation, services?.sdd, {
+      preset: services?.modelPreset,
+      notices: services?.backupNotices,
+    }),
     statusTool(services?.delegation),
     completeTool(services?.delegation),
     approveTool(services?.grants),
