@@ -238,6 +238,7 @@ describe("Phase-3 GATES: green never bypasses approval, authority is revision-bo
       returns: [passReturn("risk"), passReturn("quality"), passReturn("structure")] as readonly LensReturn[],
       verdict,
       recordedBy: "writer" as const,
+      evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     };
     assert.deepEqual(registry.recordRun(run), { recorded: false, reason: "COUNCIL-RECORD-DENIED" });
     assert.deepEqual(registry.recordRun({ ...run, recordedBy: "dispatcher" as const }), {
@@ -258,6 +259,7 @@ describe("Phase-3 GATES: green never bypasses approval, authority is revision-bo
       returns,
       verdict,
       recordedBy: "dispatcher",
+      evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     });
     assert.equal(registry.authorityFor("case-1", "r3")?.verdict, "pass");
     assert.equal(registry.authorityFor("case-1", "r4"), undefined);
@@ -275,6 +277,7 @@ describe("Phase-3 GATES: green never bypasses approval, authority is revision-bo
       returns,
       verdict,
       recordedBy: "dispatcher",
+      evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     });
     const restored = new CouncilRegistry();
     restored.restore(JSON.parse(JSON.stringify(registry.snapshot())));

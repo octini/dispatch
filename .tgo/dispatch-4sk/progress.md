@@ -296,3 +296,191 @@ No commit, no deploy.
 - DONE. Gates: `npx tsc --noEmit` clean; `npm test` 2034 pass / 0 fail
   (baseline 2032/0; +2 new). No commit, no deploy, no symlink swap.
   Ready for re-review.
+
+## Stage B commit + deploy (2026-12-05, Dylan mechanical)
+
+- Gates: `npm test` 2034 pass / 0 fail (suites 556); `npx tsc --noEmit` clean (0 errors).
+- Deploy: `npm run build` green (postbuild: dist closure complete 9 files,
+  deployed layout resolves, deps/v2 link present); Target 1 `dist/v2/*` ->
+  `deps/dispatch-dist/` (`diff -r` IDENTICAL); Target 2 9-file closure ->
+  `deps/` root (root-4 `diff -q` clean, seats `diff -rq --exclude=*.d.ts`
+  clean, bootstrap clean); `node --check deps/dispatch-adapter/index.js` OK;
+  v2 symlink intact.
+- Service 49378 restarted via `dispatch-live service restart` (old PID 95073
+  -> new PID 8274); poll gate `dispatch-live api plugin.list` 106 total /
+  0 failed, `dispatch` active (plus aft-opencode, opencode-magic-context).
+- NOTE (activation, Stage B): this deploy ACTIVATES the adapter's
+  SddRegistry wiring + the new mergeSddSnapshots export (the live sdd.js
+  was the Stage A build until now). Fresh boot log
+  `tmp/dispatch-live244.jsonl` shows all seven `dispatch.*` tools.add
+  registrations including `sdd` — the service loads clean with SDD live.
+- Commit: `a8356310` (11 files: src/v2/sdd.ts, delegation.ts, tools.ts,
+  plugin.ts; src/tests dispatch-4sk-sdd-stage-a/b/b-rev1, v2-tools,
+  v2-plugin-load, v2-service-binding; .tgo/dispatch-4sk/progress.md
+  force-added; `git show --name-only` matches; no push).
+- Deploy verified post-commit: both targets `diff -r`/`diff -q` identical,
+  adapter `node --check` clean, service PID 8274, gate 106 total / 0 failed,
+  dispatch active, `dispatch.sdd` tool registered at boot.
+
+## Stage C (verdict/acceptance wiring F3-SD-09/10/11/12 + advisory + coverage)
+
+### Objective
+Implement the verdict/acceptance wiring from `.tgo/dispatch-f3/digest.md`:
+evidence-enumerated verdict + substitute labelling (F3-SD-09), completion
+with accepted-with-exceptions (F3-SD-10), waiver-vs-fixed-authority
+(F3-SD-11), repair-budget counters (F3-SD-12) — plus the Stage B re-review
+advisory (recordedAt ISO at the method level) and the coverage notes — plus
+tests. No commit, no deploy, no symlink swap.
+
+### Touch set
+- `src/v2/sdd.ts`: `WaiverRequest`/`WaiverChangeFlow` + `validateWaiverAuthority`
+  (F3-SD-11); `recordImpactCheck` method-level ISO gate (SDD-IMPACT-BAD-TIME,
+  validator unchanged); `promotionBlocksContinuation` skips legacy free-text
+  recordedAt (advisory).
+- `src/v2/review.ts`: `EvidenceKind`/`EvidenceRef`/`EvidenceEnumeration` +
+  `validateEvidenceEnumeration`, `SubstituteOf` + `validateSubstituteOf`
+  (F3-SD-09); `CouncilRunRecord`/`CouncilCaseVerdict` gain
+  evidenceEnumeration (required) + substituteOf/waiver (optional);
+  `recordRun` enforces presence/shape + self-substitute + waiver floor;
+  `restore` tolerates legacy verdicts as empty enumeration.
+- `src/v2/beads.ts`: `CompletionDeclaration` + extended
+  `authorizeCompletionDeclaration(ev, declaration?, sdd?)` (F3-SD-10):
+  blockers need a covering AcceptanceRecord (task scope for task, feature
+  only for feature; exceptions must name every blocker) or the block
+  stands; clean-pass refusal stands; ACCEPTED reason on the exceptions path.
+- `src/v2/delegation.ts`: `registerRepair(taskId, cycle)` + `repairExhausted`
+  (task initial+max-2, monotonic, no resets) + `registerIntegrationRepair`
+  (SEPARATE initial+max-2, no rescue of exhausted tasks); both persist/
+  restore with the snapshot (optional keys, fail-closed validation).
+- `src/v2/tools.ts`: `dispatch_review` schema + shape check gain
+  evidenceEnumeration (required) / substituteOf / waiver (optional).
+- `/Users/ryan/opencode/dispatch-live-244/deps/dispatch-adapter/index.js`
+  (live-owned): exported pure `mergeDelegationSnapshots` (sessions/intents
+  rank, crash/repair counters higher-wins, integration findings union);
+  the internal file-merge delegates to it. `node --check` clean.
+- `src/tests/dispatch-4sk-sdd-stage-c.test.ts` (new; 31 tests, 9 suites).
+- `src/tests/v2-review.test.ts`, `dispatch-607-council-hardening.test.ts`,
+  `dispatch-6si-council-evidence.test.ts`, `v2-tools.test.ts`,
+  `v2-service-binding.test.ts`, `v2-plugin-load.test.ts`: run helpers gain
+  the required (empty) enumeration — the only collateral of the new
+  record-time requirement.
+
+### Decisions
+- The "synthesizeCouncil freeze check" parenthetical resolves at record
+  time: `recordRun` owns the enumeration/substitute/waiver gates
+  (synthesizeCouncil stays a pure tally; its signature is untouched).
+- Authority stays exact-key: the substitute verdict lives at the
+  substitute revision only, so it can never satisfy the original.
+- The waiver record point is the council run (F1-AR-04 shape on
+  `CouncilRunRecord.waiver`); the fixed-authority floor check lives in
+  sdd.ts, the review flow calls it.
+- `registerRepair(taskId, cycle)` takes the claimed next cycle (1|2):
+  skips/replays/out-of-range refuse (REPAIR-NO-RESET/REPAIR-BAD-CYCLE) —
+  the reset attempt has no path by construction. Integration filings
+  consume (never refill); task-exhausted short-circuits first (NO-RESCUE).
+- Adapter counters merge max-wins, so exhausted wins; findings union;
+  upgrades never count as gained (same convention as the SDD merge).
+
+### Blockers
+- None. Same session constraints as Stage B: `write`/`edit`/`aft_safety`
+  unavailable (AFT persistence backend mismatch), so all patches landed via
+  bash/python exact-string replacement; content identical to spec.
+
+### Status
+- DONE. Gates: `npx tsc --noEmit` clean; `npm test` 2065 pass / 0 fail
+  (baseline 2034/0; +31 new). No commit, no deploy, no symlink swap.
+  Ready for Horowitz review; this completes the F3 bead.
+
+## Stage C revision (review round 1 — Horowitz F1–F6 + observations)
+
+### Objective
+Close the six round-1 findings on the Stage C wiring with tests; no
+redesign beyond the findings. No commit, no deploy.
+
+### Touch set
+- `src/v2/beads.ts` (F3: `BEADS-COMPLETION-LEVEL-INVALID` fail-closed on
+  non-literal levels with open blockers)
+- `src/v2/sdd.ts` (F4: `WaiverScope` controlled vocabulary replaces the
+  free-text claim + regexes; only `configurable-change` + full F2 flow passes)
+- `src/v2/review.ts` (F5: restore validates substituteOf/waiver —
+  malformed snapshots throw, state cleared)
+- `src/v2/delegation.ts` (F2: `repairUsed` accessor for tool-side cycle derivation)
+- `src/v2/tools.ts` (F1: bead close runs the completion gate with the
+  bound sdd; F2: delegate repair carrier + budget gate; F4: waiver scope
+  enum at boundary/schema; obs (a): recordedAt ISO sentence)
+- `src/tests/dispatch-4sk-sdd-stage-c.test.ts` (+13 tests: F1×4, F2×3,
+  F3×1, F4×2, F5×3; F3-SD-11 block rewritten to the enum, net −1)
+
+### Decisions
+- F1: the close IS the completion declaration (level task). Evidence
+  defaults clean when no completion inputs are present (no-gates closes
+  proceed exactly as today); explicit inputs override fail-closed.
+  Refusal surfaces the gate tag with the mutation verdict attached and
+  begins no operation; success carries `completion` in the payload.
+- F2: the tool derives the cycle as `repairUsed+1`; the dispatcher never
+  supplies it (a smuggled cycle has no input field). Integration repair
+  defaults `findingId` to the repair delegation id (the carrier stays
+  `{taskId, kind}` per spec). One tag `DELEG-REPAIR-EXHAUSTED` for both
+  refusals, with the kernel reason in `detail`.
+- F3: non-literal levels refuse only when blockers exist (clean closes
+  never carried a level).
+- F4: the regexes are GONE (the enum replaces them, not defense in
+  depth — unmatchable code on a typed field is cruft). Paraphrases are
+  not schema-valid by construction.
+- F5: restore throws `malformed council snapshot` (the delegation/sdd
+  fail-closed class), verdicts cleared; legacy label-less verdicts still load.
+- F6: no code change — the string comparison is fail-closed (a garbage
+  recordedAt can only keep the block, never lift it; method-level ISO
+  enforcement plus the restore guard close the fail-open direction).
+- Obs (a): folded in — the record-impact-check description states the ISO
+  contract. Obs (b): recorded here, no code — the AcceptanceRecord binds
+  tasks by blocker-id naming today; a stronger task-identity binding
+  (acceptance names the task id it covers) is a later-stage note.
+  Blocker ids are exact-match strings, so a blocker named in two tasks
+  could cross-cover — acceptable at this stage, flagged for later.
+
+### Blockers
+- None. Same session constraints: file edits via bash/python
+  exact-string replacement (AFT persistence backend mismatch).
+
+### Status
+- DONE. Gates: `npx tsc --noEmit` clean; `npm test` 2077 pass / 0 fail
+  (baseline 2065/0; +12 net: 13 new, 1 net removed in the enum rewrite).
+  No commit, no deploy, no symlink swap. Ready for re-review.
+
+## Stage C revision (review round 2 — re-review GAP 1–3)
+
+### Objective
+Close the three round-2 findings on the Stage C revision with tests.
+No commit, no deploy.
+
+### Touch set
+- `src/v2/tools.ts` (all three: GAP 1 carrier binding, GAP 2 close-shape
+  guard, GAP 3 pre-check removal + clamped-cycle kernel mapping)
+- `src/tests/dispatch-4sk-sdd-stage-c.test.ts` (+4 tests: GAP 1×2, GAP 2×1, GAP 3×1)
+
+### Decisions
+- GAP 1: `repair.taskId` must equal `envelope.taskId`
+  (DELEG-REPAIR-TASK-MISMATCH) — the M8 derive-and-verify pattern. The
+  refusal precedes every counter, so a relabeled carrier spends nothing
+  anywhere. The cross-task repair use case does not exist: a repair
+  delegation repairs its own task's finding.
+- GAP 2: the close path refuses BEADS-BAD-REQUEST on non-array
+  openBlockers, foreign (non-string) elements, non-boolean evidence
+  fields, and non-string acceptanceIds — the file's refuse-on-malformed
+  convention. Empty-string acceptanceId stays absent-equivalent
+  (pre-existing); well-formed closes take the gate path unchanged.
+- GAP 3: the redundant pre-check is dropped. The cycle clamps to
+  `used>=2 ? 2 : used+1`, so the kernel itself refuses with its own
+  reason — REPAIR-BUDGET-EXHAUSTED for spent tasks, REPAIR-NO-RESCUE
+  for integration on exhausted tasks — surfaced in `detail` beside the
+  tool tag. Monotonicity is untouched (the kernel still owns it).
+
+### Blockers
+- None. Same session constraints: file edits via bash/python
+  exact-string replacement (AFT persistence backend mismatch).
+
+### Status
+- DONE. Gates: `npx tsc --noEmit` clean; `npm test` 2081 pass / 0 fail
+  (baseline 2077/0; +4 new). No commit, no deploy, no symlink swap.
+  Ready for tight re-review.

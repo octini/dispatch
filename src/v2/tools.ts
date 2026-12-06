@@ -24,6 +24,7 @@ import {
   type MemoryGrantRegistry,
 } from "./task-registry.js";
 import {
+  authorizeCompletionDeclaration,
   authorizeMutation,
   type BeadOperationLedger,
   type MutationRequest,
@@ -241,6 +242,18 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     specRevision: { type: "string" },
     returnContract: { type: "string" },
     issuedAt: { type: "string" },
+    // Round 1 F2: optional repair carrier — a re-review delegation spends
+    // one repair cycle (the tool derives the cycle; the dispatcher never
+    // supplies it). Absent = a fresh dispatch, no budget touched.
+    repair: {
+      type: "object",
+      required: ["taskId", "kind"],
+      properties: {
+        taskId: { type: "string" },
+        kind: { type: "string", enum: ["task", "integration"] },
+        findingId: { type: "string" },
+      },
+    },
   },
 };
 
@@ -250,7 +263,7 @@ function delegateTool(
 ): DispatchToolDefinition {
   return {
     name: "delegate",
-    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start the child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY).",
+    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start the child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY). Optional repair:{taskId, kind:task|integration, findingId?} spends one repair cycle from the task or integration budget (the cycle derives from the used count); an exhausted budget refuses the delegation (DELEG-REPAIR-EXHAUSTED).",
     input: ENVELOPE_SCHEMA,
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {
@@ -276,6 +289,66 @@ function delegateTool(
       if (delegation === undefined) {
         return result({ registered: false, reason: "DELEG-UNBOUND" });
       }
+      // Round 1 F2: a repair delegation spends one budget cycle BEFORE the
+      // intent stores — an exhausted budget refuses the delegation and the
+      // dispatcher escalates/parks per the lifecycle. The tool derives the
+      // cycle from the used count; the dispatcher never supplies it.
+      let repairSpent: { kind: string; repairsUsed: number } | undefined;
+      const repairInput = recordField(input, "repair");
+      if (repairInput !== undefined) {
+        const repairTaskId = typeof repairInput["taskId"] === "string" ? repairInput["taskId"] : "";
+        const repairKind = repairInput["kind"];
+        if (
+          repairTaskId.length === 0 ||
+          (repairKind !== "task" && repairKind !== "integration")
+        ) {
+          return result({
+            registered: false,
+            reason: "DELEG-BAD-REQUEST",
+            delegationId: envelope.delegationId,
+          });
+        }
+        // Round 2 GAP 1: the carrier is bound to the delegated work — a
+        // repair for any other task refuses, so an exhausted task cannot
+        // be rescued by relabeling (M8 derive-and-verify pattern).
+        if (repairTaskId !== envelope.taskId) {
+          return result({
+            registered: false,
+            reason: "DELEG-REPAIR-TASK-MISMATCH",
+            delegationId: envelope.delegationId,
+          });
+        }
+        if (repairKind === "task") {
+          // Round 2 GAP 3: no pre-check — the clamped cycle lets the kernel
+          // refusal surface with its own reason in detail.
+          const used = delegation.repairUsed(repairTaskId);
+          const spent = delegation.registerRepair(repairTaskId, used >= 2 ? 2 : used + 1);
+          if (!spent.allowed) {
+            return result({
+              registered: false,
+              reason: "DELEG-REPAIR-EXHAUSTED",
+              delegationId: envelope.delegationId,
+              detail: spent.reason,
+            });
+          }
+          repairSpent = { kind: "task", repairsUsed: spent.repairsUsed };
+        } else {
+          const findingId =
+            typeof repairInput["findingId"] === "string" && repairInput["findingId"].length > 0
+              ? repairInput["findingId"]
+              : envelope.delegationId;
+          const spent = delegation.registerIntegrationRepair(repairTaskId, findingId);
+          if (!spent.allowed) {
+            return result({
+              registered: false,
+              reason: "DELEG-REPAIR-EXHAUSTED",
+              delegationId: envelope.delegationId,
+              detail: spent.reason,
+            });
+          }
+          repairSpent = { kind: "integration", repairsUsed: spent.repairsUsed };
+        }
+      }
       const stored = delegation.registerIntent(envelope, context.sessionID, sdd);
       if (!stored.registered) {
         return result({
@@ -290,6 +363,7 @@ function delegateTool(
         delegationId: envelope.delegationId,
         promptPrefix: delegationPromptPrefix(envelope.delegationId, envelope.seat),
         seat: envelope.seat,
+        ...(repairSpent === undefined ? {} : { repair: repairSpent }),
       });
     },
   };
@@ -417,10 +491,19 @@ function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefin
 
 const BEAD_MUTATIONS = ["create", "claim", "close", "update", "dep", "reopen"] as const;
 
-function beadTool(beads: BeadOperationLedger | undefined): DispatchToolDefinition {
+function beadTool(
+  beads: BeadOperationLedger | undefined,
+  sdd: SddRegistry | undefined,
+): DispatchToolDefinition {
   return {
     name: "bead",
-    description: "Authorize a typed Beads lifecycle mutation and begin the operation.",
+    description:
+      "Authorize a typed Beads lifecycle mutation and begin the operation. " +
+      "A close is a completion declaration (F3-SD-10): it carries the completion evidence " +
+      "(requiredChecksPassed/coveringReviewHeld/approvalValid/manualCloseOnly, all defaulting clean) " +
+      "plus openBlockers (the open acceptance gates) and an optional acceptanceId naming a recorded " +
+      "AcceptanceRecord. Open blockers with no covering acceptance REFUSE the close; a covering " +
+      "task-scoped acceptance naming every blocker accepts it.",
     input: {
       type: "object",
       required: ["mutation", "tracker"],
@@ -434,6 +517,12 @@ function beadTool(beads: BeadOperationLedger | undefined): DispatchToolDefinitio
         approvalHeld: { type: "boolean" },
         tracker: { type: "string", enum: ["reachable", "outage"] },
         operationId: { type: "string" },
+        requiredChecksPassed: { type: "boolean" },
+        coveringReviewHeld: { type: "boolean" },
+        approvalValid: { type: "boolean" },
+        manualCloseOnly: { type: "boolean" },
+        openBlockers: { type: "array", items: { type: "string" } },
+        acceptanceId: { type: "string" },
       },
     },
     options: { namespace: "dispatch", codemode: false },
@@ -463,6 +552,51 @@ function beadTool(beads: BeadOperationLedger | undefined): DispatchToolDefinitio
       };
       const verdict = authorizeMutation(request);
       if (!verdict.allowed) return result({ ...verdict });
+      // Round 1 F1: a close is a completion declaration — the gate runs
+      // BEFORE the operation begins. Evidence defaults clean (absent =
+      // no gates declared); open blockers need the covering acceptance.
+      let completion: { allowed: boolean; reason: string } | undefined;
+      if (mutation === "close") {
+        // Round 2 GAP 2: malformed declaration shapes refuse — a non-array
+        // openBlockers, foreign elements, non-boolean evidence fields, or
+        // a non-string acceptanceId never collapse to a clean default.
+        const blockersInput = input["openBlockers"];
+        const acceptanceInput = input["acceptanceId"];
+        const evidenceKeys = [
+          "requiredChecksPassed",
+          "coveringReviewHeld",
+          "approvalValid",
+          "manualCloseOnly",
+        ] as const;
+        if (
+          (blockersInput !== undefined &&
+            (!Array.isArray(blockersInput) ||
+              blockersInput.some((blocker) => typeof blocker !== "string"))) ||
+          (acceptanceInput !== undefined && typeof acceptanceInput !== "string") ||
+          evidenceKeys.some((key) => input[key] !== undefined && typeof input[key] !== "boolean")
+        ) {
+          return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+        }
+        completion = authorizeCompletionDeclaration(
+          {
+            requiredChecksPassed: booleanField(input, "requiredChecksPassed") ?? true,
+            coveringReviewHeld: booleanField(input, "coveringReviewHeld") ?? true,
+            approvalValid: booleanField(input, "approvalValid") ?? true,
+            manualCloseOnly: booleanField(input, "manualCloseOnly") ?? false,
+          },
+          {
+            level: "task",
+            openBlockers: stringArrayField(input, "openBlockers"),
+            ...(typeof input["acceptanceId"] === "string" && input["acceptanceId"].length > 0
+              ? { acceptanceId: input["acceptanceId"] }
+              : {}),
+          },
+          sdd,
+        );
+        if (!completion.allowed) {
+          return result({ ...completion, mutation: { ...verdict } });
+        }
+      }
       const operationId = input["operationId"];
       if (typeof operationId !== "string" || operationId.length === 0) {
         return result({ ...verdict, operation: { recorded: false, reason: "BEADS-NO-OPERATION-ID" } });
@@ -471,9 +605,67 @@ function beadTool(beads: BeadOperationLedger | undefined): DispatchToolDefinitio
         return result({ ...verdict, operation: { recorded: false, reason: "BEADS-LEDGER-UNBOUND" } });
       }
       const operation = beads.begin(operationId);
-      return result({ ...verdict, operation: { operationId, ...operation } });
+      return result({
+        ...verdict,
+        ...(completion === undefined ? {} : { completion: { ...completion } }),
+        operation: { operationId, ...operation },
+      });
     },
   };
+}
+
+/** F3-SD-09 evidence kinds: machine/model/user stay separate at the tool
+ * boundary too — the kernel re-checks them. */
+const COUNCIL_EVIDENCE_KINDS: readonly string[] = ["machine", "model", "user"];
+
+function isEvidenceEnumerationInput(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const enumeration = value as Record<string, unknown>;
+  for (const key of ["executedChecks", "inspectedEvidence"]) {
+    const list = enumeration[key];
+    if (!Array.isArray(list)) return false;
+    for (const entry of list) {
+      if (typeof entry !== "object" || entry === null) return false;
+      const item = entry as Record<string, unknown>;
+      if (typeof item["kind"] !== "string" || !COUNCIL_EVIDENCE_KINDS.includes(item["kind"])) {
+        return false;
+      }
+      if (typeof item["ref"] !== "string" || item["ref"].length === 0) return false;
+    }
+  }
+  return true;
+}
+
+function isSubstituteOfInput(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const substitute = value as Record<string, unknown>;
+  return (
+    typeof substitute["caseId"] === "string" &&
+    substitute["caseId"].length > 0 &&
+    typeof substitute["revision"] === "string" &&
+    substitute["revision"].length > 0
+  );
+}
+
+/** Controlled waiver scopes (F3-SD-11, round 1): the boundary enforces
+ * the enum — a paraphrase scope never reaches the kernel. */
+const COUNCIL_WAIVER_SCOPES: readonly string[] = [
+  "self-authorization",
+  "forged-approval",
+  "validation-bypass",
+  "text-granted-authority",
+  "configurable-change",
+];
+
+function isWaiverInput(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const waiver = value as Record<string, unknown>;
+  if (typeof waiver["scope"] !== "string" || !COUNCIL_WAIVER_SCOPES.includes(waiver["scope"])) {
+    return false;
+  }
+  const flow = waiver["changeFlow"];
+  if (flow !== undefined && (typeof flow !== "object" || flow === null)) return false;
+  return true;
 }
 
 /** Structural run-shape check before `recordRun`: the kernel dereferences
@@ -497,8 +689,28 @@ function isCouncilRunRecord(value: unknown): value is Parameters<CouncilRegistry
   if (typeof verdict !== "object" || verdict === null) return false;
   const outcome = (verdict as Record<string, unknown>)["verdict"];
   if (outcome !== "pass" && outcome !== "block" && outcome !== "no-verdict") return false;
+  // F3-SD-09: the enumeration must be present (empty arrays allowed); the
+  // kernel refuses the record without it. Substitute and waiver labels are
+  // optional, but malformed labels refuse here.
+  if (!isEvidenceEnumerationInput(run["evidenceEnumeration"])) return false;
+  const substituteOf = run["substituteOf"];
+  if (substituteOf !== undefined && !isSubstituteOfInput(substituteOf)) return false;
+  const waiver = run["waiver"];
+  if (waiver !== undefined && !isWaiverInput(waiver)) return false;
   return true;
 }
+
+/** Evidence item shape for the F3-SD-09 enumeration (dispatch-4sk Stage C):
+ * {kind: machine/model/user, ref: string}. Host-enforced where the host
+ * enforces schemas; the registry re-checks it at record time. */
+const EVIDENCE_REF_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  required: ["kind", "ref"],
+  properties: {
+    kind: { type: "string", enum: ["machine", "model", "user"] },
+    ref: { type: "string" },
+  },
+};
 
 /** LensFinding item shape for the findings arrays (dispatch-607B):
  * the description already promises {id, severity, text} — the schema now
@@ -525,7 +737,11 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
       "packet:{caseId:string, artifactRevision:string, frozen:true, hasRawTranscript:false, truncated:boolean}, " +
       "returns:[{lens:risk/quality/structure, vote:pass/block/insufficient-evidence, " +
       "dissent?:string, findings:[{id:string, severity:info/concern/safety, text:string}]}], " +
-      "verdict:{verdict:pass/block/no-verdict, reason:string, dissent?:string, findings:[...]}} " +
+      "verdict:{verdict:pass/block/no-verdict, reason:string, dissent?:string, findings:[...]}, " +
+      "evidenceEnumeration:{executedChecks:[{kind:machine/model/user, ref:string}], inspectedEvidence:[...]} (REQUIRED — empty arrays allowed, absence refuses; the verdict binds only the reviewed revision + these checks + this evidence), " +
+      "substituteOf?:{caseId:string, revision:string} (a substitute pass is labelled as substitute ONLY — it never proves the original), " +
+      "waiver?:{id:string, scope:self-authorization|forged-approval|validation-bypass|text-granted-authority|configurable-change, " +
+      "changeFlow?:{provenance,change,scope,duration}} (fixed-authority scopes refuse; configurable-change needs the flow)} " +
       "(recordedBy is forced to dispatcher; omit it). Empty calls refuse COUNCIL-BAD-REQUEST.",
     input: {
       type: "object",
@@ -540,7 +756,15 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
         },
         run: {
           type: "object",
-          required: ["caseId", "artifactRevision", "trigger", "packet", "returns", "verdict"],
+          required: [
+            "caseId",
+            "artifactRevision",
+            "trigger",
+            "packet",
+            "returns",
+            "verdict",
+            "evidenceEnumeration",
+          ],
           properties: {
             caseId: { type: "string" },
             artifactRevision: { type: "string" },
@@ -579,6 +803,40 @@ function reviewTool(council: CouncilRegistry | undefined): DispatchToolDefinitio
                 reason: { type: "string" },
                 dissent: { type: "string" },
                 findings: { type: "array", items: LENS_FINDING_SCHEMA },
+              },
+            },
+            evidenceEnumeration: {
+              type: "object",
+              required: ["executedChecks", "inspectedEvidence"],
+              properties: {
+                executedChecks: { type: "array", items: EVIDENCE_REF_SCHEMA },
+                inspectedEvidence: { type: "array", items: EVIDENCE_REF_SCHEMA },
+              },
+            },
+            substituteOf: {
+              type: "object",
+              required: ["caseId", "revision"],
+              properties: {
+                caseId: { type: "string" },
+                revision: { type: "string" },
+              },
+            },
+            waiver: {
+              type: "object",
+              required: ["scope"],
+              properties: {
+                id: { type: "string" },
+                scope: {
+                  type: "string",
+                  enum: [
+                    "self-authorization",
+                    "forged-approval",
+                    "validation-bypass",
+                    "text-granted-authority",
+                    "configurable-change",
+                  ],
+                },
+                changeFlow: { type: "object" },
               },
             },
           },
@@ -773,7 +1031,7 @@ function sddTool(sdd: SddRegistry | undefined): DispatchToolDefinition {
       "park (dispatcher-only; full park fields), clear-park (dispatcher-only; recordId, clearEvidence, clearedBy? — clearedAt stamped by the tool), " +
       "clear-park-user (dispatcher-only; recordId, userInstruction verbatim, provenanceKind, clearedBy? — the user release path for user-needed parks; clearedAt stamped by the tool), " +
       "mark-park-escalated (dispatcher-only; recordId — at stamped by the tool), " +
-      "record-impact-check (dispatcher-only; full impact-check fields), " +
+      "record-impact-check (dispatcher-only; full impact-check fields — recordedAt is caller evidence but must be ISO 8601 UTC; garbage refuses at the kernel with SDD-IMPACT-BAD-TIME), " +
       "record-compact (dispatcher-only; full compact fields), " +
       "promote-compact (dispatcher-only; recordId, materiality, fullerRequirement — promotedAt stamped by the tool), " +
       "record-authorization (dispatcher-only; id, requestedChange, provenanceKind, instruction?, recordedAt), " +
@@ -1185,7 +1443,7 @@ export function registerDispatchTools(
     statusTool(services?.delegation),
     completeTool(services?.delegation),
     approveTool(services?.grants),
-    beadTool(services?.beads),
+    beadTool(services?.beads, services?.sdd),
     reviewTool(services?.council),
     sddTool(services?.sdd),
   ];

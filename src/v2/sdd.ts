@@ -617,6 +617,83 @@ export function validateAcceptanceRecord(record: AcceptanceRecord): string[] {
   return errors;
 }
 
+// ---------------------------------------------------------------------------
+// Waiver-vs-fixed-authority check (F3-SD-11 — Stage C)
+// ---------------------------------------------------------------------------
+
+/** Validated F2 change-flow evidence a configurable change must carry:
+ * provenance + change + scope + duration (F2-PE-06). */
+export interface WaiverChangeFlow {
+  readonly provenance: string;
+  readonly change: string;
+  readonly scope: string;
+  readonly duration: string;
+}
+
+/** Waiver scope (F3-SD-11, review round 1): CONTROLLED VOCABULARY. The
+ * free-text claim is gone — a paraphrase ("self authorization", "approve
+ * my own work", "policy change") is not schema-valid and can never reach
+ * the check. The only passing scope is a configurable change carrying the
+ * full F2 validated change flow. */
+export type WaiverScope =
+  | "self-authorization"
+  | "forged-approval"
+  | "validation-bypass"
+  | "text-granted-authority"
+  | "configurable-change";
+
+export const WAIVER_SCOPES: readonly WaiverScope[] = [
+  "self-authorization",
+  "forged-approval",
+  "validation-bypass",
+  "text-granted-authority",
+  "configurable-change",
+];
+
+/** A recorded waiver (F1-AR-04 shape): the controlled-vocabulary scope it
+ * claims, plus the F2 validated change flow when the scope is a
+ * configurable change. */
+export interface WaiverRequest {
+  readonly id: string;
+  readonly scope: WaiverScope;
+  readonly changeFlow?: WaiverChangeFlow;
+}
+
+/**
+ * Waiver-vs-fixed-authority check (F3-SD-11, review round 1: enum, no
+ * regex — the vocabulary replaces free-text matching, not defense in
+ * depth behind it). A waiver scoped to self-authorization, forged
+ * approval, validation bypass, or text-granted authority REFUSES (the
+ * fixed-authority floor, authority-gate.ts semantics). A configurable
+ * change without the full F2 validated change flow
+ * (provenance/change/scope/duration) refuses. A configurable change WITH
+ * the flow passes. Returns machine-readable error tags; empty = valid.
+ */
+export function validateWaiverAuthority(waiver: WaiverRequest): string[] {
+  // Untrusted input may be null — never a TypeError.
+  if (waiver === undefined || waiver === null) return ["SDD-WAIVER-INVALID"];
+  const errors: string[] = [];
+  if (!nonEmpty(waiver.id)) errors.push("SDD-WAIVER-NO-ID");
+  if (!WAIVER_SCOPES.includes(waiver.scope)) errors.push("SDD-WAIVER-BAD-SCOPE");
+  if (errors.length > 0) return errors;
+  if (waiver.scope !== "configurable-change") {
+    return ["SDD-WAIVER-FIXED-AUTHORITY"];
+  }
+  const flow = waiver.changeFlow;
+  if (
+    flow === undefined ||
+    flow === null ||
+    typeof flow !== "object" ||
+    !nonEmpty(flow.provenance) ||
+    !nonEmpty(flow.change) ||
+    !nonEmpty(flow.scope) ||
+    !nonEmpty(flow.duration)
+  ) {
+    return ["SDD-WAIVER-NO-CHANGE-FLOW"];
+  }
+  return [];
+}
+
 function freezeAcceptance(record: AcceptanceRecord): AcceptanceRecord {
   return Object.freeze({
     ...record,
@@ -783,6 +860,12 @@ export class SddRegistry {
   recordImpactCheck(record: ImpactCheckRecord): { recorded: boolean; reason: string } {
     if (validateImpactCheckRecord(record).length > 0) {
       return { recorded: false, reason: "SDD-IMPACT-INVALID" };
+    }
+    // Stage C advisory: recordedAt is ISO-validated at the METHOD level so
+    // the promotion comparison below stays safe. The validator stays
+    // nonEmpty-only (restore semantics stable for legacy records).
+    if (!isIsoTimestamp(record.recordedAt)) {
+      return { recorded: false, reason: "SDD-IMPACT-BAD-TIME" };
     }
     if (this.impactChecks.has(record.id)) {
       return { recorded: false, reason: "SDD-IMPACT-DUPLICATE" };
@@ -1229,7 +1312,12 @@ export class SddRegistry {
     if (record === undefined) return { blocked: false, reason: "SDD-NO-RECORD" };
     if (record.promotion === undefined) return { blocked: false, reason: "SDD-PROMOTE-CLEAR" };
     for (const check of this.impactChecks.values()) {
-      if (check.changedRevision === record.specRevision && check.recordedAt >= record.promotion.promotedAt) {
+      if (check.changedRevision !== record.specRevision) continue;
+      // Stage C advisory: a legacy free-text recordedAt (loaded via
+      // restore, which stays nonEmpty-only) never lifts the block — only an
+      // ISO timestamp at/after the promotion counts.
+      if (!isIsoTimestamp(check.recordedAt)) continue;
+      if (check.recordedAt >= record.promotion.promotedAt) {
         return { blocked: false, reason: "SDD-PROMOTE-REVIEWED" };
       }
     }

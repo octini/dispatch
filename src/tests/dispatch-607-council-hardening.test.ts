@@ -39,6 +39,7 @@ function liveRun(overrides: Record<string, unknown> = {}): Record<string, unknow
       dissent: "needs work",
       findings: [],
     },
+    evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     ...overrides,
   };
 }

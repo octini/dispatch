@@ -202,6 +202,7 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
             dissent: "needs work",
             findings: [],
           },
+          evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
           recordedBy: "dispatcher",
         },
         vaultStage: { content: "x", sourceLink: "s", scopeStamp: "t", status: "UNVERIFIED" },

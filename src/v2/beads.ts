@@ -12,6 +12,7 @@
 // only the F3 combined approval plus valid authority does (F4-BI-01).
 
 import type { SeatId } from "./seats.js";
+import type { SddRegistry } from "./sdd.js";
 
 /** Validated typed lifecycle mutation set (F4-BI-06). */
 export type BeadMutation = "create" | "claim" | "close" | "update" | "dep" | "reopen";
@@ -141,18 +142,65 @@ export interface CompletionEvidence {
   readonly manualCloseOnly: boolean;
 }
 
+/** Completion declaration (F3-SD-10): the level being declared plus the
+ * open blockers and the acceptance covering them, if any. */
+export interface CompletionDeclaration {
+  readonly level: "task" | "feature";
+  readonly openBlockers: readonly string[];
+  readonly acceptanceId?: string;
+}
+
 /**
  * Authorize a completion declaration. A manual close never reads as
  * tests-passed, Expert verdict, or deployment permission (F4-BI-03);
  * verified completion needs the required checks plus covering review
- * plus valid approval (F4-BI-08).
+ * plus valid approval (F4-BI-08). With open blockers (F3-SD-10), the
+ * declaration needs a covering accepted-with-exceptions record from the
+ * SDD registry (the service bindings — same optional-registry pattern as
+ * the delegation kernel): task-scoped for a task completion,
+ * feature-scoped only for a feature-level declaration — a task waiver is
+ * never a feature waiver — and the acceptance's exceptions must name
+ * every open blocker. Without it the existing block stands. The
+ * clean-pass refusal stands: the AcceptanceRecord has no clean-pass
+ * variant by construction.
  */
-export function authorizeCompletionDeclaration(ev: CompletionEvidence): MutationVerdict {
+export function authorizeCompletionDeclaration(
+  ev: CompletionEvidence,
+  declaration?: CompletionDeclaration,
+  sdd?: SddRegistry,
+): MutationVerdict {
   if (ev.manualCloseOnly) return { allowed: false, reason: "BEADS-MANUAL-CLOSE-NOT-PROOF" };
   if (!ev.requiredChecksPassed || !ev.coveringReviewHeld || !ev.approvalValid) {
     return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
   }
-  return { allowed: true, reason: "BEADS-COMPLETION-OK" };
+  const blockers = declaration?.openBlockers ?? [];
+  if (blockers.length === 0) return { allowed: true, reason: "BEADS-COMPLETION-OK" };
+  // Round 1 F3: the scope check only runs on the task/feature literals — a
+  // level-less (or otherwise non-literal) declaration with open blockers
+  // refuses fail-closed instead of falling through to ACCEPTED.
+  if (declaration?.level !== "task" && declaration?.level !== "feature") {
+    return { allowed: false, reason: "BEADS-COMPLETION-LEVEL-INVALID" };
+  }
+  const acceptanceId = declaration?.acceptanceId;
+  if (sdd === undefined || acceptanceId === undefined || acceptanceId.length === 0) {
+    return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
+  }
+  const acceptance = sdd.getAcceptance(acceptanceId);
+  if (acceptance === undefined) {
+    return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
+  }
+  if (declaration !== undefined) {
+    if (declaration.level === "task" && acceptance.scope !== "task") {
+      return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
+    }
+    if (declaration.level === "feature" && acceptance.scope !== "feature") {
+      return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
+    }
+  }
+  if (!blockers.every((blocker) => acceptance.exceptions.includes(blocker))) {
+    return { allowed: false, reason: "BEADS-COMPLETION-BLOCKED" };
+  }
+  return { allowed: true, reason: "BEADS-COMPLETION-ACCEPTED" };
 }
 
 export interface OperationSnapshot {

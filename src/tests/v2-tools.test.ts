@@ -67,6 +67,7 @@ function councilRun(recordedBy: "dispatcher" | "writer" = "dispatcher"): Council
       dissent: "needs work",
       findings: [],
     },
+    evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     recordedBy,
   };
 }

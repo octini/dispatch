@@ -142,6 +142,25 @@ export interface RegistrySnapshot {
   readonly crashAttempts: Readonly<Record<string, number>>;
   /** Background delegation intents (dispatch-xym): absent in older snapshots. */
   readonly intents?: readonly DelegationIntent[];
+  /** Repair/re-review counters (F3-SD-12, Stage C): absent in older
+   * snapshots — restore reads them as empty (no budget spent). */
+  readonly repairCycles?: Readonly<Record<string, number>>;
+  readonly integrationRepairs?: Readonly<Record<string, IntegrationRepairState>>;
+}
+
+/** Integration repair state (F3-SD-12): the consumed integration repair
+ * count plus the newly introduced finding ids it spans. */
+export interface IntegrationRepairState {
+  readonly repairs: number;
+  readonly findings: readonly string[];
+}
+
+/** Repair-budget verdict (F3-SD-12): whether the repair proceeds and the
+ * consumed count after this call. */
+export interface RepairVerdict {
+  readonly allowed: boolean;
+  readonly repairsUsed: number;
+  readonly reason: string;
 }
 
 /** Lifecycle state of a background delegation intent (dispatch-xym): a
@@ -214,6 +233,11 @@ export interface SubagentLaunchVerdict {
 export class DelegationRegistry {
   private readonly sessions = new Map<string, DelegatedSession>();
   private readonly crashAttempts = new Map<string, number>();
+  /** Repair/re-review counters (F3-SD-12): per-task repair cycles and
+   * per-task integration repair state. SEPARATE from the crash budget
+   * above — crash recovery and repair budgets never share a counter. */
+  private readonly repairCycles = new Map<string, number>();
+  private readonly integrationRepairs = new Map<string, { repairs: number; findings: string[] }>();
 
   /** Register the child session. Refuses duplicates and invalid envelopes;
    * refusal is a tag, never a throw for identity collisions. */
@@ -333,6 +357,74 @@ export class DelegationRegistry {
     this.crashAttempts.set(taskId, attempt);
     if (attempt <= 2) return { allowed: true, attempt, reason: "CRASH-BUDGET-OK" };
     return { allowed: false, attempt, reason: "CRASH-BUDGET-EXHAUSTED" };
+  }
+
+  /**
+   * Consumed task repair cycles for one task (F3-SD-12, round 1): the
+   * delegate tool derives the next cycle as used+1 — the dispatcher never
+   * supplies the cycle, so no reset can arrive through the tool path.
+   */
+  repairUsed(taskId: string): number {
+    return this.repairCycles.get(taskId) ?? 0;
+  }
+
+  /**
+   * Task repair budget (F1-AR-12/F3-SD-12): the initial attempt plus at
+   * most TWO repair/re-review cycles. `cycle` names the claimed next
+   * cycle (1 or 2) — the counter only advances to the immediate next
+   * cycle, so a skip, replay, or reset attempt (by revision, context,
+   * waiver, or deviation — no reset path exists) refuses with
+   * REPAIR-NO-RESET. At the max the budget is exhausted: repairExhausted
+   * reports the escalation state (no more repair; the task parks or
+   * escalates per the park lifecycle, caller duty).
+   */
+  registerRepair(taskId: string, cycle: number): RepairVerdict {
+    const used = this.repairCycles.get(taskId) ?? 0;
+    if (taskId.length === 0 || (cycle !== 1 && cycle !== 2)) {
+      return { allowed: false, repairsUsed: used, reason: "REPAIR-BAD-CYCLE" };
+    }
+    if (used >= 2) return { allowed: false, repairsUsed: used, reason: "REPAIR-BUDGET-EXHAUSTED" };
+    if (cycle !== used + 1) return { allowed: false, repairsUsed: used, reason: "REPAIR-NO-RESET" };
+    this.repairCycles.set(taskId, cycle);
+    return { allowed: true, repairsUsed: cycle, reason: "REPAIR-BUDGET-OK" };
+  }
+
+  /**
+   * Task repair exhaustion query (F3-SD-12): at the max the task is in
+   * the escalation state — no more repair. Never resets.
+   */
+  repairExhausted(taskId: string): { exhausted: boolean; reason: string } {
+    if ((this.repairCycles.get(taskId) ?? 0) >= 2) {
+      return { exhausted: true, reason: "REPAIR-EXHAUSTED" };
+    }
+    return { exhausted: false, reason: "REPAIR-BUDGET-OPEN" };
+  }
+
+  /**
+   * Integration repair budget (F3-SD-12): ONE separate initial-plus-max-2
+   * per task across NEWLY INTRODUCED integration findings — never the
+   * task's own budget, never a reset of it. The integration NEVER rescues
+   * an exhausted task: a repair on an exhausted task refuses with
+   * REPAIR-NO-RESCUE even when the integration budget is fresh. Each call
+   * consumes one integration cycle; refiling a finding never refills.
+   */
+  registerIntegrationRepair(taskId: string, findingId: string): RepairVerdict {
+    const state = this.integrationRepairs.get(taskId) ?? { repairs: 0, findings: [] };
+    if (taskId.length === 0 || findingId.length === 0) {
+      return { allowed: false, repairsUsed: state.repairs, reason: "REPAIR-BAD-FINDING" };
+    }
+    if ((this.repairCycles.get(taskId) ?? 0) >= 2) {
+      return { allowed: false, repairsUsed: state.repairs, reason: "REPAIR-NO-RESCUE" };
+    }
+    if (state.repairs >= 2) {
+      return { allowed: false, repairsUsed: state.repairs, reason: "REPAIR-INTEGRATION-EXHAUSTED" };
+    }
+    const next = {
+      repairs: state.repairs + 1,
+      findings: state.findings.includes(findingId) ? state.findings : [...state.findings, findingId],
+    };
+    this.integrationRepairs.set(taskId, next);
+    return { allowed: true, repairsUsed: next.repairs, reason: "REPAIR-INTEGRATION-OK" };
   }
 
   /** Planned rollover (F5-DS-07): the outgoing session stops acting BEFORE
@@ -657,6 +749,13 @@ export class DelegationRegistry {
       sessions: [...this.sessions.values()],
       crashAttempts: Object.fromEntries(this.crashAttempts),
       intents: [...this.intents.values()],
+      repairCycles: Object.fromEntries(this.repairCycles),
+      integrationRepairs: Object.fromEntries(
+        [...this.integrationRepairs.entries()].map(([task, state]) => [
+          task,
+          { repairs: state.repairs, findings: [...state.findings] },
+        ]),
+      ),
     };
   }
 
@@ -664,6 +763,8 @@ export class DelegationRegistry {
     if (snapshot.version !== 1) throw new Error("unsupported delegation snapshot");
     this.sessions.clear();
     this.intents.clear();
+    this.repairCycles.clear();
+    this.integrationRepairs.clear();
     for (const record of snapshot.sessions) {
       if (
         typeof record.specRevision !== "string" ||
@@ -718,6 +819,37 @@ export class DelegationRegistry {
         throw new Error("malformed delegation snapshot");
       }
       this.crashAttempts.set(task, attempts);
+    }
+    for (const [task, repairs] of Object.entries(snapshot.repairCycles ?? {})) {
+      if (typeof repairs !== "number" || !Number.isInteger(repairs) || repairs < 0) {
+        this.sessions.clear();
+        this.intents.clear();
+        this.crashAttempts.clear();
+        this.repairCycles.clear();
+        this.integrationRepairs.clear();
+        throw new Error("malformed delegation snapshot");
+      }
+      this.repairCycles.set(task, repairs);
+    }
+    for (const [task, state] of Object.entries(snapshot.integrationRepairs ?? {})) {
+      if (
+        state === undefined ||
+        state === null ||
+        typeof state !== "object" ||
+        typeof state.repairs !== "number" ||
+        !Number.isInteger(state.repairs) ||
+        state.repairs < 0 ||
+        !Array.isArray(state.findings) ||
+        state.findings.some((finding) => typeof finding !== "string" || finding.length === 0)
+      ) {
+        this.sessions.clear();
+        this.intents.clear();
+        this.crashAttempts.clear();
+        this.repairCycles.clear();
+        this.integrationRepairs.clear();
+        throw new Error("malformed delegation snapshot");
+      }
+      this.integrationRepairs.set(task, { repairs: state.repairs, findings: [...state.findings] });
     }
   }
 }

@@ -41,6 +41,7 @@ function liveRun(): Record<string, unknown> {
       dissent: "needs work",
       findings: [],
     },
+    evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
   };
 }
 

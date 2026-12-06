@@ -96,6 +96,7 @@ function councilRun(): CouncilRunRecord {
       dissent: "needs work",
       findings: [],
     },
+    evidenceEnumeration: { executedChecks: [], inspectedEvidence: [] },
     recordedBy: "dispatcher",
   };
 }

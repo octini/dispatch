@@ -14,6 +14,7 @@
 // tie-breaking are forbidden (RECORD-NEVER-JUDGE, F16-RC-05).
 
 import type { SeatId } from "./seats.js";
+import { validateWaiverAuthority, type WaiverRequest } from "./sdd.js";
 
 /** Fixed per-review lens roster (F16-RC-01): risk, quality, structure. */
 export type LensId = "risk" | "quality" | "structure";
@@ -45,6 +46,87 @@ export interface LensPacket {
   readonly hasRawTranscript: boolean;
   /** Bounded packets are marked; lenses may answer insufficient-evidence. */
   readonly truncated: boolean;
+}
+
+/** Evidence kind (F3-SD-09): machine = executed checks, model = Expert
+ * judgment, user = approval/waiver. Separate kinds, never conflated — no
+ * claim that tests ran follows from an Expert verdict alone. */
+export type EvidenceKind = "machine" | "model" | "user";
+
+/** One enumerated evidence item: its kind plus the reference naming it
+ * (check id, verdict ref, acceptance id). */
+export interface EvidenceRef {
+  readonly kind: EvidenceKind;
+  readonly ref: string;
+}
+
+/** The evidence a verdict binds (F3-SD-09): the executed checks plus the
+ * inspected evidence. Both arrays must be PRESENT at record time; either
+ * may be empty (nothing executed/inspected). */
+export interface EvidenceEnumeration {
+  readonly executedChecks: readonly EvidenceRef[];
+  readonly inspectedEvidence: readonly EvidenceRef[];
+}
+
+const EVIDENCE_KINDS: readonly EvidenceKind[] = ["machine", "model", "user"];
+
+/**
+ * Shape validation for the evidence enumeration. Absent/non-object or a
+ * missing list refuses as MISSING; a malformed entry (unknown kind,
+ * empty ref) refuses as BAD.
+ */
+export function validateEvidenceEnumeration(value: unknown): string[] {
+  if (value === undefined || value === null || typeof value !== "object") {
+    return ["COUNCIL-EVIDENCE-MISSING"];
+  }
+  const enumeration = value as { executedChecks?: unknown; inspectedEvidence?: unknown };
+  const errors: string[] = [];
+  for (const key of ["executedChecks", "inspectedEvidence"] as const) {
+    const list = enumeration[key];
+    if (!Array.isArray(list)) {
+      errors.push("COUNCIL-EVIDENCE-MISSING");
+      continue;
+    }
+    for (const entry of list) {
+      if (
+        entry === undefined ||
+        entry === null ||
+        typeof entry !== "object" ||
+        !EVIDENCE_KINDS.includes((entry as { kind?: unknown }).kind as EvidenceKind) ||
+        typeof (entry as { ref?: unknown }).ref !== "string" ||
+        ((entry as { ref?: unknown }).ref as string).length === 0
+      ) {
+        errors.push("COUNCIL-EVIDENCE-BAD");
+        break;
+      }
+    }
+  }
+  return errors;
+}
+
+/** Substitute labelling (F3-SD-09): a substitute pass names the ORIGINAL
+ * case + revision it stands in for. The substitute verdict's authority is
+ * limited to the substitute revision — it never satisfies the original. */
+export interface SubstituteOf {
+  readonly caseId: string;
+  readonly revision: string;
+}
+
+/** Shape validation for the substitute label: absent is fine (an original
+ * verdict carries no label); present must name both sides. */
+export function validateSubstituteOf(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (value === null || typeof value !== "object") return ["COUNCIL-SUBSTITUTE-BAD"];
+  const substitute = value as { caseId?: unknown; revision?: unknown };
+  if (
+    typeof substitute.caseId !== "string" ||
+    substitute.caseId.length === 0 ||
+    typeof substitute.revision !== "string" ||
+    substitute.revision.length === 0
+  ) {
+    return ["COUNCIL-SUBSTITUTE-BAD"];
+  }
+  return [];
 }
 
 export interface CouncilVerdict {
@@ -240,6 +322,15 @@ export interface CouncilCaseVerdict {
   readonly artifactRevision: string;
   readonly verdict: "pass" | "block";
   readonly dissent: string | undefined;
+  /** F3-SD-09: the checks executed + evidence inspected behind this
+   * verdict. Legacy snapshots restore it as empty (tolerated, never
+   * refused); new records require it. */
+  readonly evidenceEnumeration: EvidenceEnumeration;
+  /** F3-SD-09: present only on substitute passes, naming the original. */
+  readonly substituteOf?: SubstituteOf;
+  /** F3-SD-11: the waiver recorded with this run, if any — validated
+   * against the fixed-authority floor at record time. */
+  readonly waiver?: WaiverRequest;
 }
 
 /** A council run as recorded: the mechanical tally plus its inputs. */
@@ -251,11 +342,34 @@ export interface CouncilRunRecord {
   readonly returns: readonly LensReturn[];
   readonly verdict: CouncilVerdict;
   readonly recordedBy: SeatId;
+  /** F3-SD-09: REQUIRED — the verdict binds only the reviewed revision +
+   * these checks + this evidence. Empty arrays allowed, absence refused. */
+  readonly evidenceEnumeration: EvidenceEnumeration;
+  /** F3-SD-09: a substitute pass is labelled as substitute ONLY. */
+  readonly substituteOf?: SubstituteOf;
+  /** F3-SD-11: a waiver recorded with this run (F1-AR-04 shape). */
+  readonly waiver?: WaiverRequest;
 }
 
 export interface CouncilSnapshot {
   readonly version: 1;
   readonly verdicts: readonly CouncilCaseVerdict[];
+}
+
+function freezeEvidenceEnumeration(enumeration: EvidenceEnumeration): EvidenceEnumeration {
+  return Object.freeze({
+    executedChecks: Object.freeze(enumeration.executedChecks.map((entry) => Object.freeze({ ...entry }))),
+    inspectedEvidence: Object.freeze(
+      enumeration.inspectedEvidence.map((entry) => Object.freeze({ ...entry })),
+    ),
+  });
+}
+
+function freezeWaiver(waiver: WaiverRequest): WaiverRequest {
+  return Object.freeze({
+    ...waiver,
+    ...(waiver.changeFlow === undefined ? {} : { changeFlow: Object.freeze({ ...waiver.changeFlow }) }),
+  });
 }
 
 /**
@@ -286,6 +400,30 @@ export class CouncilRegistry {
     const recordLenses = new Set(run.returns.map((r) => r.lens));
     if (recordLenses.size !== 3) return { recorded: false, reason: "COUNCIL-LENS-MISSING" };
     if (run.verdict.verdict === "no-verdict") return { recorded: false, reason: "COUNCIL-NO-VERDICT" };
+    // F3-SD-09: the enumeration must be PRESENT (empty arrays allowed) —
+    // a verdict record without it refuses at record time.
+    const evidenceErrors = validateEvidenceEnumeration(run.evidenceEnumeration);
+    if (evidenceErrors.length > 0) {
+      return { recorded: false, reason: evidenceErrors[0] as string };
+    }
+    const substituteErrors = validateSubstituteOf(run.substituteOf);
+    if (substituteErrors.length > 0) {
+      return { recorded: false, reason: substituteErrors[0] as string };
+    }
+    if (
+      run.substituteOf !== undefined &&
+      run.substituteOf.caseId === run.caseId &&
+      run.substituteOf.revision === run.artifactRevision
+    ) {
+      return { recorded: false, reason: "COUNCIL-SUBSTITUTE-SELF" };
+    }
+    // F3-SD-11: a waiver recorded with the run clears the fixed-authority floor.
+    if (run.waiver !== undefined) {
+      const waiverErrors = validateWaiverAuthority(run.waiver);
+      if (waiverErrors.length > 0) {
+        return { recorded: false, reason: waiverErrors[0] as string };
+      }
+    }
     const key = `${run.caseId}@${run.artifactRevision}`;
     if (this.verdicts.has(key)) return { recorded: false, reason: "COUNCIL-DUPLICATE" };
     this.verdicts.set(key, {
@@ -293,6 +431,9 @@ export class CouncilRegistry {
       artifactRevision: run.artifactRevision,
       verdict: run.verdict.verdict,
       dissent: run.verdict.dissent,
+      evidenceEnumeration: freezeEvidenceEnumeration(run.evidenceEnumeration),
+      ...(run.substituteOf === undefined ? {} : { substituteOf: { ...run.substituteOf } }),
+      ...(run.waiver === undefined ? {} : { waiver: freezeWaiver(run.waiver) }),
     });
     return { recorded: true, reason: "COUNCIL-RECORDED" };
   }
@@ -310,7 +451,49 @@ export class CouncilRegistry {
     if (snapshot.version !== 1) throw new Error("unsupported council snapshot");
     this.verdicts.clear();
     for (const verdict of snapshot.verdicts) {
-      this.verdicts.set(`${verdict.caseId}@${verdict.artifactRevision}`, { ...verdict });
+      // Round 1 F5: substitute and waiver labels restore validated — a
+      // self-substitute label or a fixed-authority-violating waiver in a
+      // snapshot is malformed, never loaded (fail-closed, state cleared).
+      const substitute = (verdict as { substituteOf?: unknown }).substituteOf;
+      if (substitute !== undefined) {
+        const shaped =
+          substitute !== null &&
+          typeof substitute === "object" &&
+          typeof (substitute as { caseId?: unknown }).caseId === "string" &&
+          ((substitute as { caseId?: unknown }).caseId as string).length > 0 &&
+          typeof (substitute as { revision?: unknown }).revision === "string" &&
+          ((substitute as { revision?: unknown }).revision as string).length > 0;
+        const self =
+          shaped &&
+          (substitute as { caseId: string; revision: string }).caseId === verdict.caseId &&
+          (substitute as { caseId: string; revision: string }).revision === verdict.artifactRevision;
+        if (!shaped || self) {
+          this.verdicts.clear();
+          throw new Error("malformed council snapshot");
+        }
+      }
+      const waiver = (verdict as { waiver?: unknown }).waiver;
+      if (
+        waiver !== undefined &&
+        validateWaiverAuthority(waiver as WaiverRequest).length > 0
+      ) {
+        this.verdicts.clear();
+        throw new Error("malformed council snapshot");
+      }
+      // Legacy tolerance: pre-Stage-C verdicts carry no enumeration — they
+      // load as empty (bound to nothing executed), never refused.
+      const enumeration =
+        validateEvidenceEnumeration(
+          (verdict as { evidenceEnumeration?: unknown }).evidenceEnumeration,
+        ).length === 0
+          ? freezeEvidenceEnumeration(
+              (verdict as { evidenceEnumeration: EvidenceEnumeration }).evidenceEnumeration,
+            )
+          : freezeEvidenceEnumeration({ executedChecks: [], inspectedEvidence: [] });
+      this.verdicts.set(`${verdict.caseId}@${verdict.artifactRevision}`, {
+        ...verdict,
+        evidenceEnumeration: enumeration,
+      });
     }
   }
 }
