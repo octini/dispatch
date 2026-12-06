@@ -288,8 +288,10 @@ export interface TrimResult {
 }
 
 /** Runtime trim-and-disclose in priority order. Required-workflow bodies are
- * EXEMPT from trim ("never drops a required one" wins). Never silent. */
-export function trimToCap(coreTokens: number, items: readonly TrimmableItem[]): TrimResult {
+ * EXEMPT from trim ("never drops a required one" wins). Never silent. The
+ * cap defaults to the prompt-core hard cap; the skill-tool runtime passes
+ * the exposure bound instead (same order, different ledger - F8-PS-03/09). */
+export function trimToCap(coreTokens: number, items: readonly TrimmableItem[], cap: number = PROMPT_HARD_CAP_TOKENS): TrimResult {
   const required = items.filter((i) => i.kind === "required-body");
   const ordered: TrimmableItem[] = [
     ...items.filter((i) => i.kind === "non-required-body"),
@@ -298,7 +300,7 @@ export function trimToCap(coreTokens: number, items: readonly TrimmableItem[]): 
   let total = coreTokens + required.reduce((n, i) => n + i.tokens, 0) + ordered.reduce((n, i) => n + i.tokens, 0);
   const trimmed: TrimmableItem[] = [];
   for (const item of ordered) {
-    if (total <= PROMPT_HARD_CAP_TOKENS) break;
+    if (total <= cap) break;
     total -= item.tokens;
     trimmed.push(item);
   }

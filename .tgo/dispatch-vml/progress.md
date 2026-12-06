@@ -327,3 +327,198 @@ provenance, not correctness.
   loader, license-verdict fetch, required schema, user-dir admission,
   artifact staging); Horowitz READY". No push.
 
+### Commit hash
+- Committed 80d37aa96e1a3163df14578a94f28259d24630d5
+  ("dispatch-vml Stage B: skill admission pipeline (real-body loader,
+  license-verdict fetch, required schema, user-dir admission, artifact
+  staging); Horowitz READY"). `git show --name-only` matches the 7-file
+  set (src/v2/skills.ts + src/prompt.ts + src/config.ts +
+  src/tests/skills-stage-b.test.ts + docs/v2-migration/LIVE-INSTALL.md +
+  skills/README.md + this progress.md); AGENTS.md,
+  .beads/interactions.jsonl, all other .tgo files excluded. No push.
+- Deploy verified pre-commit: three targets IDENTICAL, adapter check OK,
+  service 49378 50424 -> 68072, poll POLL_PASS, plugin.list 106/0 dispatch
+  active, 9-tool battery 9/9, deployed deps/skills/ readable (loader wired
+  but unconsumed at runtime until Stage C).
+
+
+## Stage C: the dispatch_skill runtime tool (F8-PS-01/03/05/06/09)
+
+### Objective
+Wire the Stage B loader into a live tenth tool with the seat check, the
+exposure accounting, and the permissions invariant; persist the
+skills-budget setup record; verify the build-schema and probe coverage.
+Implementation + tests; no commit (Horowitz review follows).
+
+### Tooling note
+The `edit`/`write` tools stayed down (the Stage B AFT store floor mismatch
+persists — reads work, writes fail). All changes landed via bash + python
+exact-match patching (anchors asserted unique) plus heredoc file writes,
+verified by `git diff`, `tsc`, and the suite. No content difference vs the
+normal path.
+
+### Touch set
+- src/v2/skills.ts (pure kernel): `trimToCap` takes an optional third
+  `cap` param (default `PROMPT_HARD_CAP_TOKENS` — every existing caller and
+  test is untouched; the skill runtime passes the exposure bound instead:
+  same trim order, different ledger).
+- src/v2/tools.ts: `SkillToolOptions` (exposureBound/attended/
+  usedExposureTokens/artifactRoot/licenseOverrides, all optional) +
+  `skillTool` + `DISPATCH_TOOL_NAMES` tenth entry + `registerDispatchTools`
+  tenth def + `DispatchToolServices.skills`. Header count seven → ten.
+- src/v2/plugin.ts: `DispatchServiceBindings.skills` + passthrough in
+  `dispatchToolServices` + the ONE setup `skills.budget` sibling line after
+  `context.reinjection.registered` (seatCores + exposureBound +
+  warnThreshold/warnTokens + requiredSet + disclosure).
+- src/tests/skills-stage-c.test.ts (new): 18 tests.
+- src/tests/v2-tools.test.ts, v2-service-binding.test.ts,
+  v2-plugin-load.test.ts: 9 → 10 (names + ids + lengths + titles).
+
+### Decisions (all recorded per the spec task)
+- The tool is READ-ONLY like `dispatch_status`: every seat calls it for its
+  own roster (a dispatcher-only gate would kill lazy loading). Seat
+  enforcement lives in the handler (`SKILL-NOT-FOR-SEAT` with the allowed
+  list); non-seat callers refuse the same way. `DISPATCH_MUTATING_TOOLS`
+  untouched.
+- Seat check order: non-seat caller (`SKILL-NOT-FOR-SEAT`, F8-PS-05)
+  → bad-request → human-only (`SKILL-HUMAN-ONLY` + run-with-the-user
+  guidance; wizard loads for NO seat) → roster (`seatSkillMetadata`,
+  live) → loader. Unknown names fall out at the roster check;
+  `SKILL-LOAD-REFUSED` maps genuine loader throws (license fail-closed,
+  tamper, missing file at the artifact path).
+- Exposure: `used (default 0) + body.tokens` against `bound (default 2000)`.
+  Over-bound trims the single non-required body via `trimToCap` (custom
+  cap) → `SKILL-TRIMMED` + `resolveStillOver(attended ?? true)` escalate,
+  or `park-f3-sd-04a` when unattended. A required-exempt still-over
+  (`SKILL-STILL-OVER`) is wired though no required rows exist yet. Warn at
+  75% rides the success payload (`warned`), mirroring the assembly wording.
+  Per-turn cumulative ledger (carrying `used` across calls) is downstream —
+  the binding accepts `usedExposureTokens` but nothing maintains it yet.
+- Permissions: the tool snapshots `grants.snapshot()` before/after the
+  load and runs `assertPermissionsInvariant` live; a violation returns
+  `SKILL-PERMISSION-REFUSED` content (never throws — handlers return
+  content per the file header).
+- Prose guidance (F8-PS-06) lives in the tool description: prose mention →
+  this tool, no slash needed; ambiguity → explicit selection or ask, never
+  a silent pick (`resolveProseInvocation` semantics in prose; the single
+  `{name}` input needs no call).
+- Setup record: SIBLING line picked over extending the F12 line (the F12
+  contract shape stays stable for its pinned test; the F8-PS-09 detective
+  row owns its shape). Same `skills.budget` kind as the per-request line —
+  distinguished by shape: the setup record carries `seatCores`, the
+  per-request line carries per-call `tokens`. Fires only when the
+  reinjection registers (the seat cores are measured there); the no-pointer
+  path keeps its disclosed skip.
+- Adapter threading (`SkillPluginOptions` → `services.skills`) is
+  downstream: the tool defaults (discovered root, table verdicts, bound
+  2000, attended, zero committed) cover the unbound path.
+
+### Build-schema (F8-PS-02, section-7 contract 1)
+- VERIFIED present: `src/tests/dispatch-u2c-stage-b.test.ts:196` pins
+  `seatCoreEstimate` deepEqual `{dispatcher: 320, writer: 285, seeker: 378,
+  expert: 276}` (all ≤500), with the over-target disclosure + still-injects
+  and the refused-set tests around it. The build-schema refusal IS this
+  pinned test: per-seat drift fails the build. No test added here.
+- Recorded shape: v1 = the pinned per-seat core test (targets 500/cap
+  1000/refusal = test failure); the formal build-schema is downstream
+  (section-7 contract 1 stays open).
+
+### Probes (P8-05/P8-14)
+- P8-05 VERIFIED present (u2c-stage-b: pinned cores + refused set +
+  over-target disclosure). ADDED the missing branch pin: an over-hard-cap
+  seat core discloses (`overBudgetSeats` ×4 + `budgetDisclosure`
+  trim/park) and still injects (skills-stage-c record test 2) — the
+  previously unpinned setup path.
+- P8-14 VERIFIED present (`src/tests/prompt-budget.test.ts:123-177`):
+  pinned 2000 default, breach parks without a test bound, 75% warns but
+  assembles, test-bound breach parks, bodies charge the ledger. No test
+  added here.
+- Nit 7: the warn test holds with the tool live — no body changed size, so
+  the ~71-token headroom is untouched; the full suite (incl. the warn path)
+  is green. No recalibration.
+
+### Gates
+- `npm test`: 2562 pass / 0 fail (711 suites). Baseline 2544/0 + 18 new.
+- `npx tsc --noEmit`: clean.
+
+### Status
+- Stage C COMPLETE. No commit, no deploy (the Stage C deploy follows the
+  review).
+
+## Stage C revision (review findings; Horowitz READY with five non-blocking notes — two folds)
+
+### Folds (this revision)
+- Nit 1 (seat-check order, record): the record's order line read
+  bad-request first; the code checks the NON-SEAT caller first
+  (tools.ts:2550), then bad-request, then human-only, then roster. Fixed
+  the record line; no code change.
+- Nit 2 (wired-but-untested branch, F8-PS-05): the SKILL-PERMISSION-REFUSED
+  path (a grant mutation across the load) had no driving test. Added the
+  fake-grants test: a grants double whose snapshot changes between the
+  before-snapshot and the after-check refuses with SKILL-PERMISSION-REFUSED
+  content, never a throw. The branch is now closed.
+
+### Records (no code change)
+- SKILL-STILL-OVER note: unreachable until a required:true row exists —
+  every SKILL_INDEX row ships required:false, so an over-bound single load
+  trims (non-required) before the still-over check runs; a required-exempt
+  still-over needs a required row the spec never declares. Kernel semantics
+  (required exempt, non-required first) proven by the trimToCap test;
+  record only.
+- Nit 3 (trim/escalate persistence, section-7 contract 2): the trim/escalate
+  events reach the host transcript via tool content, not the decision log —
+  the contract-2 shape is downstream. The record claims persistence only via
+  the setup skills.budget line + the per-request line; accurate, no change.
+- Nit 4 (SkillToolOptions numerics unvalidated): exposureBound and
+  usedExposureTokens carry no range validation — the trusted-binding class
+  (adapter-owned values, same as the model-preset precedent). Hardening
+  note for a future integrity pass; no change this revision.
+
+## Stage C commit (folds + gates + deploy; Horowitz READY)
+
+### Gates (post-fold)
+- `npm test`: 2563 pass / 0 fail (711 suites). Baseline 2544/0 + 18 Stage C
+  + 1 fold test (fake-grants permission-refused). `npx tsc --noEmit`:
+  clean.
+
+### Deploy (code + bodies, three targets)
+- `npm run build` green (postbuild: "dist closure complete (9 files)",
+  deployed layout resolves).
+- Three-target copy to `/Users/ryan/opencode/dispatch-live-244/deps/`:
+  Target 1 `dist/v2/*` -> `deps/dispatch-dist/`; Target 2 9-file closure
+  -> `deps/` root (pi-bootstrap.js, prompt.js, seat-models.js,
+  tool-surface.js, seats/*.js, bootstrap/index.js); Target 3 `skills/.` ->
+  `deps/skills/`.
+- `diff -r dist/v2 deps/dispatch-dist` IDENTICAL; root-4 `diff -q` clean;
+  seats `diff -rq --exclude=*.d.ts` clean; bootstrap `diff -q` clean;
+  `diff -r skills deps/skills` IDENTICAL; `deps/v2` symlink intact
+  (`dispatch-dist`, skills.js resolves); `node --check
+  deps/dispatch-adapter/index.js` OK.
+- Service 49378 restarted (old PID 68072 -> new PID 79901 LISTEN); poll
+  gate `/tmp/pollgate.sh` POLL_PASS (iter=3); `api plugin.list` 106 total /
+  0 failed, `dispatch` active.
+- 10-tool battery: TEN dispatch-namespace `tools.add` distinct in the
+  post-restart burst: approve, bead, complete, delegate, memory, retrieve,
+  review, sdd, status, skill.
+- skills.budget setup line observable post-restart with the Stage C shape
+  (seatCores {dispatcher: 320, writer: 285, seeker: 378, expert: 276},
+  exposureBound 2000, warnThreshold 0.75, warnTokens 1500, requiredSet []).
+
+### Commit
+- Message: "dispatch-vml Stage C: dispatch_skill runtime (tenth tool,
+  seat-gated lazy load, exposure trim/escalate/park, permissions
+  invariant); Horowitz READY". No push.
+
+### Commit hash
+- Committed ad18d59ba98ebcb47a93b43d23bb181559c1541e
+  ("dispatch-vml Stage C: dispatch_skill runtime (tenth tool, seat-gated
+  lazy load, exposure trim/escalate/park, permissions invariant);
+  Horowitz READY"). `git show --name-only` matches the 8-file set
+  (src/v2/tools.ts + src/v2/skills.ts + src/v2/plugin.ts +
+  src/tests/skills-stage-c.test.ts + the 3 battery files + this progress.md);
+  AGENTS.md, .beads/interactions.jsonl, all other .tgo files excluded. No
+  push.
+- Deploy verified pre-commit: three targets IDENTICAL, adapter check OK,
+  service 49378 68072 -> 79901, poll POLL_PASS, plugin.list 106/0 dispatch
+  active, 10-tool battery 10/10, deployed skills.budget setup line readable
+  with the Stage C shape.

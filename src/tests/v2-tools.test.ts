@@ -1,4 +1,4 @@
-// dispatch-xym: the six callable Dispatch tools under the `dispatch`
+// dispatch-xym: the ten callable Dispatch tools under the `dispatch`
 // namespace, backed by the existing kernels. Handlers return content;
 // domain refusals never throw. Pi-era src/ is untouched.
 import { describe, it } from "node:test";
@@ -97,7 +97,7 @@ function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefin
 }
 
 describe("dispatch-xym TOOLS: registration surface", () => {
-  it("registers exactly nine tools under the dispatch namespace", () => {
+  it("registers exactly ten tools under the dispatch namespace", () => {
     const { defs, ids } = registered();
     assert.deepEqual([...DISPATCH_TOOL_NAMES], [
       "delegate",
@@ -109,8 +109,9 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "sdd",
       "memory",
       "retrieve",
+      "skill",
     ]);
-    assert.equal(defs.length, 9);
+    assert.equal(defs.length, 10);
     for (const def of defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
     }
@@ -124,6 +125,7 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "dispatch_sdd",
       "dispatch_memory",
       "dispatch_retrieve",
+      "dispatch_skill",
     ]);
     assert.equal(dispatchToolId("delegate"), "dispatch_delegate");
     assert.equal(dispatchToolId("complete"), "dispatch_complete");

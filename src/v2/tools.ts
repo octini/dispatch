@@ -1,4 +1,4 @@
-// Dispatch V2 host tools (OpenCode 2.3.0): the seven callable tools under
+// Dispatch V2 host tools (OpenCode 2.3.0): the ten callable tools under
 // the `dispatch` namespace, backed by the existing kernels.
 //
 // Authority: dispatch-xym (production-gap audit: the port registered no
@@ -115,6 +115,22 @@ import {
   runWikiCompile,
   type WikiCompileResult,
 } from "./memory-compile.js";
+import {
+  assertPermissionsInvariant,
+  canonicalSkillName,
+  resolveStillOver,
+  seatSkillMetadata,
+  trimToCap,
+  HUMAN_ONLY_STEPS,
+  type LicenseVerdict,
+} from "./skills.js";
+import {
+  DEFAULT_EXPOSURE_BOUND,
+  EXPOSURE_WARN_FRACTION,
+  SKILL_INDEX,
+  loadSkillBody,
+  type LoadedSkillBody,
+} from "../prompt.js";
 
 /** Tool namespace: every registered tool executes as `dispatch_<name>`. */
 export const DISPATCH_TOOL_NAMESPACE = "dispatch" as const;
@@ -129,6 +145,7 @@ export const DISPATCH_TOOL_NAMES = [
   "sdd",
   "memory",
   "retrieve",
+  "skill",
 ] as const;
 
 export type DispatchToolName = (typeof DISPATCH_TOOL_NAMES)[number];
@@ -210,6 +227,11 @@ export interface DispatchToolServices {
    * grants/approvals — writer search/fetch refuses until approvals thread
    * through). */
   readonly retrieval?: RetrievalRuntimeBindings | undefined;
+  /** Skill-tool runtime (Stage C, F8-PS-03/05/09): exposure bound, attended
+   * flag, committed exposure, artifact root, license overrides. Absent the
+   * tool runs with defaults (pinned bound, attended, zero committed,
+   * discovered root, table verdicts). */
+  readonly skills?: SkillToolOptions | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -2483,6 +2505,164 @@ function retrieveTool(
   };
 }
 
+/** Skill-tool runtime options (Stage C, F8-PS-03/05/09). Every field
+ * optional: absent reads as the pinned default bound, an attended caller,
+ * zero committed exposure, the loader-discovered artifact root, and the
+ * table verdicts. No invented defaults beyond the pinned bound. */
+export interface SkillToolOptions {
+  /** Exposure-bound cap applied at load. Absent the pinned default. */
+  readonly exposureBound?: number | undefined;
+  /** False when no user is present: a still-over load parks under F3-SD-04a
+   * instead of escalating. Absent reads as attended (escalate). */
+  readonly attended?: boolean | undefined;
+  /** Exposure already committed this turn (other loaded bodies). Absent zero. */
+  readonly usedExposureTokens?: number | undefined;
+  /** Explicit artifact root for body loads. Absent the loader discovers it. */
+  readonly artifactRoot?: string | undefined;
+  /** Per-family license-verdict override, checked BEFORE the table. */
+  readonly licenseOverrides?: Readonly<Record<string, LicenseVerdict>> | undefined;
+}
+
+function skillTool(
+  skills: SkillToolOptions | undefined,
+  grants: MemoryGrantRegistry | undefined,
+): DispatchToolDefinition {
+  return {
+    name: "skill",
+    description:
+      "Load a Dispatch skill body for the calling seat (lazy-loading runtime). " +
+      "Call this tool when the work matches a skill by prose mention - no slash command needed; " +
+      "the input is just { name }, the canonical skill name or its family label (bmad-deep-recon resolves to deep-recon). " +
+      "Seat-filtered: a seat loads only its own roster plus the any-seat skill verify-before-claim; " +
+      "human-only steps (wizard) never load for a seat and refuse with guidance; anything outside the seat's roster refuses with SKILL-NOT-FOR-SEAT. " +
+      "Prose-invocation ambiguity: when several skills match one request, select explicitly or ask the user - never a silent pick. " +
+      "Loaded bodies count against the disclosed exposure budget (default 2000 tokens, warnings at 75%); an over-bound load trims-and-discloses " +
+      "(non-required bodies first, required exempt) and escalates - or parks the branch when no user is present - never silently. " +
+      "Loading changes no permissions.",
+    input: {
+      type: "object",
+      required: ["name"],
+      properties: { name: { type: "string" } },
+    },
+    options: { namespace: "dispatch", codemode: false },
+    execute: (input, context) => {
+      const seat = context.agent;
+      if (!isSeatId(seat)) {
+        return result({
+          loaded: false,
+          reason: "SKILL-NOT-FOR-SEAT",
+          detail: `caller "${typeof seat === "string" ? seat : typeof seat}" is not a Dispatch seat; skills load for seats only (F8-PS-05)`,
+        });
+      }
+      const raw = input["name"];
+      if (typeof raw !== "string" || raw.trim().length === 0) {
+        return result({
+          loaded: false,
+          reason: "SKILL-BAD-REQUEST",
+          detail: "input needs { name: string } (F8-PS-06)",
+        });
+      }
+      const canonical = canonicalSkillName(raw);
+      if ((HUMAN_ONLY_STEPS as readonly string[]).includes(canonical)) {
+        return result({
+          loaded: false,
+          reason: "SKILL-HUMAN-ONLY",
+          name: canonical,
+          guidance:
+            "wizard runs human-only steps, never a seat: run its steps directly with the user instead of loading it here (F8-PS-01)",
+        });
+      }
+      const allowed = seatSkillMetadata(seat).map((m) => m.name);
+      if (!allowed.includes(canonical)) {
+        return result({
+          loaded: false,
+          reason: "SKILL-NOT-FOR-SEAT",
+          seat,
+          name: canonical,
+          allowed,
+          detail: `skill "${canonical}" is outside the ${seat} roster; the seat loads only its own skills plus verify-before-claim (F8-PS-01)`,
+        });
+      }
+      const permsBefore = JSON.stringify(grants?.snapshot() ?? { grants: "none" });
+      let loadedBody: LoadedSkillBody;
+      try {
+        loadedBody = loadSkillBody(canonical, {
+          ...(skills?.artifactRoot === undefined ? {} : { artifactRoot: skills.artifactRoot }),
+          ...(skills?.licenseOverrides === undefined
+            ? {}
+            : { licenseOverrides: skills.licenseOverrides }),
+        });
+      } catch (err) {
+        return result({
+          loaded: false,
+          reason: "SKILL-LOAD-REFUSED",
+          name: canonical,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      try {
+        assertPermissionsInvariant(permsBefore, JSON.stringify(grants?.snapshot() ?? { grants: "none" }));
+      } catch (err) {
+        return result({
+          loaded: false,
+          reason: "SKILL-PERMISSION-REFUSED",
+          name: canonical,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+      const bound = skills?.exposureBound ?? DEFAULT_EXPOSURE_BOUND;
+      const used = skills?.usedExposureTokens ?? 0;
+      const trimmed = trimToCap(
+        used,
+        [
+          {
+            id: canonical,
+            kind: SKILL_INDEX.find((row) => row.name === canonical)?.required === true
+              ? "required-body"
+              : "non-required-body",
+            tokens: loadedBody.tokens,
+          },
+        ],
+        bound,
+      );
+      const warnTokens = bound * EXPOSURE_WARN_FRACTION;
+      if (trimmed.trimmed.some((item) => item.id === canonical)) {
+        const still = resolveStillOver(skills?.attended ?? true);
+        return result({
+          loaded: false,
+          reason: "SKILL-TRIMMED",
+          name: canonical,
+          disclosure: trimmed.disclosure,
+          action: still.action,
+          escalation: still.disclosure,
+          exposure: { used, tokens: loadedBody.tokens, bound, warnTokens },
+        });
+      }
+      if (used + loadedBody.tokens > bound) {
+        const still = resolveStillOver(skills?.attended ?? true);
+        return result({
+          loaded: false,
+          reason: "SKILL-STILL-OVER",
+          name: canonical,
+          disclosure: `required content holds the load over the exposure bound ${bound}; ${still.disclosure}`,
+          action: still.action,
+          exposure: { used, tokens: loadedBody.tokens, bound, warnTokens },
+        });
+      }
+      const total = used + loadedBody.tokens;
+      return result({
+        loaded: true,
+        name: loadedBody.name,
+        body: loadedBody.body,
+        tokens: loadedBody.tokens,
+        budget: loadedBody.budget,
+        disclosure: loadedBody.disclosure,
+        exposure: { used, total, bound, warnTokens, warned: total > warnTokens },
+      });
+    },
+  };
+}
+
 export function registerDispatchTools(
   editor: DispatchToolEditor,
   services?: DispatchToolServices,
@@ -2509,6 +2689,7 @@ export function registerDispatchTools(
       disclose: services?.disclose,
     }),
     retrieveTool(services?.retrieval, services?.delegation),
+    skillTool(services?.skills, services?.grants),
   ];
   for (const def of defs) {
     editor.add(def);

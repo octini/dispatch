@@ -43,6 +43,11 @@ import {
   type TriggerInput,
 } from "./review.js";
 import {
+  DEFAULT_EXPOSURE_BOUND,
+  EXPOSURE_WARN_FRACTION,
+  SKILL_INDEX,
+} from "../prompt.js";
+import {
   assertPostureA,
   assembleContextReinjection,
   checkAdmissionContract,
@@ -94,6 +99,7 @@ import {
   checkPromptCoreBudget,
   PROMPT_HARD_CAP_TOKENS,
   PROMPT_TARGET_TOKENS,
+  requiredSkillsIn,
   rosterFor,
   seatSkillMetadata,
 } from "./skills.js";
@@ -146,6 +152,7 @@ import {
   registerDispatchTools,
   type DispatchToolEditor,
   type DispatchToolServices,
+  type SkillToolOptions,
   type ToolExecuteAfterEvent,
 } from "./tools.js";
 import type {
@@ -424,6 +431,11 @@ export interface DispatchServiceBindings {
    * standing allowlist (retrievalStandingAllowlist config, user-only
    * edits). Absent spins a live-only ledger with empty grants/approvals. */
   readonly retrieval?: RetrievalRuntimeBindings | undefined;
+  /** Skill-tool runtime (Stage C, F8-PS-03/05/09): exposure bound, attended
+   * flag, committed exposure, artifact root, license overrides. Absent the
+   * tool runs with defaults (pinned bound, attended, zero committed,
+   * discovered root, table verdicts). */
+  readonly skills?: SkillToolOptions | undefined;
   /** Adapter quota-limits capability (F7-MP-07b/c): returns the cached
    * provider limits snapshot, or undefined when unreachable. Absent in
    * production — the plugin ctx exposes no limits API (probe 2026-12-06:
@@ -1488,6 +1500,7 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     sdd: services?.sdd,
     modelPreset: resolveModelPreset(services?.modelPreset),
     backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
+    skills: services?.skills,
     memory: services?.memory,
     vaultPaths: services?.vaultPaths,
     verifier: services?.verifier,
@@ -1949,6 +1962,23 @@ export async function setupDispatchPlugin(
                 targetDisclosure: `F8-PS-02 over-target warning: seat prompt-core exceeds the ${PROMPT_TARGET_TOKENS}-token target, inside the hard cap; the set is required-never-trimmed (F11-Q7), so the overage discloses here and still injects (F12-WC-03)`,
               }
             : {}),
+        });
+        // Skills-budget setup record (Stage C, F8-PS-09 detective row): ONE
+        // line at setup, never per-request. The per-seat cores ride the F12
+        // line above; this sibling carries the skill-ledger shape the
+        // dispatch_skill runtime enforces (bound + warn threshold + the
+        // required set, all false per the spec). The per-request
+        // skills.budget line in routeServiceToolCall carries per-call
+        // tokens - a different shape under the same kind.
+        const skillsBound = bound?.skills?.exposureBound ?? DEFAULT_EXPOSURE_BOUND;
+        log("skills.budget", {
+          seatCores: { ...seatCoreEstimate },
+          exposureBound: skillsBound,
+          warnThreshold: EXPOSURE_WARN_FRACTION,
+          warnTokens: skillsBound * EXPOSURE_WARN_FRACTION,
+          requiredSet: requiredSkillsIn(SKILL_INDEX),
+          disclosure:
+            "skills-budget setup record: per-seat cores + exposure bound + warn threshold + required set (all false); the dispatch_skill tool enforces this bound at load (F8-PS-09)",
         });
       } else {
         log("host.capability.missing", { capability: "onSessionContext" });
