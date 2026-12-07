@@ -697,12 +697,36 @@ export default Plugin.define({
     // — the F3 revision pin is downstream; the value is logged verbatim at
     // registration so the unpinned state stays visible.
     const LIVING_SPEC_POINTER = "dispatch-spec rev pending"
+    // dispatch-92j updateSource threading (F6 Stage A config-data,
+    // completed): the live config's plugin-options updateSource ({ repoUrl,
+    // tag? }) rides the services into the kernel's drift check (startup
+    // drift detection via the kernel instead of the manual-deploy no-op).
+    // Absent or malformed reads as undefined — the manual-deploy posture is
+    // unchanged. Shape only in the log — never values.
+    const rawUpdateSource = opts.updateSource
+    const updateSource =
+      rawUpdateSource !== null &&
+      typeof rawUpdateSource === "object" &&
+      !Array.isArray(rawUpdateSource) &&
+      typeof rawUpdateSource.repoUrl === "string" &&
+      rawUpdateSource.repoUrl.length > 0
+        ? {
+            repoUrl: rawUpdateSource.repoUrl,
+            ...(typeof rawUpdateSource.tag === "string" && rawUpdateSource.tag.length > 0
+              ? { tag: rawUpdateSource.tag }
+              : {}),
+          }
+        : undefined
+    if (updateSource !== undefined) {
+      log("update.source.bound", { tagBound: typeof updateSource.tag === "string" })
+    }
     const services = {
       ...sharedServices,
       updateRoot: PILOT_ROOT,
       updateHealthy: () => !priorSetupFailed,
       ...(retrievalBindings === undefined ? {} : { retrieval: retrievalBindings }),
       ...(agplReviewSigned === undefined ? {} : { agplReviewSigned }),
+      ...(updateSource === undefined ? {} : { updateSource }),
       reinjection: { livingSpecPointer: LIVING_SPEC_POINTER },
     }
     let captured = null

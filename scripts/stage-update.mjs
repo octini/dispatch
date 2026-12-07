@@ -144,7 +144,14 @@ if (isMain) {
       at: new Date().toISOString(),
     });
     if (staged.status !== "staged") {
-      console.error(`stage-update: ${staged.disclosure}`);
+      // The no-op outcome carries an empty disclosure by kernel contract
+      // (F6-Q2: already reconciled to the pin — never a silent empty string
+      // on the operator's side). Fall through with the diagnosable message.
+      const disclosure =
+        typeof staged.disclosure === "string" && staged.disclosure.length > 0
+          ? staged.disclosure
+          : "already reconciled to the pin — nothing to stage; the record/tag alignment is the operator's to verify (F6-Q2 no-op)";
+      console.error(`stage-update: ${disclosure}`);
       process.exit(1);
     }
     console.log(`update.staged tag=${tag} sha=${sha} trigger=${staged.manifest.trigger} (activates at next restart, F6-PD-04)`);
