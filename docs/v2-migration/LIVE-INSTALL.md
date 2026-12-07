@@ -124,6 +124,35 @@ the F6-B bumpPin flow, never a record rewrite).
 node scripts/write-install-record.mjs --root <live-root> --tag <tag> [--source <repo-url>] [--record-path <override>]
 ```
 
+Self-update (dispatch-sk9 Stage B, F6-PD-04/05 staging-and-swap): staging is
+USER-COMMANDED only — the setup never stages. The update command fetches,
+builds, and stages; the activation waits for the next restart (the plugin
+setup's startup check swaps the staged slot over deps/ after the pre-swap
+SHA re-verify). No scheduler stages in v1.
+
+```sh
+# Stage (user command): resolve the tag, clone --depth 1, npm ci + build in
+# the staging source, verify BUILD-COMMIT vs the resolution, bump the pin,
+# copy the artifact to <root>/deps-staging/ + write the staged manifest.
+node scripts/stage-update.mjs --root <live-root> --tag <tag> --repo <repo-url>
+
+# Next restart: the setup activates (deps/ ↔ deps-prior swap, record bump).
+# Revert (user command, the sole sanctioned downgrade): the kept prior back.
+node scripts/revert-update.mjs --root <live-root>
+```
+
+Kill-switch: `<root>/data/update-disabled` present skips the check (doubles
+as the BQ8 auto-park target — one auto-revert, then the second consecutive
+failure parks AND sets this file). Activation lock: `<root>/data/update.lock`
+(held during the swap; stale breaks with disclosure); swap scratch:
+`<root>/data/update-scratch` (cleared after success; the Q6 prune clears
+leftovers). Check interval: config-data
+`updateCheckIntervalMs` (absent = startup-only); the scheduled check reports
+drift only. Prune past the kept prior is manual/Q6-gated (the scripts never
+delete beyond the ring-of-1 prior slot). The adapter binds the live root as
+the plugin option `updateRoot` (+ `installRecordPath` / `updateSource` /
+interval as configured).
+
 Live-root symlink (dispatch-3yd repair): `deps/v2` is a symlink to `dispatch-dist` (`ln -s dispatch-dist deps/v2`, relative link mirroring the dist layout; verify with `readlink deps/v2` plus `diff -q deps/v2/skills.js dist/v2/skills.js`). Any dist-root file importing `./v2/*` needs it — today only `prompt.js` (`./v2/skills.js`, which resolves in-repo at `dist/v2/skills.js` but strands the two-target copy without the link, the exact fracture the 3yd deploy hit). The postbuild resolve-check (dispatch-jkl) models this layout and fails the build if any deployed relative import stops resolving.
 
 No manual closure step: the ten files above are exactly the postbuild

@@ -113,6 +113,11 @@ import {
   type LintSpan,
 } from "./style.js";
 import {
+  checkDriftOnce,
+  resolveUpdateCheckSchedule,
+  runStartupUpdateIO,
+} from "./update-stage.js";
+import {
   assertVisionPin,
   carryStampThroughEnvelope,
   NO_EYES_DISCLOSURE,
@@ -498,15 +503,29 @@ export interface DispatchServiceBindings {
    * invented default — absent means NO threshold warning fires. */
   readonly usageWarnPercent?: number | undefined;
   /** Install-record file override (dispatch-sk9 Stage A, F6-PD-03): explicit
-   * installRecordPath wins over <root>/data/dispatch-install.json. Recorded
-   * here; consumed by the F6-B load path (runStartupCheck wiring), never read
-   * in Stage A. */
+   * installRecordPath wins over <updateRoot>/data/dispatch-install.json.
+   * Consumed by the F6-B load path (runStartupUpdateIO record read). */
   readonly installRecordPath?: string | undefined;
   /** Update source config (dispatch-sk9 Stage A, F6-PD-01): { repoUrl, tag? }.
    * When ABSENT, the manual deploy is the only path (recorded posture); when
-   * present, the F6-B flow resolves the tag via git-tag.ts. Recorded here;
-   * the staging fetch lands F6-B. */
+   * present, the F6-B flow resolves the tag via git-tag.ts. Consumed by the
+   * F6-B load path (runStartupUpdateIO live resolution, drift-only). */
   readonly updateSource?: { readonly repoUrl: string; readonly tag?: string } | undefined;
+  /** Live root owning data/, deps/, deps-staging/, deps-prior/ (dispatch-sk9
+   * Stage B, F6-PD-04): the startup check + the next-restart activation run
+   * under this root. When ABSENT, the startup update path skips with
+   * disclosure (manual-deploy posture) — never a silent gap. The adapter
+   * binds the live root it deployed. */
+  readonly updateRoot?: string | undefined;
+  /** Scheduled drift-check interval in ms (dispatch-sk9 Stage B, F6-PD-05
+   * scheduler config): config-data, no invented default. When ABSENT (or
+   * non-positive), the startup check is the only check. The scheduled check
+   * reports drift only — staging stays user-commanded (F6-PD-04). */
+  readonly updateCheckIntervalMs?: number | undefined;
+  /** Health-probe seam for the BQ8 gate (dispatch-sk9 Stage B): the adapter
+   * may report setup health explicitly. Absent the startup path probes
+   * deps/ (checkDepsHealth). Tests bind this; production leaves it absent. */
+  readonly updateHealthy?: boolean | undefined;
   /** AGPL ship-gate flag (Stage C, F10-WR-11): the adapter reads the
    * config/plugin option and passes it here; default false (fail-closed).
    * The kernel's resolveShipGate consumes it. The flag is wired end-to-end
@@ -2577,6 +2596,79 @@ export async function setupDispatchPlugin(
     log("retrieval.donsetch.version", { ok: checked.ok, found: checked.found, expected: checked.expected, disclosure: checked.disclosure });
   } catch (err) {
     log("retrieval.donsetch.version", { ok: false, reason: err instanceof Error ? err.message : String(err) });
+  }
+
+  // F6-B startup update check (dispatch-sk9 Stage B, F6-PD-04/05): the
+  // next-restart activation + the drift disclosure. Best-effort warn-only —
+  // a failure never blocks load (F6 §7.7). Staging is user-commanded only
+  // (scripts/stage-update.mjs); the setup never stages, it only activates
+  // an already-staged verified candidate or discloses drift.
+  // Scheduler config (F6-PD-05 §7.9): the check interval is config-data
+  // (services.updateCheckIntervalMs); absent the startup check is the only
+  // check. The scheduled check reports drift only — staging stays
+  // user-commanded (F6-PD-04).
+  try {
+    const updateRoot = bound?.updateRoot;
+    if (typeof updateRoot !== "string" || updateRoot.length === 0) {
+      log("update.startup.skipped", {
+        reason: "no update root bound (services.updateRoot); manual-deploy posture — the startup check runs when the adapter binds the live root (F6-B)",
+      });
+    } else {
+      const started = runStartupUpdateIO({
+        root: updateRoot,
+        ...(bound?.installRecordPath !== undefined ? { recordPath: bound.installRecordPath } : {}),
+        ...(bound?.updateSource !== undefined ? { updateSource: bound.updateSource } : {}),
+        ...(bound?.updateHealthy !== undefined ? { healthy: bound.updateHealthy } : {}),
+        at: new Date().toISOString(),
+        trigger: "startup-check",
+      });
+      log("update.startup.checked", {
+        verdict: started.outcome.verdict,
+        reason: started.outcome.reason,
+        disclosure: started.outcome.disclosure,
+        drift: started.drift?.verdict ?? null,
+        swap: started.swap?.status ?? null,
+      });
+    }
+    const schedule = resolveUpdateCheckSchedule(bound?.updateCheckIntervalMs);
+    if (schedule.mode === "startup-only") {
+      log("update.check.startup-only", {
+        reason: "no check interval configured; the startup check is the only check (F6-B)",
+      });
+    } else if (typeof updateRoot !== "string" || updateRoot.length === 0) {
+      log("update.check.unscheduled", {
+        reason: "check interval configured but no update root bound; no scheduled check without the live root (F6-B)",
+        intervalMs: schedule.intervalMs,
+      });
+    } else {
+      const root: string = updateRoot;
+      const recordPath = bound?.installRecordPath;
+      const updateSource = bound?.updateSource;
+      log("update.check.scheduled", {
+        intervalMs: schedule.intervalMs,
+        disclosure: "the scheduled check reports drift only; staging stays user-commanded (F6-PD-04)",
+      });
+      const timer = setInterval(() => {
+        try {
+          const checked = checkDriftOnce({
+            root,
+            ...(recordPath !== undefined ? { recordPath } : {}),
+            ...(updateSource !== undefined ? { updateSource } : {}),
+            at: new Date().toISOString(),
+          });
+          log("update.check.drift", {
+            verdict: checked.outcome.verdict,
+            reason: checked.outcome.reason,
+            disclosure: checked.outcome.disclosure,
+          });
+        } catch (err) {
+          log("update.check.warned", { reason: err instanceof Error ? err.message : String(err) });
+        }
+      }, schedule.intervalMs);
+      timer.unref();
+    }
+  } catch (err) {
+    log("update.startup.warned", { reason: err instanceof Error ? err.message : String(err) });
   }
   if (typeof ctx.onToolExecuteAfter === "function") {
     await ctx.onToolExecuteAfter((event) => {

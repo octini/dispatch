@@ -86,7 +86,7 @@ Implementation + tests; no commit (Horowitz review follows).
 
 ## Stage A commit (2026-12-07)
 
-- Commit: COMMIT_HASH_PLACEHOLDER ("dispatch-sk9 Stage A: install record
+- Commit: ea8662777c4d3921355e43bb42e0f8d5a0bdfee8 ("dispatch-sk9 Stage A: install record
   + SHA authority + git-tag resolution (annotated-tag peel fix, build
   stamp, deploy record-write); Horowitz READY"). `git show --name-only`
   matches the 9-path set (8 files + force-added progress.md); AGENTS.md,
@@ -116,3 +116,123 @@ Implementation + tests; no commit (Horowitz review follows).
 - 11-tool battery: ELEVEN dispatch-namespace `tools.add` distinct in the
   post-restart burst — approve, bead, complete, delegate, memory,
   retrieve, review, sdd, skill, status, vision.
+
+## Stage B (dispatch-sk9: the staging-and-swap + the startup check, F6-PD-04/05)
+
+Objective: PD-04 the staging slot + the next-restart-only activation + the
+startup-check wiring; PD-05 the safety gates (never-downgrade,
+failure-keeps-current, one-prior revert, kill-switch, Q6 prune, BQ8
+one-auto-revert-then-park). Implementation + tests; no commit (Horowitz
+review follows).
+
+### Touch set
+- `src/v2/update-stage.ts` (new, ~1050 lines) — the I/O-capable module (the
+  Stage-A pattern: node:fs here; the kernel stays pure, never re-decided).
+- `src/v2/plugin.ts` — three recorded-only Stage-A fields consumed F6-B
+  (`installRecordPath` comment corrected), three new Stage-B bindings
+  (`updateRoot`, `updateCheckIntervalMs`, `updateHealthy` seam), the F6-B
+  startup + scheduler block in `setupDispatchPlugin` (best-effort warn-only,
+  never blocks load).
+- `scripts/stage-update.mjs` (new) — the USER-COMMANDED staging command
+  (resolve → clone --depth 1 --branch → npm ci + npm run build → verify →
+  bump → slot copy + manifest + record). Activation waits for next restart.
+- `scripts/revert-update.mjs` (new) — the DOCUMENTED manual revert (the sole
+  sanctioned downgrade; no tool op, no scheduler in v1).
+- `src/tests/dispatch-sk9-stage-b.test.ts` (new, 40 its) — paths, manifest,
+  lock/stale, schedule, kill-switch/no-record/park, stage gates, swap
+  mechanics + rollback, startup IO, revert, BQ8, prune, P6 probes, plugin
+  wiring, both scripts.
+- `docs/v2-migration/LIVE-INSTALL.md` — the Stage-B deploy procedures.
+
+### Decisions (the RECORD choices the task demands)
+- Staging slot `<root>/deps-staging/`; kept-prior `<root>/deps-prior/`
+  (ring-of-1: activation SUPERSEDES it with disclosure; the Q6 gate covers
+  deletion BEYOND it, never the supersede). Lock `<root>/data/update.lock`
+  (concurrent refused; stale = age > 10min OR owner pid dead OR unparseable
+  → break + disclose + proceed). Kill-switch `<root>/data/update-disabled`
+  (presence = check skipped; the BQ8 auto-park target).
+- Scheduler: config-data `updateCheckIntervalMs`; absent/non-positive =
+  startup-only. The scheduled check (setInterval, unref'd) reports drift
+  only — staging stays user-commanded, never scheduled.
+- Triggers: staging = user command (the script above); revert = user command
+  (the script above). No scheduler staging, no tool-op staging in v1.
+- Swap: per-target renames (same-filesystem fast) with three-phase
+  prior→scratch / deps→prior / staging→deps + post-swap verification; any
+  failure rolls back (failure-keeps-current, record unwritten on failure).
+  deps/v2 symlink needs no action. Staged-manifest value-tight (FULL SHA).
+- The pin advances at STAGE time (bumpPin user-approved; the BUMP_WIRING_POINT
+  "after successful staging+activation" is read as the flow position, the
+  pin leads so stageUpdate/activateStaged verify staged-vs-pin); installed
+  reconciles at activation. The staged-due predicate lives in update-stage
+  (manifest names the pin + no downgrade-vs-installed); runStartupCheck owns
+  the gates + drift disclosure. Stale staged + channel outage DEFERS (F6
+  §7.7); staged + no source activates on the local sole-authority (the pin).
+- Healthy startup with a non-zero failure count resets it (kernel healthGate
+  healthy path, write only when non-zero). Unhealthy with no kept prior
+  parks immediately (kernel). Second consecutive unhealthy parks + sets the
+  kill-switch file (auto-park). Parked + disabled file: the file wins the
+  precedence on later startups (refused skip, still disclosed).
+- Order note vs the kernel's staged branch: after bump-at-stage the pin
+  already names the staged tag, so live-newer-than-pin rarely holds — the IO
+  swaps on the predicate + gates, not on the kernel's "update available"
+  wording. Recorded for Horowitz.
+- Stage-A gap 1 closes here: manifest SHAs are FULL_SHA-validated at the
+  F6-B load path (record-file value-tightening stays as Horowitz left it).
+
+### Status
+- STAGE B COMPLETE, uncommitted. Gates: `npm test` 2765 pass / 0 fail
+  (baseline 2725 + 40 new Stage-B its); `npx tsc --noEmit` clean.
+  Next: Horowitz review, then the Stage-B deploy (no deploy this stage).
+
+## Stage B revision (Horowitz review folds, 2026-12-07)
+
+- F1 [REQUIRED] — the BQ8 park path no longer swaps on the second failure.
+  `healthOnUnhealthy` gates the file swap on the FIRST failure
+  (`record.consecutiveFailures === 0 && keptPrior !== null`); later
+  consecutive failures run the kernel `healthGate` with NO file action, so
+  the bytes stay as-is and the record/bytes stay consistent
+  (installed == live bytes, keptPrior == the other — asserted in the
+  extended P6-18 test). The park disclosure never claims a revert. Chose the
+  first-failure gate over call-healthGate-first-and-mirror: the gate's
+  failure-count increment is the decision itself, so previewing it would
+  double-count; the count check is the cleaner composition.
+- F2 [fold] — the absent-source startup maps to the manual-deploy-only
+  no-op (the same posture as `checkDriftOnce`), never the kernel's
+  live-unreadable outage warning. The staged-due branch still proceeds
+  (no-source + staged activates on local pin authority — gap (b) untouched).
+- F3 [fold] — `swapRevertTargets` pre-clears the scratch slot per target
+  (activation parity): a crashed swap/revert leaving
+  `data/update-scratch/<target>` no longer strands the next revert on the
+  Q6 prune.
+- Observations: (i) crash windows recorded — the record write follows the
+  byte copy (stage) / the swap (activation/revert), so a crash between
+  leaves the OLD record over NEW-or-rolled-back bytes: recovery is re-running
+  the user command (stage / next-restart activation retries the due swap;
+  revert retries the swap), never a silent state — the orderings were
+  already primary-correct, this states the recovery; (ii) the
+  stage-update.mjs `--build-commit` header corrected (pairs with
+  `--built-src`); (iii) LIVE-INSTALL.md Stage-B paragraph names
+  `data/update.lock` + `data/update-scratch`.
+- The review's four gap adjudications recorded SOUND: the pin-at-stage
+  reading of BUMP_WIRING_POINT; the no-source + staged activation; the
+  parked + disabled-file precedence (file wins, still disclosed); the
+  adapter-binding deferral — with the `updateHealthy` note: absent
+  `updateHealthy` the BQ8 trigger narrows to structural damage
+  (`checkDepsHealth`) until the adapter binds a real health signal.
+- Gates: `npm test` 2767 pass / 0 fail (baseline 2765 + 2 new: F2 posture,
+  F3 pre-clear); `npx tsc --noEmit` clean. No commit, no deploy.
+
+## Stage B revision, round 2 (re-review fold, 2026-12-07)
+
+- F2 over-capture closed: the manual-deploy no-op gate now requires the true
+  manual posture (`stagedCandidate === null && liveTag === null &&
+  channelReachable && resolveNote === null`). A configured-but-refused
+  source (unreachable / unknown tag / no tag) falls through to the kernel
+  outage warn + the `!channelReachable` composition, as pre-F2 — the same
+  posture `checkDriftOnce` holds for refused. Boundary recorded: the
+  manual-deploy posture = the source ABSENT (or a manual-deploy-only seam);
+  the refused resolution = the outage posture — the two never conflate.
+- Test: refused resolver + configured source + nothing staged → warned with
+  the outage disclosure (never the manual-deploy-only line), no swap.
+- Gates: `npm test` 2768 pass / 0 fail (baseline 2767 + 1 new round-2 it);
+  `npx tsc --noEmit` clean. No commit, no deploy.
