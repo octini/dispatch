@@ -1,7 +1,7 @@
 // Dispatch STAGE B — pilot entry/exit gates + string match + record-only counters (dispatch-47k).
 // Spec authority: F13-VH-02 (coverage enforcement wired), VH-04 (entry gate),
 // VH-05 (exit bar, no invented thresholds), VH-06/07 (counters record-only,
-// NEVER gates), VH-11 (verbatim-string gates, full-300 match).
+// NEVER gates), VH-11 (verbatim-string gates, full-312 match).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -52,14 +52,14 @@ function signedRegister() {
   return signedStringsEntries(parseStringsRegister(readFileSync(STRINGS_MD, "utf8")));
 }
 
-describe("stage-b strings register: signed scope 300 across 16 (VH-11)", () => {
-  it("325 bullets minus the 22-bullet unsigned delta minus 3 retired = 300 signed", () => {
+describe("stage-b strings register: signed scope 312 across 16 (VH-11)", () => {
+  it("337 bullets minus the 22-bullet unsigned delta minus 3 retired = 312 signed", () => {
     const md = readFileSync(STRINGS_MD, "utf8");
     const all = parseStringsRegister(md);
-    assert.equal(all.length, 325);
+    assert.equal(all.length, 337);
     const signed = signedStringsEntries(all);
     assert.equal(signed.length, STRINGS_SIGNED_COUNT);
-    assert.equal(signed.length, 300);
+    assert.equal(signed.length, 312);
     assert.equal(signedSections(all).length, STRINGS_SIGNED_SECTIONS);
     assert.equal(signedSections(all).length, 16);
   });
@@ -74,13 +74,13 @@ describe("stage-b strings register: signed scope 300 across 16 (VH-11)", () => {
   });
 });
 
-describe("stage-b full-300 strings match against the real tree (VH-11)", () => {
-  it("300 match; zero misses — the strings leg strict-passes (dispatch-08d reconcile)", () => {
+describe("stage-b full-312 strings match against the real tree (VH-11)", () => {
+  it("312 match; zero misses — the strings leg strict-passes (dispatch-64y disclosure sweep)", () => {
     const files = loadSources(join(REPO_ROOT, "src"), REPO_ROOT);
     assert.ok(files.size > 100);
     const r = checkStringsMatch(signedRegister(), files);
     const accounted = r.matched + r.inventory + r.normalized + r.codeOnly;
-    assert.equal(accounted, 300);
+    assert.equal(accounted, 312);
     assert.equal(r.mismatches.length, 0);
     assert.equal(r.pass, true);
   });
@@ -88,7 +88,7 @@ describe("stage-b full-300 strings match against the real tree (VH-11)", () => {
   it("fallback rungs stay narrow and reported: 3 inventory, 5 normalized, 2 code-only", () => {
     const files = loadSources(join(REPO_ROOT, "src"), REPO_ROOT);
     const r = checkStringsMatch(signedRegister(), files);
-    assert.equal(r.matched, 290);
+    assert.equal(r.matched, 302);
     assert.equal(r.inventory, 3);
     assert.equal(r.normalized, 5);
     assert.equal(r.codeOnly, 2);
@@ -194,7 +194,7 @@ function allPassLegs(): EntryLegResult[] {
   return [
     { leg: "coverage", pass: true, detail: "151/151" },
     { leg: "s-suite", pass: true, detail: "green" },
-    { leg: "strings", pass: true, detail: "300/300" },
+    { leg: "strings", pass: true, detail: "312/312" },
     { leg: "lane", pass: true, detail: "green" },
     { leg: "signoff", pass: true, detail: "signed" },
   ];
@@ -236,7 +236,7 @@ describe("stage-b entry verdict: PASS only at ONE all-green checkpoint (VH-04)",
 
 describe("stage-b exit verdict: sign-off + floor, no invented thresholds (VH-05)", () => {
   const signoff = { pass: true, reason: "signed" };
-  const strings = { pass: true, detail: "300/300" };
+  const strings = { pass: true, detail: "312/312" };
 
   it("sign-off plus the recorded floor passes", () => {
     const v = evaluateExitGate({ signoff, evidence: floorEvidence(), strings });
@@ -346,7 +346,7 @@ describe("stage-b record-only counters: logged, NEVER gates (VH-06/07)", () => {
     const exitBefore = evaluateExitGate({
       signoff: { pass: true, reason: "signed" },
       evidence: floorEvidence(),
-      strings: { pass: true, detail: "300/300" },
+      strings: { pass: true, detail: "312/312" },
     });
     const extreme = recordCounters({
       tierVsPassRate: {
@@ -358,7 +358,7 @@ describe("stage-b record-only counters: logged, NEVER gates (VH-06/07)", () => {
     assert.equal(extreme.gates, "none");
     assert.deepEqual(evaluateEntryGate(allPassLegs()), before);
     assert.deepEqual(
-      evaluateExitGate({ signoff: { pass: true, reason: "signed" }, evidence: floorEvidence(), strings: { pass: true, detail: "300/300" } }),
+      evaluateExitGate({ signoff: { pass: true, reason: "signed" }, evidence: floorEvidence(), strings: { pass: true, detail: "312/312" } }),
       exitBefore,
     );
   });

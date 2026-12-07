@@ -82,7 +82,7 @@ Instrumentation is counters and logs only; nothing measured gates anything in v1
 
 ### Re-entry procedure (VH-08; PRD:308)
 
-Re-entry BLOCKED until the failing scenario reproduces green AND F13 evidence is refreshed; rollback/re-entry consume and reset no review budget (F1 task budgets + the ONE shared integration budget stand unchanged). Reproduced-green = the three re-runs green: S-suite green + coverage complete (`checkCoverage`) + strings match (`checkStringsMatch` full-300). The harness wiring: `reentryGate(checkReproducedGreen({ sSuiteGreen, coveragePass, stringsMatchPass }).reproduced)` (`src/harness/index.ts`) — `enter: true` only when all three hold.
+Re-entry BLOCKED until the failing scenario reproduces green AND F13 evidence is refreshed; rollback/re-entry consume and reset no review budget (F1 task budgets + the ONE shared integration budget stand unchanged). Reproduced-green = the three re-runs green: S-suite green + coverage complete (`checkCoverage`) + strings match (`checkStringsMatch` full-312). The harness wiring: `reentryGate(checkReproducedGreen({ sSuiteGreen, coveragePass, stringsMatchPass }).reproduced)` (`src/harness/index.ts`) — `enter: true` only when all three hold.
 
 ## 6. Exit criteria
 

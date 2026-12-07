@@ -6,7 +6,7 @@
 // Stage C (dispatch-47k): the gate composes all five legs — the macOS lane
 // green (via harness macLaneGreen) + the AGPL signature + the coverage
 // completeness (via harness checkCoverage over the Stage-A map) + the strings
-// match (the full-300 checkStringsMatch run by the procedure) + the S-suite
+// match (the full-312 checkStringsMatch run by the procedure) + the S-suite
 // green (run by the procedure). RELEASE_PROCEDURE documents the release steps
 // (checks → build → push): the AGPL signature gates the PUSH per the F10
 // work, the coverage/strings/S-suite gate the release VERDICT.
@@ -88,7 +88,7 @@ export interface ReleaseGateInput {
   rollbackMechanicsDone: boolean;
   /** F13-VH-02 (Stage C): the Stage-A map entries the gate checks via checkCoverage — a missing mapping BLOCKS. */
   coverage: CoverageEntry[];
-  /** F13-VH-11 (Stage C): the full-300 checkStringsMatch pass flag from the release procedure's strings run. */
+  /** F13-VH-11 (Stage C): the full-312 checkStringsMatch pass flag from the release procedure's strings run. */
   stringsMatchPass: boolean;
   /** F13-VH-03 (Stage C; renames the Stage-B sSuiteRegreen per the spec wording): the S-suite green flag from the release procedure's S-suite run. */
   sSuiteGreen: boolean;
@@ -176,7 +176,7 @@ export function releaseGate(input: ReleaseGateInput): ReleaseOutcome {
     }
   }
   if (!input.stringsMatchPass) {
-    reasons.push("strings mismatch (F13-VH-11 full-300 checkStringsMatch): runtime text deviates from the signed-off register — the release procedure's strings run must pass");
+    reasons.push("strings mismatch (F13-VH-11 full-312 checkStringsMatch): runtime text deviates from the signed-off register — the release procedure's strings run must pass");
   }
   if (!input.sSuiteGreen) {
     reasons.push("S-suite not green (F13-VH-03): the release procedure runs the S-suite before the release — red BLOCKS the verdict");
@@ -197,7 +197,7 @@ export function releaseGate(input: ReleaseGateInput): ReleaseOutcome {
 export const RELEASE_PROCEDURE: readonly string[] = [
   "checks — S-suite: run `node --test dist/tests/s-suite.test.js`; sSuiteGreen gates the verdict (F13-VH-03; the PENDING-LIVE halves ride as skips and gate the LIVE pilot entry, not this run)",
   "checks — coverage: run harness checkCoverage over the Stage-A map (coverageEntriesForCheck) plus the universe gap (universeGapFor); an absent map, a universe-incomplete map, or a missing mapping BLOCKS (F13-VH-02)",
-  "checks — strings: run the full-300 checkStringsMatch; a mismatch BLOCKS (F13-VH-11)",
+  "checks — strings: run the full-312 checkStringsMatch; a mismatch BLOCKS (F13-VH-11)",
   "checks — lane + pins + mechanics + sign-off: macOS-matrix green (F13-VH-01), pin record complete (PS-GATE-08), AGPL review signed (PS-SEAM-07), rollback mechanics done (F13-VH-08), user signed off (F13-VH-05)",
   "verdict — evaluate releaseGate: ship only when every leg passes; BLOCK names every missing check (the never-silent rule)",
   "build — `npm run build` (+ postbuild closure check)",

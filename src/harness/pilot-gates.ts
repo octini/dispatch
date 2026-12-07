@@ -29,7 +29,7 @@ export const PILOT_EVIDENCE_PATH = "docs/v2-migration/pilot-evidence.json";
 export const ENTRY_SIGNOFF_FORM: readonly string[] = [
   "# Pilot entry sign-off (F13-VH-04 + F13-VH-11)",
   "Entry condition: macOS-matrix all-green (coverage-rule executable items + S-suite) + explicit user approval + verbatim string sign-off at ONE checkpoint.",
-  "Strings condition: docs/v2-migration/STRINGS.md (300 entries, 16 categories) matches the runtime text; the STEP4-AGENTS delta stays unsigned until its own sign-off.",
+  "Strings condition: docs/v2-migration/STRINGS.md (312 entries, 16 categories) matches the runtime text; the STEP4-AGENTS delta stays unsigned until its own sign-off.",
 ];
 
 /** Verbatim exit-gate sign-off form (VH-05). */

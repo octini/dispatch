@@ -245,6 +245,8 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 
 - `vision refused: Writer never describes its own rendered work for verification (F17-VL-01)` (throw) — `src/v2/vision.ts:37`
 - `vision refused: pin violation, neither Dispatcher nor Seeker vision-capable (F17-VL-03)` (throw) — `src/v2/vision.ts:48`
+- `vision pin holds via Dispatcher only; both Dispatcher and Seeker vision-capable is preferred (F17-VL-03)` — `src/v2/vision.ts:60` (exactly-one-capable pin disclosure)
+- `vision pin holds via Seeker only; both Dispatcher and Seeker vision-capable is preferred (F17-VL-03)` — `src/v2/vision.ts:61` (exactly-one-capable pin disclosure)
 - `vision refused: consult names no images (F17-VL-04)` (throw) — `src/v2/vision.ts:67`
 - `vision refused: consult names no observation brief (F17-VL-04)` (throw) — `src/v2/vision.ts:70`
 - `vision refused: consult return is not an object (F17-VL-04)` (throw) — `src/v2/vision.ts:91`
@@ -271,6 +273,15 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 - `` `vision refused: unknown delegation "${delegationId}" (F17-VL-04)` `` — `src/v2/plugin.ts:1047`
 - `vision refused: consult failure names no task (F17-VL-08)` (throw) — `src/v2/plugin.ts:1243`
 - `vision refused: unknown consult failure kind (F17-VL-08)` (throw) — `src/v2/plugin.ts:1250`
+- `consult completed without its report — the return is not validated and the record is not written; the completion proceeds (F17-VL-04)` — `src/v2/plugin.ts:1028` (missing-report disclosure: the completion proceeds, never validated)
+- `not a vision consult (no marker + return-contract match); ignored, never validated as one (F17-VL-04)` — `src/v2/plugin.ts:1052` (non-consult completion ignored, never validated)
+- `` `vision consult ${failure} — parked per F3-SD-04a with disclosure; never fabricated (F17-VL-08)` `` (template) — `src/v2/plugin.ts:1255` (failure-kind park disclosure)
+- `vision consult failed; F5 allowance spent — parked per F3-SD-04a with disclosure; never fabricated (F17-VL-08)` — `src/v2/vision-flow.ts:510` (spent-allowance lane park disclosure)
+- `designated review of visual evidence with no eyes available — BLOCKED (F17-VL-10)` — `src/v2/plugin.ts:1307` (eyeless designated-review block disclosure)
+- `` `seeker asserted ${unboundRefs.length} ref(s) outside the draft artifacts (${unboundRefs.join(", ")}); provenance notes them; authority unchanged (evidence-only) (F17-VL-04)` `` (template) — `src/v2/vision-flow.ts:592` (unbound-ref binding disclosure)
+- `consult intent recognized (marker without the consult block) but no image paths detectable — proceeding as a plain delegation; never fabricated (F17-VL-04)` — `src/v2/plugin.ts:2173` (mimic-upgrade incomplete disclosure)
+- `vision override value malformed; table stands (F17-VL-03)` — `src/v2/plugin.ts:2378` (whole-value override refusal disclosure)
+- `` `vision override entry for "${model}" malformed; table stands (F17-VL-03)` `` (template) — `src/v2/plugin.ts:2394` (per-model override refusal disclosure)
 - `tracker refused: cross-project view is out of scope in v1 (F18-VT-06)` (throw) — `src/v2/tracker.ts:38`
 - `` `tracker refused: panel ${action} is read-only in v1; use the F4-Q3 prose path (F18-VT-03)` `` (throw) — `src/v2/tracker.ts:51`
 - `` `tracker refused: seats never mutate via the panel (${action}); Dispatcher-typed-tools-only stands (F18-VT-04)` `` (throw) — `src/v2/tracker.ts:57`
@@ -279,6 +290,10 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 - `tracker fallback disclosed: statusline plus rendered board; the TUI prototype did not prove a visible panel (F18-VT-08)` — `src/v2/tracker.ts:225`
 - `tracker refused: blank error state repeats the render-nothing bug (F18-VT-09)` (throw) — `src/v2/tracker.ts:243`
 - `wait-manual-or-next-event` — `src/v2/tracker.ts:202` (outside-event change waits; staleness shows on the indicator)
+
+### VISION registry tags (refusal-reason identifiers, short identifiers — not full strings)
+
+- `VISION-BAD-RECORD`, `VISION-NO-RECORD-ID`, `VISION-NO-CONSULT-ID`, `VISION-NO-TASK`, `VISION-NO-MODEL`, `VISION-NO-TIMESTAMP`, `VISION-NO-DESCRIPTION`, `VISION-BAD-REFS`, `VISION-RECORDED`, `VISION-DUPLICATE`, `VISION-NO-RECORD`, `VISION-BAD-REQUEST`, `VISION-ALREADY-DISPUTED`, `VISION-SUPERSEDED`, `VISION-DISPUTED`, `VISION-NOT-DISPATCHER`, `VISION-NOT-DISPUTED`, `VISION-NO-BUDGET`, `VISION-REREAD-RECORDED`, `VISION-ALREADY-SUPERSEDED` — `src/v2/vision-registry.ts:102-305` (the registry's machine-readable record/refusal reasons; surfaced in the vision decision-log lines, e.g. `src/v2/plugin.ts:1115-1128`)
 
 ## INSTALLER/UPDATE (steps, retry cap, SHA authority, revert)
 
