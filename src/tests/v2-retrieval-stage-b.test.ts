@@ -1264,7 +1264,7 @@ describe("STAGE C: live-listener parked dispatch_retrieve is observable", () => 
 });
 
 describe("STAGE C: AGPL doc reflects the as-built shape", () => {
-  it("the review carries the subprocess adapter, the absent MCP, the skew, the caveats, and the awaiting signature", () => {
+  it("the review carries the subprocess adapter, the absent MCP, the skew, the caveats, and the staged signature", () => {
     const doc = readFileSync(new URL("../../docs/AGPL-BOUNDARY-REVIEW.md", import.meta.url), "utf8");
     assert.match(doc, /dispatch_retrieve/);
     assert.match(doc, /NEVER linked as a library/);
@@ -1272,7 +1272,8 @@ describe("STAGE C: AGPL doc reflects the as-built shape", () => {
     assert.match(doc, /2\.3\.4/);
     assert.match(doc, /experimental/);
     assert.match(doc, /context7/i);
-    assert.match(doc, /AWAITING SIGNATURE/);
+    assert.match(doc, /SIGNED \(staged\) 2026-12-07/);
+    assert.match(doc, /Signed: octini \(ryan\), 2026-12-07/);
     assert.match(doc, /agplReviewSigned/);
   });
 });

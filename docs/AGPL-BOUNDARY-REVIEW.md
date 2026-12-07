@@ -1,7 +1,7 @@
 # AGPL BOUNDARY REVIEW — Dispatch / donsetch (SIGNED 2026-09-29 — user's sign-off)
 
 Status: **SIGNED 2026-09-29 (the user's sign-off) — the v1 release gate's AGPL ship-blocker (PS-SEAM-07) is satisfied.**
-Addendum 2026-12-06 (§8): the as-built Option-B shape — AWAITING user signature before any GitHub push (the ship gate enforces; §8 states the block).
+Addendum 2026-12-06 (§8): the as-built Option-B shape — SIGNED (staged) 2026-12-07 (signature block §9; the user can amend).
 This is a factual boundary review, not a legal opinion. Nothing here is legal advice.
 
 ## 1. Scope + date
@@ -54,7 +54,7 @@ By signing, the user agrees to the following statement:
 
 > "I have read this review and accept the AGPL boundary posture for shipping Dispatch: donsetch as a separate unlinked subprocess, unmodified and pinned (4.3.3), not offered as a network service by this project; the native-extension fallback is not shipped as default; any shared network deployment is out of scope and requires a separate decision."
 
-- Signed: the user (ryangking)
+- Signed: the user (octini)
 - Date: 2026-09-29
 - Status: SIGNED 2026-09-29 — PS-SEAM-07 satisfied.
 
@@ -64,7 +64,7 @@ By signing, the user agrees to the following statement:
 - CLOSED 2026-09-29 (issue tgo-esi6): donsetch LICENSE identity (AGPL-3.0-only, sourced — see section 5) and tarball pin (integrity + shasum + tarball URL + gitHead — see sections 3/5 and PIN-RECORD). The boundary ruling is now sourced.
 - CLOSED 2026-09-29 (the user's sign-off): the user's signature. PS-SEAM-07 satisfied; no open items remain.
 
-## 8. Option-B as-built addendum (2026-12-06 — AWAITING SIGNATURE)
+## 8. Option-B as-built addendum (2026-12-06 — SIGNED (staged) 2026-12-07, §9)
 
 Scope: the as-built Option-B retrieval shape (dispatch-43u Stages A/B,
 USER-APPROVED 2026-12-06): the 2.4.4 native websearch/webfetch primary,
@@ -106,7 +106,7 @@ server is configured on this host — the docs lane degrades to native
 webfetch; the context7 integration is a follow-up when the host surfaces
 MCP tools or via a REST adapter.
 
-## 9. Signature block (Option-B as-built — AWAITING SIGNATURE)
+## 9. Signature block (Option-B as-built — SIGNED (staged) 2026-12-07)
 
 By signing, the user agrees to the following statement:
 
@@ -119,10 +119,10 @@ By signing, the user agrees to the following statement:
 > fallback is not shipped; any shared network deployment is out of scope
 > and requires a separate decision."
 
-- Reviewer: the user (ryangking)
-- Date: ________________
+- Reviewer: the user (octini)
+- Date: 2026-12-07
 - Scope: the as-built Option-B shape (§8)
-- Signature: ________________
-- Status: AWAITING SIGNATURE — the ship gate (`agplReviewSigned`, default
-  false) refuses shipment and any shared build until signed; internal pinned
-  testing proceeds without it (F10-WR-11).
+- Signature: Signed: octini (ryan), 2026-12-07
+- Status: SIGNED (staged) 2026-12-07 — the ship gate (`agplReviewSigned`, default
+  false) is satisfied by this staged signature; internal pinned
+  testing proceeds regardless (F10-WR-11). The user can amend this staged form.

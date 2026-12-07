@@ -1662,3 +1662,8 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 ## Coverage index advisory status (2026-12-04, rider dispatch-10p)
 
 - 2026-12-04 — The rule-coverage index (slice-coverage index files; the F13-VH-02 coverage-mapping table in `docs/features/validation-harness.md` §2.2) is ADVISORY, not coverage evidence: the record line is prose-only ("this index is NOT coverage evidence; the named tests are"), acceptable as advisory with no enforcement required (band residual R4). No enforcement may rest on the index alone; the named tests and scenarios are the evidence.
+
+## Product-repo split — CONFIRMED (2026-12-07 user word, issue dispatch-92j)
+
+- 2026-12-07 — The user confirmed the product-repo split (F6-PD-06): the dispatch repo IS the product repo, self-contained — the docs, the source, the tests, and the artifacts all in-repo. TGO keeps its tracker plus the links; refs travel as links/exports. The AGENTS.md TGO advice-layer hunk stays LOCAL (unstaged, unpushed — never part of the product tree).
+- Self-containment verification (2026-12-07, release finalization): docs/ present (AGPL-BOUNDARY-REVIEW.md, DECISIONS.md, EVIDENCE.md, MANIFEST.md, PIN-RECORD.md, PRD.md, PRIMARY-SPEC.md, README.md, features/, v2-migration/); src/ present (adapter, harness, release, retrieval, seats, update, v2, installer, tracker, eyes, sessions, memory, claims, council, bootstrap, beads, config, tool-surface, plus entry modules); tests present (103 files under src/tests/); artifacts reproducible from the repo (dist/ rebuilt from clean by `npm run build` + `npm test`, postbuild closure gate green, BUILD-COMMIT stamped).
