@@ -497,6 +497,16 @@ export interface DispatchServiceBindings {
   /** Configured quota-warning threshold, provider percent (F7-MP-07c): no
    * invented default — absent means NO threshold warning fires. */
   readonly usageWarnPercent?: number | undefined;
+  /** Install-record file override (dispatch-sk9 Stage A, F6-PD-03): explicit
+   * installRecordPath wins over <root>/data/dispatch-install.json. Recorded
+   * here; consumed by the F6-B load path (runStartupCheck wiring), never read
+   * in Stage A. */
+  readonly installRecordPath?: string | undefined;
+  /** Update source config (dispatch-sk9 Stage A, F6-PD-01): { repoUrl, tag? }.
+   * When ABSENT, the manual deploy is the only path (recorded posture); when
+   * present, the F6-B flow resolves the tag via git-tag.ts. Recorded here;
+   * the staging fetch lands F6-B. */
+  readonly updateSource?: { readonly repoUrl: string; readonly tag?: string } | undefined;
   /** AGPL ship-gate flag (Stage C, F10-WR-11): the adapter reads the
    * config/plugin option and passes it here; default false (fail-closed).
    * The kernel's resolveShipGate consumes it. The flag is wired end-to-end

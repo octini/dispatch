@@ -73,6 +73,10 @@ checkout; `deps/` = the live root's deps dir — no single cwd satisfies
 the cp/diff commands below, so path both sides explicitly (e.g. checkout
 cwd + absolute live-root deps path):
 
+Build from a clean checkout (`git status --short` empty): the record's SHA
+names the commit the artifact was built from; a dirty tree makes the claim
+approximate.
+
 ```sh
 # Target 1 — V2 bundle
 cp -f dist/v2/* deps/dispatch-dist/
@@ -105,6 +109,19 @@ diff -q dist/bootstrap/index.js deps/bootstrap/index.js
 diff -rq dist/eyes deps/eyes --exclude='*.d.ts'         # .js identical (.d.ts not deployed)
 diff -r skills deps/skills  # identical
 node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
+```
+
+Install record (dispatch-sk9 Stage A, F6-PD-03 sole authority): after the
+verify above passes, the deploy writes `<root>/data/dispatch-install.json`
+(the live root's data dir, override via the script's --record-path flag;
+the plugin option installRecordPath is recorded-only until F6-B's wiring
+lands). Fresh root writes; an existing record verifies the build's
+BUILD-COMMIT (the checkout's dist/BUILD-COMMIT — the stamp never deploys
+to deps/) against the recorded SHA — mismatch REFUSES (the update path is
+the F6-B bumpPin flow, never a record rewrite).
+
+```sh
+node scripts/write-install-record.mjs --root <live-root> --tag <tag> [--source <repo-url>] [--record-path <override>]
 ```
 
 Live-root symlink (dispatch-3yd repair): `deps/v2` is a symlink to `dispatch-dist` (`ln -s dispatch-dist deps/v2`, relative link mirroring the dist layout; verify with `readlink deps/v2` plus `diff -q deps/v2/skills.js dist/v2/skills.js`). Any dist-root file importing `./v2/*` needs it — today only `prompt.js` (`./v2/skills.js`, which resolves in-repo at `dist/v2/skills.js` but strands the two-target copy without the link, the exact fracture the 3yd deploy hit). The postbuild resolve-check (dispatch-jkl) models this layout and fails the build if any deployed relative import stops resolving.
