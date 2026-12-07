@@ -2,7 +2,6 @@
 name: diagnosing-bugs
 description: Diagnosis loop for hard bugs and performance regressions. Use when the user reports something broken or slow. Builds a tight red feedback loop before theorising.
 seat: writer
-source: /Users/ryan/.config/opencode/skills/diagnosing-bugs/SKILL.md
 family: obra/superpowers
 license: MIT
 verdict: verified-MIT exception on record (docs/PIN-RECORD.md:136-137; docs/MANIFEST.md:97-99)

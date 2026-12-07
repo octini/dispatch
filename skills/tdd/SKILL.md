@@ -2,7 +2,6 @@
 name: tdd
 description: Test-driven development. Use when the user wants to build features or fix bugs test-first, mentions "red-green-refactor", or wants integration tests.
 seat: writer
-source: /Users/ryan/.config/opencode/skills/tdd/SKILL.md
 family: obra/superpowers
 license: MIT
 verdict: verified-MIT exception on record (docs/PIN-RECORD.md:136-137; docs/MANIFEST.md:97-99)

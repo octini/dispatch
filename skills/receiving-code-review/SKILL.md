@@ -2,7 +2,6 @@
 name: receiving-code-review
 description: How to respond to review feedback with technical rigor — verify before implementing, push back with reasoning, never performative agreement. Use when receiving review feedback before implementing suggestions.
 seat: writer
-source: /Users/ryan/.config/opencode/skills/receiving-code-review/SKILL.md
 family: obra/superpowers
 license: MIT
 verdict: verified-MIT exception on record (docs/PIN-RECORD.md:136-137; docs/MANIFEST.md:97-99)

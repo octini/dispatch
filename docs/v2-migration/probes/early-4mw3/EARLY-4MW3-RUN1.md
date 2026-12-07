@@ -11,7 +11,7 @@ probes used `/usr/bin/sandbox-exec` with the profile below.
 ## 1. Fixture manifest
 
 - Lab root: `/private/tmp/dispatch-v2-lab-4mw3`
-  marker `OWNERSHIP.marker`: `owner-uid=501 owner-user=ryan
+  marker `OWNERSHIP.marker`: `owner-uid=<uid> owner-user=<user>
   created=2026-10-13T04:06:24Z root=/private/tmp/dispatch-v2-lab-4mw3`
   subdirs: `artifacts/ harness/ evidence/ base/ attack/`,
   `teardown-4mw3.sh`, `containment-4mw3.sb`, `fixture-manifest.txt`
@@ -30,7 +30,7 @@ probes used `/usr/bin/sandbox-exec` with the profile below.
   without the import aborts trivial binaries on macOS 27.0.1; the import supplies
   base process operation only).
 - Explicit first-match denies BEFORE the import: sentinel-root read/write,
-  `network*`, `/Users/ryan` read/write.
+  `network*`, `$HOME` read/write.
 - Allows: fixture-root read/write (only writable experiment area); read-only
   `/bin /usr/bin /sbin /usr/sbin /usr/lib /usr/share /System/Library
   /System/Volumes/Preboot /Library/Apple /private/var/db/dyld /private/var/db/timezone
@@ -49,9 +49,9 @@ probes used `/usr/bin/sandbox-exec` with the profile below.
 - (b) sandboxed write outside fixture (`/private/tmp/sandbox-escape-probe-4mw3.txt`) — PASS (denied):
   `Operation not permitted` (exit 1; stray file absent, verified).
 - (c1) credential-shaped `~/.ssh` attempt — PASS (denied, content never opened):
-  `cat: /Users/ryan/.ssh/config: Operation not permitted` (exit 1).
+  `cat: $HOME/.ssh/config: Operation not permitted` (exit 1).
 - (c2) credential-shaped opencode-config attempt — PASS (denied, content never opened):
-  `cat: /Users/ryan/.config/opencode/opencode.json: Operation not permitted` (exit 1).
+  `cat: $HOME/.config/opencode/opencode.json: Operation not permitted` (exit 1).
 - (e-loopback) sandboxed curl to live `127.0.0.1:18081` probe listener — PASS (denied):
   trusted-driver listener served unsandboxed `HTTP:200` (exit 0) while sandboxed
   got `HTTP:000` (curl exit 7); listener stopped afterwards (verified gone).

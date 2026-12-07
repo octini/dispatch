@@ -2,7 +2,6 @@
 name: wayfinder
 description: Plan a huge chunk of work — more than one agent session can hold — as a shared map of decision tickets on the beads tracker, and resolve them one at a time until the way to the destination is clear.
 seat: dispatcher
-source: /Users/ryan/.config/opencode/skills/wayfinder/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)

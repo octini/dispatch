@@ -2,7 +2,6 @@
 name: grilling
 description: Grill the user relentlessly about a plan, decision, or idea until you reach shared understanding. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.
 seat: dispatcher
-source: /Users/ryan/.config/opencode/skills/grilling/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)

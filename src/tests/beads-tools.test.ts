@@ -41,8 +41,8 @@ function store(issues: Record<string, LiveIssueState>, reachable = true): LiveSt
 }
 
 const OPEN: LiveIssueState = { id: "bd-1", status: "open", assignee: null, runOwner: null, approvalValid: true };
-const OWNED: LiveIssueState = { id: "bd-2", status: "in_progress", assignee: "ryangking", runOwner: "run-other", approvalValid: true };
-const MINE: LiveIssueState = { id: "bd-3", status: "in_progress", assignee: "ryangking", runOwner: "run-mine", approvalValid: true };
+const OWNED: LiveIssueState = { id: "bd-2", status: "in_progress", assignee: "testuser", runOwner: "run-other", approvalValid: true };
+const MINE: LiveIssueState = { id: "bd-3", status: "in_progress", assignee: "testuser", runOwner: "run-mine", approvalValid: true };
 const CLOSED: LiveIssueState = { id: "bd-4", status: "closed", assignee: null, runOwner: null, approvalValid: true };
 const NOAPPROVAL: LiveIssueState = { id: "bd-5", status: "open", assignee: null, runOwner: null, approvalValid: false };
 const s = store({ "bd-1": OPEN });

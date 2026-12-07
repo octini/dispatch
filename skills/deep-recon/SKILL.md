@@ -2,7 +2,6 @@
 name: deep-recon
 description: Deep research in three modes — draft a deep-research prompt, process a research report, or run in place with parallel fan-out and claim verification. Read-only. Source-family label bmad-deep-recon; canonical roster name deep-recon.
 seat: seeker
-source: /Users/ryan/.config/opencode/skills/bmad-deep-recon/SKILL.md
 family: BMAD-METHOD (bmad-code-org/BMAD-METHOD)
 license: MIT + trademark notice
 verdict: LIC-02 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2

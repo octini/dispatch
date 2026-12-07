@@ -4,6 +4,10 @@
 // findings only; the Stage B battery stays frozen. Pi-era src/ untouched.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import {
   SddRegistry,
   isIsoTimestamp,
@@ -398,8 +402,11 @@ describe("dispatch-4sk REV1 M6: escalated parks never re-disclose", () => {
 });
 
 describe("dispatch-4sk REV1 F3: the stale-isolate scenario upgrades, never regresses", () => {
-  const ADAPTER_URL: string =
-    "file:///Users/ryan/opencode/dispatch-live-244/deps/dispatch-adapter/index.js";
+  const ADAPTER_PATH: string = path.join(
+    process.env.DISPATCH_LIVE_ROOT ?? path.join(os.homedir(), "opencode", "dispatch-live-244"),
+    "deps/dispatch-adapter/index.js",
+  );
+  const ADAPTER_URL: string = pathToFileURL(ADAPTER_PATH).href;
   type MergeFn = (mem: SddSnapshot, file: SddSnapshot) => { snapshot: SddSnapshot; gained: number };
 
   function memoryReg(): SddRegistry {
@@ -461,7 +468,11 @@ describe("dispatch-4sk REV1 F3: the stale-isolate scenario upgrades, never regre
     return registry;
   }
 
-  it("B's memory upgrades from the file; B's persist never regresses the file", async () => {
+  it("B's memory upgrades from the file; B's persist never regresses the file", async (t) => {
+    if (!existsSync(ADAPTER_PATH)) {
+      t.skip(`deployed adapter absent at ${ADAPTER_PATH} — fresh clone without a live root; live probe rides as skip`);
+      return;
+    }
     const adapter = (await import(ADAPTER_URL)) as unknown as {
       mergeSddSnapshots: MergeFn;
     };

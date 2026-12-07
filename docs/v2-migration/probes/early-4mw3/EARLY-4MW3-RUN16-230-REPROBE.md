@@ -4,11 +4,11 @@ Ticket: dispatch-tg1 (in_progress). Runtime probe; verbatim evidence; no fabrica
 
 - Date (UTC): 2026-11-17, run window ~00:35:00Z–00:41:30Z.
 - Host: `opencode v2.3.0` (`pilot-opencode --version`), binary
-  `/Users/ryan/opencode/dispatch-pilot-v230/artifacts/cli-darwin-arm64-2.3.0/bin/opencode`.
+  `$HOME/opencode/dispatch-pilot-v230/artifacts/cli-darwin-arm64-2.3.0/bin/opencode`.
 - Adapter: `dispatch-pilot-adapter 0.1.0` (pilot-owned, untouched), importing the frozen
-  dist at `/Users/ryan/opencode/dispatch-pilot-v230/deps/dispatch-dist` (not rebuilt, not edited).
-- Root: `/Users/ryan/opencode/dispatch-pilot-v230`; every host command prefixed with
-  `source /Users/ryan/opencode/dispatch-pilot-v230/pilot-env.sh`. Port 49376.
+  dist at `$HOME/opencode/dispatch-pilot-v230/deps/dispatch-dist` (not rebuilt, not edited).
+- Root: `$HOME/opencode/dispatch-pilot-v230`; every host command prefixed with
+  `source $HOME/opencode/dispatch-pilot-v230/pilot-env.sh`. Port 49376.
   Workspace: `<root>/workspace` (empty at start, empty at end — verified `ls -la`).
 - Model used: primary `opencode-go/deepseek-v4-pro` UNAVAILABLE, fallback
   `muse-spark-1.3-contributor` UNROUTABLE (both recorded below, §0). Working probe model:
@@ -34,7 +34,7 @@ deviation, not a pass.
 
 - `pilot-opencode service start` → `http://127.0.0.1:49376`, exit 0; `service status` → same URL.
 - `pilot-opencode api plugin.list` (cwd workspace): poll 1 →
-  `{"location":{"directory":"/Users/ryan/opencode/dispatch-pilot-v230/home"},"data":[]}`
+  `{"location":{"directory":"$HOME/opencode/dispatch-pilot-v230/home"},"data":[]}`
   (startup race, E29 shape); poll 2 → non-empty.
 - Totals: **97 plugins, 94 builtin + 3 local, 0 failed, all `active`.**
   Non-builtin: `dispatch` (`local`, `deps/dispatch-adapter`, active),
@@ -55,7 +55,7 @@ deviation, not a pass.
 - `pilot-opencode debug config` (exit 0): 5 sources; pilot `opencode.json` carries
   `default_agent: dispatcher` and `agents: {dispatcher, writer, seeker, expert, build:{disabled:true}}`
   with dispatcher `edit */deny`, `shell */deny`, `subagent */deny` + writer/seeker/expert allow.
-  The legacy ancestor `/Users/ryan/.opencode/opencode.json` (`trans-genderian-orchestra`) still
+  The legacy ancestor `$HOME/.opencode/opencode.json` (`<legacy-plugin>`) still
   merges but is suppressed by the inline `OPENCODE_CONFIG_CONTENT` guard (same 5-source shape as RUN14A).
 
 ## Leg C — PERMISSION MATRIX

@@ -438,7 +438,7 @@ describe("dispatch_task tool: the live path enforces the SD-01 plan-gate before 
         tinyJustification: "bounded-touch-set named file; explicit-transformation read; reversibility revert-clean; deterministic-verification report sections",
         beadsLink: "dispatch-10p",
       },
-    }, dispatcherCtx("/Users/ryan/opencode/dispatch"));
+    }, dispatcherCtx(process.cwd()));
     // The plan-gate fires before the session-map consult: the recorded
     // session never resumes, nothing spawns.
     assert.match(res, /^park: dispatch_task t-live not launched/);

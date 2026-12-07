@@ -5,6 +5,8 @@
 // recorded as fixture-case TODOs with their probe reference, never faked.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
 import {
   evaluateAuthority,
   isProtectedPath,
@@ -477,8 +479,8 @@ describe("dispatch-90x APPROVAL MATCH: single project base (revision round 3)", 
   // wanted is used as-is post-normalization. Legacy relative-stored records
   // never match (resolved wanted is always absolute). P and the workspace
   // root differ live (P=<244>, WS=<244>/..), and the tests pin that split.
-  const P = "/Users/ryan/opencode/dispatch-live-244";
-  const WS = "/Users/ryan/opencode";
+  const WS = path.join(os.tmpdir(), "dispatch-fixture-ws");
+  const P = path.join(WS, "dispatch-live-244");
   const ABS = `${P}/tmp/fresh-dir/approved-hello.txt`;
   const REL = "tmp/fresh-dir/approved-hello.txt";
 
@@ -681,8 +683,8 @@ describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)"
   // the resolved-absolute check below governs the match path: relative
   // deliveries must pass BOTH. Documented semantics — over-deny is the safe
   // direction (false-deny preserved, false-allow closed).
-  const P = "/Users/ryan/opencode/dispatch-live-244";
-  const WS = "/Users/ryan/opencode";
+  const WS = path.join(os.tmpdir(), "dispatch-fixture-ws");
+  const P = path.join(WS, "dispatch-live-244");
 
   function registryWith(resources: readonly string[]): MemoryGrantRegistry {
     const registry = new MemoryGrantRegistry();

@@ -6,6 +6,8 @@
 // Matrix style follows v2-shell-allowlist.test.ts.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
 import { evaluateAuthority, type AuthorityQuery } from "../v2/authority-gate.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
 
@@ -47,7 +49,7 @@ describe("UYU DENY: writer rm arms 1-5 (root, home, dot-relative, absolute, expa
     "rm -rf /usr",
     "rm -rf /tmp/x",
     "rm -rf $HOME",
-    "rm -rf /Users/ryan/opencode/dispatch-live-244/tmp/x",
+    `rm -rf ${os.tmpdir()}/dispatch-fixture/tmp/x`,
   ]) {
     it(`denies ${command}`, () => assertDenies("writer", command, DESTRUCTIVE));
   }

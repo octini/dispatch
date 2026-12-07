@@ -102,7 +102,7 @@ Drove ONE read turn (run-3 method:
 - No `cargo`/LSP child observed in the batch. Post-turn probe events show
   `rpc.aft.indexProgress` `search:ready (completed 3)` and
   `semantic:failed` (indexer telemetry, non-blocking).
-- Unrelated pre-existing `/Users/ryan/.cache/aft/bin/v0.56.2/aft` (user
+- Unrelated pre-existing `$HOME/.cache/aft/bin/v0.56.2/aft` (user
   cache, terminal session) left untouched.
 
 ## 7. Teardown

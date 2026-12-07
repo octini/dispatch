@@ -1648,7 +1648,7 @@ IDs stable and additive (clauses only, no new rows; VT-15 … VT-22 added
 
 ## Live install — side-by-side V2 root (2026-11-17 approval, completed 2026-11-18, issue dispatch-079)
 
-- 2026-11-17 — User approved the side-by-side live install at `/Users/ryan/opencode/dispatch-live` (pinned opencode 2.3.0, Dispatch adapter, service port 49377, wrapper `bin/dispatch-live` + `~/.local/bin` shim). Installer string delta accepted under that approval. Completed 2026-11-18: version 2.3.0, dist `diff -r` identical (44 files), config/data/cache/state under the live root, inline plugin guard neutralizes the legacy V1 ancestor (`~/.opencode/opencode.json`); service load 97 total / 0 failed with dispatch active, 16 agents (dispatcher default, build absent), six `dispatch.*` tools registered; service stopped after verification. Record: `docs/v2-migration/LIVE-INSTALL.md`. Open: user auth (`dispatch-live auth login`) + post-auth smoke.
+- 2026-11-17 — User approved the side-by-side live install at `$HOME/opencode/dispatch-live` (pinned opencode 2.3.0, Dispatch adapter, service port 49377, wrapper `bin/dispatch-live` + `~/.local/bin` shim). Installer string delta accepted under that approval. Completed 2026-11-18: version 2.3.0, dist `diff -r` identical (44 files), config/data/cache/state under the live root, inline plugin guard neutralizes the legacy V1 ancestor (`~/.opencode/opencode.json`); service load 97 total / 0 failed with dispatch active, 16 agents (dispatcher default, build absent), six `dispatch.*` tools registered; service stopped after verification. Record: `docs/v2-migration/LIVE-INSTALL.md`. Open: user auth (`dispatch-live auth login`) + post-auth smoke.
 
 ## Automatic first-session bootstrap — V2 (2026-11-18 user decision, issue dispatch-fvd)
 

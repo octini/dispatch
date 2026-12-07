@@ -17,7 +17,7 @@ Password ONLY as `[REDACTED]` (fresh 32-hex via env); values never in files (cou
 
 ## 2. Exact-build staging (fixture-only, bytes preserved)
 
-- `harness/dispatch-exact/dist-v2/` = verbatim copy of `/Users/ryan/opencode/dispatch/dist/v2/`
+- `harness/dispatch-exact/dist-v2/` = verbatim copy of `$HOME/opencode/dispatch/dist/v2/`
   (`plugin.js` sha256 `3163e7d0…9b`, `server-package.js` `0caf4d1e…8a`, `task-registry.js`
   `aa9b167f…7e`, `authority-gate.js` `047031fa…d8` — each identical to the repo build).
 - `harness/dispatch-exact/index.js` (new, fixture-only adapter): exercises the ACTUAL entry

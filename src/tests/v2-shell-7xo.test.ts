@@ -10,10 +10,13 @@
 // `/usr/bin/env ...` denies via the basename leg.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
 import { evaluateAuthority, type AuthorityQuery } from "../v2/authority-gate.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
 
 const ROOT = "/workspace";
+const BUN_ABS = `${os.homedir()}/.bun/bin/bun test`;
 
 function shellAs(agent: string, command: string): { effect: string; reason: string } {
   const query: AuthorityQuery = {
@@ -60,8 +63,8 @@ describe("dispatch-7xo WRITER: absolute-path interpreter invocations deny", () =
 });
 
 describe("dispatch-7xo RUNNER FAIL-CLOSED: absolute-path runner forms deny", () => {
-  it("writer denies /Users/ryan/.bun/bin/bun test (exact-head allowance only; basename bun is interpreter-listed)", () => {
-    assertShellDenies("writer", "/Users/ryan/.bun/bin/bun test", "G3-SHELL-DENY-INTERPRETER");
+  it(`writer denies ${BUN_ABS} (exact-head allowance only; basename bun is interpreter-listed)`, () => {
+    assertShellDenies("writer", BUN_ABS, "G3-SHELL-DENY-INTERPRETER");
   });
 
   it("writer denies /usr/local/bin/bunx tsc --noEmit (basename bunx is extra-denied)", () => {

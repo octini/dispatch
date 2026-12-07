@@ -5,6 +5,10 @@
 // Stage C scope. No lifecycle redesign, no deploy. Pi-era src/ untouched.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
+import { existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { CLAIM_DETECTOR_VERSION } from "../v2/claims-detector.js";
 import {
   CouncilRegistry,
@@ -653,9 +657,16 @@ describe("dispatch-4sk STAGE C F3-SD-12: repair-budget counters", () => {
     );
   });
 
-  it("the adapter rank-merges the counters: higher count wins, exhausted wins", async () => {
-    const ADAPTER_URL: string =
-      "file:///Users/ryan/opencode/dispatch-live-244/deps/dispatch-adapter/index.js";
+  it("the adapter rank-merges the counters: higher count wins, exhausted wins", async (t) => {
+    const ADAPTER_PATH: string = path.join(
+      process.env.DISPATCH_LIVE_ROOT ?? path.join(os.homedir(), "opencode", "dispatch-live-244"),
+      "deps/dispatch-adapter/index.js",
+    );
+    if (!existsSync(ADAPTER_PATH)) {
+      t.skip(`deployed adapter absent at ${ADAPTER_PATH} — fresh clone without a live root; live probe rides as skip`);
+      return;
+    }
+    const ADAPTER_URL: string = pathToFileURL(ADAPTER_PATH).href;
     const adapter = (await import(ADAPTER_URL)) as unknown as {
       mergeDelegationSnapshots: (
         mem: Record<string, unknown>,

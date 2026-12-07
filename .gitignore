@@ -10,3 +10,13 @@ node_modules/
 
 # TGO session state (never product)
 .tgo/
+
+# Release scrub (dispatch-92j): local tracker state/config — never ships to the public repo
+.beads/interactions.jsonl
+.beads/config.yaml
+.beads/metadata.json
+.beads/last-touched
+.beads/.local_version
+
+# Magic local data dir (local-only)
+.cortexkit/

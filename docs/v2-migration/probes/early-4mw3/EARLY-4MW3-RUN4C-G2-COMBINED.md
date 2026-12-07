@@ -191,7 +191,7 @@ RUN4B §6), and +5 `ctx_*` names.
   §6. No separate Magic worker process observed (Magic runs in-process);
   Magic store shows live writes: `context.db-wal` 0 → 449,112 bytes,
   `context.db-shm` timestamp updated. Unrelated pre-existing
-  `/Users/ryan/.cache/aft/bin/v0.56.2/aft` (user cache, terminal session)
+  `$HOME/.cache/aft/bin/v0.56.2/aft` (user cache, terminal session)
   left untouched.
 - Serve log while live: 0 bytes (pipe block-buffering, same cause as RUN4B
   §7); see §8 for the flushed state.

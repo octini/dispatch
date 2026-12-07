@@ -2,7 +2,6 @@
 name: to-questionnaire
 description: Turn a decision you can't fully answer into a questionnaire for someone else to fill in. Use when a decision needs knowledge or judgment from a stakeholder who isn't in the session.
 seat: dispatcher
-source: /Users/ryan/.config/opencode/skills/to-questionnaire/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)

@@ -127,14 +127,16 @@ describe("BODIES F8-PS-01: front-matter seat matches the roster table", () => {
 
 describe("BODIES F8-PS-01: provenance traces to the license record", () => {
   for (const name of ADAPTED) {
-    it(`${name} carries source + upstream family + verified license`, () => {
-      const { meta } = splitFrontMatter(readSkill(name));
+    it(`${name} carries repo-relative provenance + upstream family + verified license`, () => {
+      const raw = readSkill(name);
+      const { meta } = splitFrontMatter(raw);
       const source = frontMatterField(meta, "source");
       const family = frontMatterField(meta, "family");
       const license = frontMatterField(meta, "license");
       const verdict = frontMatterField(meta, "verdict");
       const notice = frontMatterField(meta, "notice");
-      assert.ok(source.length > 0, `${name}: missing source:`);
+      assert.equal(source, "", `${name}: machine-local source: line must stay dropped (dispatch-92j review); provenance is repo-relative`);
+      assert.ok(!raw.includes("/Users/"), `${name}: carries a machine-local path`);
       assert.ok(
         /mattpocock\/skills|obra\/superpowers|BMAD-METHOD/.test(family),
         `${name}: family must name the upstream (${family})`,

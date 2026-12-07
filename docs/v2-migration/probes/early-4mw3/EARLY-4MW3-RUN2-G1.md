@@ -158,7 +158,7 @@ FAIL condition (any production path) NOT triggered: every path is fixture-scoped
 - Fixture `base/data/opencode.db` (+`-wal`, `-shm`) created by the sandboxed
   server 2026-10-13 ~04:40 UTC; `base/data/opencode/{log,repos}` present.
   OPENCODE_DB honored (`debug paths` db line + bootstrap in server log).
-- Production DB untouched: profile denies all `/Users/ryan` read/write
+- Production DB untouched: profile denies all `$HOME` read/write
   (re-verified §3); no production path appears in any launch output or log.
 
 ## 11. G1 verdict: PASS

@@ -2,7 +2,6 @@
 name: wizard
 description: Generate an interactive bash wizard that walks a human through steps only they can perform (provisioning, credentials, CI secrets, unfamiliar dashboards, one-off migrations). Don't use for steps the agent can do itself.
 seat: human-only
-source: /Users/ryan/.config/opencode/skills/wizard/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)

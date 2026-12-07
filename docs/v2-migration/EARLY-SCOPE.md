@@ -179,7 +179,7 @@ script can express and verify teardown. Later allocated handles/endpoints are ap
 before permitting the corresponding test action.
 
 The persistent-write exception is redacted evidence export to
-`/Users/ryan/opencode/dispatch/docs/v2-migration/probes/early-4mw3/`. A trusted driver
+`$HOME/opencode/dispatch/docs/v2-migration/probes/early-4mw3/`. A trusted driver
 outside the seat sandbox copies only reviewed manifests/results after checking for
 dummy/real secrets, symlinks and unexpected paths. Seat processes cannot write this
 destination. Existing evidence files are preserved; export uses new run-specific files.

@@ -2,7 +2,6 @@
 name: code-review
 description: Review the changes since a fixed point along two axes — Standards and Spec — plus five lenses, and report them side by side. Use when reviewing a branch, a PR, work-in-progress changes, or asked to review since a fixed point.
 seat: expert
-source: /Users/ryan/.config/opencode/skills/code-review/SKILL.md
 family: obra/superpowers
 license: MIT
 verdict: verified-MIT exception on record (docs/PIN-RECORD.md:136-137; docs/MANIFEST.md:97-99)

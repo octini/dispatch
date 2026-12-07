@@ -93,7 +93,7 @@ describe("board render and selection (F18-VT-02)", () => {
   it("open/ready/blocked lists render with id, title, status, assignee, priority", () => {
     const s = snap({
       issues: [
-        issue({ id: "a", title: "Alpha", assignee: "ryangking", priority: "1" }),
+        issue({ id: "a", title: "Alpha", assignee: "testuser", priority: "1" }),
         issue({ id: "b", title: "Beta", status: "blocked" }),
       ],
       readyOrder: ["a"],
@@ -113,7 +113,7 @@ describe("board render and selection (F18-VT-02)", () => {
         id: "a",
         title: "Alpha",
         status: "open",
-        assignee: "ryangking",
+        assignee: "testuser",
         priority: "1",
         depChain: { chain: [], truncated: false, depthCap: 3 },
       },

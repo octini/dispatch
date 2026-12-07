@@ -2,7 +2,6 @@
 name: bmad-build-auto
 description: Drive unattended implementation work in a machine-readable way — status, findings, and blockers where the Dispatcher can read them without parsing chat. Use when running a long implementation stretch autonomously.
 seat: writer
-source: /Users/ryan/.config/opencode/skills/bmad-build-auto/SKILL.md
 family: BMAD-METHOD (bmad-code-org/BMAD-METHOD)
 license: MIT + trademark notice
 verdict: LIC-02 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2

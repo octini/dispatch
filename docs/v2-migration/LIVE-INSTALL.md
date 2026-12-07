@@ -5,11 +5,11 @@ adapter. Approved 2026-11-17. No changes to the V1/TGO global install.
 
 ## Current daily root — 2.4.4 (dispatch-90x, 2026-12-04)
 
-- Daily root: `/Users/ryan/opencode/dispatch-live-244` (pinned opencode
+- Daily root: `$HOME/opencode/dispatch-live-244` (pinned opencode
   2.4.4, service port 49378). The `~/.local/bin/dispatch-live` shim now
   points at the 2.4.4 wrapper; `dispatch-live --version` prints
   `opencode v2.4.4`.
-- Rollback: `/Users/ryan/opencode/dispatch-live` (2.3.0, port 49377)
+- Rollback: `$HOME/opencode/dispatch-live` (2.3.0, port 49377)
   is untouched — directory and service state unchanged. The rest of this
   file below documents that 2.3.0 install as installed.
 
@@ -45,29 +45,29 @@ since boot.
 
 ## Paths
 
-- Live root: `/Users/ryan/opencode/dispatch-live`
-- Wrapper: `/Users/ryan/opencode/dispatch-live/bin/dispatch-live`
+- Live root: `$HOME/opencode/dispatch-live`
+- Wrapper: `$HOME/opencode/dispatch-live/bin/dispatch-live`
 - PATH shim (pre-existing symlink, untouched): `~/.local/bin/dispatch-live`
-- Host binary: `/Users/ryan/opencode/dispatch-live/artifacts/cli-darwin-arm64-2.3.0/bin/opencode`
-- Deps: `/Users/ryan/opencode/dispatch-live/deps/dispatch-dist` (44 files,
+- Host binary: `$HOME/opencode/dispatch-live/artifacts/cli-darwin-arm64-2.3.0/bin/opencode`
+- Deps: `$HOME/opencode/dispatch-live/deps/dispatch-dist` (44 files,
   `diff -r` identical to `dispatch/dist/v2` at install time) plus the
   dist-root closure at `deps/` (see Deploy),
   `deps/dispatch-adapter`, `deps/node_modules`
-- Config: `/Users/ryan/opencode/dispatch-live/config/opencode.json`
+- Config: `$HOME/opencode/dispatch-live/config/opencode.json`
   (agents merged: dispatcher default, writer, seeker, expert)
-- Service config: `/Users/ryan/opencode/dispatch-live/config/service.json`
+- Service config: `$HOME/opencode/dispatch-live/config/service.json`
   (port 49377 + managed-service password)
 - Data/cache/state/tmp: all under the live root (`data/`, `cache/`,
-  `state/`, `tmp/`); `debug paths` confirms, HOME stays `/Users/ryan`
-- Ownership: `/Users/ryan/opencode/dispatch-live/OWNERSHIP.marker`
-  (uid 501 ryan, host-pin 2.3.0, service-port 49377)
+  `state/`, `tmp/`); `debug paths` confirms, HOME stays `$HOME`
+- Ownership: `$HOME/opencode/dispatch-live/OWNERSHIP.marker`
+  (uid <uid> <user>, host-pin 2.3.0, service-port 49377)
 
-## Deploy (dispatch-8zr, two targets, no manual closure step)
+## Deploy (dispatch-8zr + dispatch-92j, four targets, no manual closure step)
 
 `npm run build` output is deploy-complete: `tsc` emits the V2 bundle at
 `dist/v2/` and the session-bootstrap closure at the dist root, and the
 `postbuild` check (`scripts/check-dist-closure.mjs`) fails the build if any
-closure file is missing. Deploy copies three targets (paths below use the
+closure file is missing. Deploy copies four targets (paths below use the
 2.4.4 root; the 2.3.0 rollback root is untouched). `dist/` = the repo
 checkout; `deps/` = the live root's deps dir — no single cwd satisfies
 the cp/diff commands below, so path both sides explicitly (e.g. checkout
@@ -92,6 +92,9 @@ cp -f dist/eyes/*.js deps/eyes/
 # artifact-root skills/ tree the real-body loader reads)
 mkdir -p deps/skills
 cp -rf skills/. deps/skills/
+# Target 4 — adapter bridge (dispatch-92j: the adapter is repo-sourced;
+# the live-root copies are deploys, never edited in place)
+cp -f adapter/index.js deps/dispatch-adapter/index.js
 ```
 
 Target 3 is deploy-time, not build-time (Stage B decision, F6-PD-04
@@ -108,6 +111,7 @@ diff -rq dist/seats deps/seats --exclude='*.d.ts'       # .js identical (.d.ts n
 diff -q dist/bootstrap/index.js deps/bootstrap/index.js
 diff -rq dist/eyes deps/eyes --exclude='*.d.ts'         # .js identical (.d.ts not deployed)
 diff -r skills deps/skills  # identical
+diff adapter/index.js deps/dispatch-adapter/index.js  # identical (the fourth target)
 node --check deps/dispatch-adapter/index.js             # syntax-only, resolves no imports — the diff checks above catch skipped/missing copies
 ```
 
@@ -178,11 +182,11 @@ under the live root, inherits real HOME (no override), and exports the
 inline plugin guard `OPENCODE_CONFIG_CONTENT`
 (`{"plugins":["-*","opencode.*","dispatch","aft-opencode","opencode-magic-context"]}`),
 which neutralizes the legacy V1 ancestor (`~/.opencode/opencode.json`,
-plugin `trans-genderian-orchestra`) without editing it. Then it execs
+plugin `<legacy-plugin>`) without editing it. Then it execs
 the pinned 2.3.0 binary.
 
 ```sh
-dispatch-live --version   # opencode v2.3.0
+dispatch-live --version   # opencode v2.3.0 (2.3.0-era example; the current 2.4.4 daily root prints opencode v2.4.4 — see the Current daily root block above)
 dispatch-live debug paths
 dispatch-live debug config
 dispatch-live debug agents
@@ -207,7 +211,7 @@ model picker or `dispatch-live run --model <id> ...`.
 
 ## Project scope
 
-Adapter `workspaceRoot` = `/Users/ryan/opencode`. Beads work runs
+Adapter `workspaceRoot` = `$HOME/opencode`. Beads work runs
 through `bd` against that scope. Do not run V1/TGO and this live
 install concurrently on the same project — one writer at a time.
 
@@ -240,13 +244,13 @@ idempotent; subagent children (parentID present) never bootstrap.
   `bootstrap.disclose`/`skipped`/`failed` carry a message only — never
   file contents).
 
-## Service (port 49377)
+## Service (port 49377; 2.3.0-era example — the current 2.4.4 daily root uses port 49378)
 
 ```sh
 dispatch-live service set port 49377
 dispatch-live service start     # http://127.0.0.1:49377
-dispatch-live api plugin.list   # expect 97 total / 0 failed, dispatch active
-dispatch-live debug agents      # expect 16, dispatcher default, build absent
+dispatch-live api plugin.list   # expect 97 total / 0 failed, dispatch active (2.3.0-era example; the current 2.4.4 root expects 106 total / 0 failed — see the 2.4.4 notes above)
+dispatch-live debug agents      # expect 16, dispatcher default, build absent (2.3.0-era example)
 dispatch-live service stop      # 49377 closed
 ```
 
@@ -257,15 +261,15 @@ in `tmp/dispatch-live.jsonl`; service stopped, port closed after check.
 
 ## Logs
 
-- Adapter log: `/Users/ryan/opencode/dispatch-live/tmp/dispatch-live.jsonl`
-- Host log: `/Users/ryan/opencode/dispatch-live/data/opencode/log`
-- Host db: `/Users/ryan/opencode/dispatch-live/data/opencode.db`
+- Adapter log: `$HOME/opencode/dispatch-live/tmp/dispatch-live.jsonl`
+- Host log: `$HOME/opencode/dispatch-live/data/opencode/log`
+- Host db: `$HOME/opencode/dispatch-live/data/opencode.db`
 
-## Rollback
+## Rollback (2.3.0-era targets; the current daily root is `$HOME/opencode/dispatch-live-244` — see the Current daily root block above)
 
 1. `dispatch-live service stop`
 2. Remove the PATH shim: `rm -f ~/.local/bin/dispatch-live`
-3. Delete the root: `rm -rf /Users/ryan/opencode/dispatch-live`
+3. Delete the root: `rm -rf $HOME/opencode/dispatch-live`
 4. Nothing else changes: no global config was edited, V1/TGO untouched.
 
 ## Open items

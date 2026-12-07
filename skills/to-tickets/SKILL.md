@@ -2,7 +2,6 @@
 name: to-tickets
 description: Break a plan, spec, or the current conversation into a set of tracer-bullet tickets, each declaring its blocking edges, published to the beads tracker.
 seat: dispatcher
-source: /Users/ryan/.config/opencode/skills/to-tickets/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)

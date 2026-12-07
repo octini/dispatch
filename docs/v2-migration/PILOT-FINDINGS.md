@@ -74,7 +74,7 @@ Mechanism: config-level `agents` + `default_agent`, GENERATED from
   unknown-seat throw).
 - Pilot activation (pilot root only, NOT repo source):
   merged the generator output into
-  `/Users/ryan/opencode/dispatch-pilot/config/opencode.json`
+  `$HOME/opencode/dispatch-pilot/config/opencode.json`
   (`default_agent` + `agents`), then `pilot-opencode service restart`.
 - Follow-up (NOT this ticket): F9 installer wiring so setup writes the
   generated config on `step4-agents` (product install path).
@@ -95,6 +95,6 @@ Mechanism: config-level `agents` + `default_agent`, GENERATED from
   `default_agent: dispatcher`, `agents: [build, dispatcher, expert,
   seeker, writer]`.
 - TUI check for the user (not run by agent): source
-  `/Users/ryan/opencode/dispatch-pilot/pilot-env.sh`, cd
+  `$HOME/opencode/dispatch-pilot/pilot-env.sh`, cd
   `workspace/pilot-ledger`, run `pilot-opencode`, open the agent selector —
   expect `dispatcher` (default) alongside `plan`; `build` stays unlisted.

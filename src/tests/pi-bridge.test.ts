@@ -433,7 +433,7 @@ describe("F18 tracker statusline (tgo-88fa step 3)", () => {
 describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
   const cwd = repoWithStore();
   const LIST = JSON.stringify([
-    { id: "a", title: "Alpha", status: "open", priority: 1, assignee: "ryangking", created_at: "2026-09-30T20:00:00Z", dependencies: [{ depends_on_id: "c" }] },
+    { id: "a", title: "Alpha", status: "open", priority: 1, assignee: "testuser", created_at: "2026-09-30T20:00:00Z", dependencies: [{ depends_on_id: "c" }] },
     { id: "b", title: "Beta", status: "blocked", priority: 3, created_at: "2026-09-30T22:00:00Z", dependencies: [] },
     { id: "c", title: "Gamma", status: "open", priority: 2, created_at: "2026-09-30T21:00:00Z", dependencies: [] },
   ]);
@@ -451,7 +451,7 @@ describe("F18 on-demand board tool dispatch_board (tgo-1y7u)", () => {
     assert.match(text, /open \(3\)/);
     assert.match(text, /ready \(1\)/);
     assert.match(text, /blocked \(2\)/);
-    assert.match(text, /a - Alpha · open · ryangking · 1 · deps: \[c\]/);
+    assert.match(text, /a - Alpha · open · testuser · 1 · deps: \[c\]/);
     assert.match(text, /current: none \(zero current tasks/);
     assert.match(text, /dep chains bounded at depth 3/);
     assert.match(text, /updated just now/);

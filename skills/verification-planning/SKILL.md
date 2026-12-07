@@ -2,7 +2,6 @@
 name: verification-planning
 description: Plan an evidence path before non-trivial coding work — a project-specific route from the claim being made to evidence that can establish, limit, or refute it. Use before implementing a feature, bug fix, refactor, cross-system change, or high-confidence behavior change.
 seat: dispatcher
-source: /Users/ryan/.config/opencode/skills/verification-planning/SKILL.md
 family: mattpocock/skills
 license: MIT
 verdict: LIC-01 VERIFIED-PERMISSIVE per docs/PIN-RECORD.md section 2 (P8-03 path)
