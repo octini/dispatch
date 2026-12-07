@@ -87,9 +87,46 @@ describe("FLOW F17-VL-04/05: bounded consult, structured return, no verdict weig
     );
   });
 
-  it("return without refs or provenance is refused", () => {
+  it("return without refs is refused; a missing provenance falls back to the refs (Stage C+2)", () => {
     assert.throws(() => assertConsultReturn({ description: "x", imageRefs: [], provenance: { ...STAMP } }), /no image references/);
-    assert.throws(() => assertConsultReturn({ description: "x", imageRefs: ["a.png"] }), /no provenance/);
+    assert.doesNotThrow(() =>
+      assertConsultReturn({ description: "x", imageRefs: ["a.png"] }),
+    );
+  });
+
+  it("Stage C+2: the string/absent provenance falls back to the imageRefs (the images claim is the evidence)", () => {
+    assert.doesNotThrow(() =>
+      assertConsultReturn({ description: "x", imageRefs: ["a.png"], provenance: "seeker visual read of a.png" }),
+    );
+  });
+
+  it("Stage C+2: the never-fabricate boundary — no images claim, no record", () => {
+    assert.throws(
+      () => assertConsultReturn({ description: "x", imageRefs: [], provenance: "seeker visual read" }),
+      /no image references/,
+    );
+    assert.throws(
+      () => assertConsultReturn({ description: "x", imageRefs: [] }),
+      /no image references/,
+    );
+  });
+
+  it("Stage C+1: an images-only provenance validates (seat/when are plugin-stamped, not model-supplied)", () => {
+    assert.doesNotThrow(() =>
+      assertConsultReturn({ description: "a login form", imageRefs: ["a.png"], provenance: { images: ["a.png"] } }),
+    );
+    assert.doesNotThrow(() => assertProvenance({ images: ["a.png"] }));
+    // A wrong-but-present seat/when never fails validation — the plugin
+    // overwrites both authoritatively at completion.
+    assert.doesNotThrow(() =>
+      assertConsultReturn({ description: "x", imageRefs: ["a.png"], provenance: { images: ["a.png"], seat: "writer", when: "" } }),
+    );
+  });
+
+  it("Stage C+1: an images-less or missing provenance is still refused", () => {
+    assert.throws(() => assertProvenance({ images: [] }), /names no images/);
+    assert.throws(() => assertProvenance({ seat: "seeker", when: "t" }), /names no images/);
+    assert.throws(() => assertProvenance(null), /no provenance/);
   });
 
   it("consult carries no verdict weight; direct read consumes no invocation", () => {

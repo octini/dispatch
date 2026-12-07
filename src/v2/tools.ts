@@ -36,6 +36,15 @@ import {
 import { validateClaimFindingsSection } from "./claims-detector.js";
 import { type VisionRegistry } from "./vision-registry.js";
 import {
+  extractVisionImagePaths,
+  isVisionMimicEnvelope,
+  parkVisionBranch,
+  resolveVisionRuntime,
+  visionConsultDelegationDraft,
+  type VisionConsultGate,
+} from "./vision-flow.js";
+import { NO_EYES_DISCLOSURE } from "./vision.js";
+import {
   type AuthorizationProvenance,
   type AutoParkInput,
   type ClassVerdict,
@@ -238,6 +247,13 @@ export interface DispatchToolServices {
    * downstream reference for stamped descriptions, disputes, and
    * re-reads. Absent every vision op refuses (VISION-UNBOUND). */
   readonly vision?: VisionRegistry | undefined;
+  /** Live consult gate (F17-VL-10, accumulated review): the composition
+   * the delegate tool's consult paths gate on — the merged flags
+   * table, the preset's dispatcher capability, and the serving seeker
+   * model (computed once per setup from the same sources as the
+   * vision.pin derivation). Absent the tool refuses + parks every
+   * consult (fail-closed: no known eyes). */
+  readonly visionConsultGate?: VisionConsultGate | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -373,6 +389,20 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     specRevision: { type: "string" },
     returnContract: { type: "string" },
     issuedAt: { type: "string" },
+    // dispatch-9hw live legs (F17-VL-04): the optional consult block —
+    // image paths + ask from which the tool constructs the marked Seeker
+    // consult (the brief carries the marker + structured-return
+    // instruction, the returnContract carries the consult contract, the
+    // artifacts carry the image paths). Seat must be seeker; never
+    // composes with backup/repair carriers. Host-enforced where the host
+    // enforces schemas; the tool re-validates strictly.
+    consult: {
+      type: "object",
+      properties: {
+        imagePaths: { type: "array", items: { type: "string" } },
+        ask: { type: "string" },
+      },
+    },
     // dispatch-cy0 piece 1 (F7-MP-04/05/06): optional backup carrier —
     // dispatches the ONE named backup from the preset table as a FRESH
     // intent with a logged notice. Host-enforced where the host enforces
@@ -656,18 +686,19 @@ function delegateTool(
     readonly preset?: ModelPresetId | undefined;
     readonly notices?: BackupNoticeLog | undefined;
   },
+  gate?: VisionConsultGate | undefined,
 ): DispatchToolDefinition {
   const backupPreset = backup?.preset ?? "personal";
   const backupNotices = backup?.notices;
   return {
     name: "delegate",
-    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start every child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY). Optional repair:{taskId, kind:task|integration, findingId?} spends one repair cycle from the task or integration budget (the cycle derives from the used count); an exhausted budget refuses the delegation (DELEG-REPAIR-EXHAUSTED). Optional backup:{forSeat, trigger:unavailability|bounded-retry-failure|user-declaration, priorDelegationId?, userDeclaration?} (F7-MP-04/05/06) dispatches the ONE named backup from the preset table as a FRESH intent with a logged notice before registration, parks the affected branch until the backup registration owns it, and charges the per-task crash budget; at the max the branch escalates. Backup + repair never compose.",
+    description: "Delegate a task envelope to a Dispatch seat. Delegation is two-step: call dispatch_delegate FIRST; it returns promptPrefix. Start every child subagent prompt with that exact prefix verbatim; a subagent call without the delegation token is refused (DELEG-NO-IDENTITY). Optional repair:{taskId, kind:task|integration, findingId?} spends one repair cycle from the task or integration budget (the cycle derives from the used count); an exhausted budget refuses the delegation (DELEG-REPAIR-EXHAUSTED). Optional backup:{forSeat, trigger:unavailability|bounded-retry-failure|user-declaration, priorDelegationId?, userDeclaration?} (F7-MP-04/05/06) dispatches the ONE named backup from the preset table as a FRESH intent with a logged notice before registration, parks the affected branch until the backup registration owns it, and charges the per-task crash budget; at the max the branch escalates. Backup + repair never compose. VISION CONSULT (F17-VL-04) — to ask the seeker about images, pass seat:seeker with consult:{imagePaths, ask}. The tool builds the marked brief (observe + report + structured-return instruction), sets returnContract to the consult contract, and carries the image paths as artifacts; the consult routes to the seeker only (the multimodal Dispatcher reads directly — never use consult with another seat, and never hand-roll the marker into taskContent). The seeker reads the images and must return the structured JSON block {description, imageRefs, provenance}; the description is evidence-only, never ground truth. When the seeker reports, complete the delegation passing its report in dispatch_complete report. Consult never composes with backup/repair.", 
     input: ENVELOPE_SCHEMA,
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {
       const denied = callerRefused(context);
       if (denied !== undefined) return denied;
-      const envelope = delegationEnvelopeFromInput(input);
+      let envelope = delegationEnvelopeFromInput(input);
       const errors = validateEnvelope(envelope);
       if (errors.length > 0) {
         return result({ registered: false, reason: "DELEG-BAD-ENVELOPE", errors });
@@ -675,6 +706,42 @@ function delegateTool(
       if (!isSeatId(input["seat"])) {
         return result({ registered: false, reason: "DELEG-BAD-SEAT" });
       }
+      // VL-10 runtime gate (dispatch-9hw accumulated review): a consult
+      // needs a vision-capable seat AT CONSULT TIME — the same runtime
+      // availability the synthetic path checks (serving seeker model
+      // through the merged flags). No known eyes (or an unconfigured
+      // gate) refuses with the VL-10 disclosure and parks the branch
+      // per VL-10 (text-only work continues). Well-formed consults only:
+      // malformed input refuses above without parking.
+      const refuseNoEyesConsult = (): DispatchToolResult | undefined => {
+        if (
+          gate !== undefined &&
+          resolveVisionRuntime({
+            dispatcherCapable: gate.dispatcherCapable,
+            seekerModel: gate.seekerModel,
+            flags: gate.flags,
+          }).availability === "proceed"
+        ) {
+          return undefined;
+        }
+        const branch = `seeker/${envelope.taskId}`;
+        const at = new Date().toISOString();
+        const parked = parkVisionBranch(sdd, {
+          id: `vision-no-eyes-${branch}`,
+          branch,
+          reason: NO_EYES_DISCLOSURE,
+          at,
+          parkPoint: "vision-no-eyes",
+        });
+        return result({
+          registered: false,
+          reason: "DELEG-NO-EYES",
+          delegationId: envelope.delegationId,
+          disclosure: NO_EYES_DISCLOSURE,
+          parked: parked.parked,
+          parkId: parked.parkId,
+        });
+      };
       // G4(a): the approved-lookups carrier is validated here — a present
       // but non-string-array value refuses (never a silent fall-through to
       // an unapproved envelope); absence reads as no task-scoped approval.
@@ -696,6 +763,66 @@ function delegateTool(
           delegationId: envelope.delegationId,
         });
       }
+      // F17-VL-04 consult block (dispatch-9hw live legs): the tool
+      // constructs the CONSULT delegation — the marked brief, the
+      // consult returnContract, the image paths as artifacts — so the
+      // live dispatcher reaches the vision flow through the tool
+      // schema, not free text. The consult routes to the seeker only
+      // (the multimodal Dispatcher reads directly); a present-but-
+      // malformed block refuses, never a silent plain dispatch.
+      const consultRaw = input["consult"];
+      const consultInput = recordField(input, "consult");
+      if (consultRaw !== undefined && consultInput === undefined) {
+        return result({
+          registered: false,
+          reason: "DELEG-BAD-REQUEST",
+          delegationId: envelope.delegationId,
+        });
+      }
+      if (consultInput !== undefined) {
+        if (backupInput !== undefined || input["repair"] !== undefined) {
+          return result({
+            registered: false,
+            reason: "DELEG-CONSULT-BAD-REQUEST",
+            delegationId: envelope.delegationId,
+          });
+        }
+        if (envelope.seat !== "seeker") {
+          return result({
+            registered: false,
+            reason: "DELEG-CONSULT-SEAT-MISMATCH",
+            delegationId: envelope.delegationId,
+          });
+        }
+        const rawPaths: unknown = consultInput["imagePaths"];
+        const imagePaths = Array.isArray(rawPaths)
+          ? rawPaths.filter((p): p is string => typeof p === "string" && p.length > 0)
+          : [];
+        if (!Array.isArray(rawPaths) || imagePaths.length !== rawPaths.length || imagePaths.length === 0) {
+          return result({
+            registered: false,
+            reason: "DELEG-CONSULT-NO-IMAGES",
+            delegationId: envelope.delegationId,
+          });
+        }
+        const ask: unknown = consultInput["ask"];
+        if (typeof ask !== "string" || ask.trim().length === 0) {
+          return result({
+            registered: false,
+            reason: "DELEG-CONSULT-NO-ASK",
+            delegationId: envelope.delegationId,
+          });
+        }
+        const noEyesBlock = refuseNoEyesConsult();
+        if (noEyesBlock !== undefined) return noEyesBlock;
+        const draft = visionConsultDelegationDraft(imagePaths, ask);
+        envelope = {
+          ...envelope,
+          taskContent: draft.taskContent,
+          artifacts: [...draft.artifacts],
+          returnContract: draft.returnContract,
+        };
+      }
       if (backupInput !== undefined) {
         return executeBackupDelegate(
           delegation,
@@ -707,6 +834,54 @@ function delegateTool(
           input,
           context,
         );
+      }
+      // F17-VL-04 mimic upgrade (dispatch-9hw live emission stall): the
+      // dispatcher model free-texts the consult protocol (marker prose,
+      // invented shapes) instead of emitting the consult object. A
+      // seeker envelope carrying the marker WITHOUT the consult contract
+      // is recognized and upgraded to a proper consult here — the only
+      // site where the envelope is still malleable (the backup path
+      // above owns its envelope and is never upgraded). The image paths
+      // extract from the brief; the brief is preserved verbatim as the
+      // ask; the draft regenerates the proper marked brief (teaching the
+      // exact return shape). No paths detectable → proceed plain with
+      // the incomplete disclosure (never fabricate paths).
+      let consultNote:
+        | { upgraded: true; detectedPaths: string[]; askLength: number }
+        | { upgraded: false; reason: string; disclosure: string }
+        | undefined;
+      if (
+        isVisionMimicEnvelope({
+          seat: envelope.seat,
+          taskContent: envelope.taskContent,
+          returnContract: envelope.returnContract,
+        })
+      ) {
+        const askText = envelope.taskContent;
+        const detectedPaths = extractVisionImagePaths(askText);
+        if (detectedPaths.length > 0) {
+          const noEyesMimic = refuseNoEyesConsult();
+          if (noEyesMimic !== undefined) return noEyesMimic;
+          const draft = visionConsultDelegationDraft(detectedPaths, askText);
+          envelope = {
+            ...envelope,
+            taskContent: draft.taskContent,
+            artifacts: [...draft.artifacts],
+            returnContract: draft.returnContract,
+          };
+          consultNote = {
+            upgraded: true,
+            detectedPaths: [...detectedPaths],
+            askLength: askText.length,
+          };
+        } else {
+          consultNote = {
+            upgraded: false,
+            reason: "VISION-CONSULT-NO-PATHS",
+            disclosure:
+              "consult intent recognized (marker without the consult block) but no image paths detectable — proceeding as a plain delegation; never fabricated (F17-VL-04)",
+          };
+        }
       }
       // Park gate (F3-SD-04, Stage B): a parked branch refuses new
       // delegations; independent branches proceed.
@@ -804,6 +979,7 @@ function delegateTool(
         promptPrefix: delegationPromptPrefix(envelope.delegationId, envelope.seat),
         seat: envelope.seat,
         ...(repairSpent === undefined ? {} : { repair: repairSpent }),
+        ...(consultNote === undefined ? {} : { consult: consultNote }),
       });
     },
   };
@@ -849,11 +1025,15 @@ function statusTool(delegation: DelegationRegistry | undefined): DispatchToolDef
 function completeTool(delegation: DelegationRegistry | undefined): DispatchToolDefinition {
   return {
     name: "complete",
-    description: "Mark a delegation intent completed after the final report (dispatcher checkpoint).",
+    description:
+      "Mark a delegation intent completed after the final report (dispatcher checkpoint). " +
+      "Optional report: the specialist's report text — for a vision consult (F17-VL-04) carry the seeker's report verbatim here; " +
+      "the return flow validates, stamps, and records it (a missing report discloses, never fabricates; a non-consult report is ignored). " +
+      "Pending/active become completed; terminal and unknown ids refuse.",
     input: {
       type: "object",
       required: ["delegationId"],
-      properties: { delegationId: { type: "string" } },
+      properties: { delegationId: { type: "string" }, report: { type: "string" } },
     },
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {
@@ -2790,13 +2970,18 @@ export function registerDispatchTools(
   services?: DispatchToolServices,
 ): string[] {
   const defs: DispatchToolDefinition[] = [
-    delegateTool(services?.delegation, services?.sdd, {
-      // Piece-2 review rider b: the adapter-owned preset is validated at
-      // the binding — a malformed value reads as the personal default
-      // (the setup logs the downgrade warning once).
-      preset: resolveModelPreset(services?.modelPreset),
-      notices: services?.backupNotices,
-    }),
+    delegateTool(
+      services?.delegation,
+      services?.sdd,
+      {
+        // Piece-2 review rider b: the adapter-owned preset is validated at
+        // the binding — a malformed value reads as the personal default
+        // (the setup logs the downgrade warning once).
+        preset: resolveModelPreset(services?.modelPreset),
+        notices: services?.backupNotices,
+      },
+      services?.visionConsultGate,
+    ),
     statusTool(services?.delegation),
     completeTool(services?.delegation),
     approveTool(services?.grants),

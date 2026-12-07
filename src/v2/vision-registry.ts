@@ -175,6 +175,11 @@ export class VisionRegistry {
             images: [...input.stamped.provenance.images],
             seat: input.stamped.provenance.seat,
             when: input.stamped.provenance.when,
+            // The fallback note travels on the stamped provenance
+            // (Stage C+2 disclosure): absent on the direct object path.
+            ...(input.stamped.provenance.note === undefined
+              ? {}
+              : { note: input.stamped.provenance.note }),
           },
         },
         standing: DESCRIPTION_STANDING,

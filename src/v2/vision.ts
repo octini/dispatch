@@ -86,17 +86,43 @@ export function buildSeekerConsult(images: readonly string[], brief: string): Se
 
 export interface VisionProvenance {
   readonly images: readonly string[];
-  readonly seat: EyesSeat;
-  readonly when: string;
+  /** Plugin-stamped (forced at completion): the seeker's block need not
+   * carry the seat — the stamp's authority is the plugin's (the forced
+   * seat), the seeker's claim is the images list (Stage C+1
+   * compliance-burden reduction: demanding the seat from the model was
+   * asking for duplication it fumbles). */
+  readonly seat?: EyesSeat | undefined;
+  /** Plugin-stamped (forced at completion): the seeker's block need not
+   * carry the time — same authority split as the seat. */
+  readonly when?: string | undefined;
+  /** The seeker's verbatim prose when it declines the object shape (the
+   * Stage C+2 fallback disclosure): evidence that the images claim was
+   * normalized, never invented — the note travels on the stamped
+   * record. Absent when the block carried the object shape. */
+  readonly note?: string | undefined;
 }
+
+/** The seeker's provenance claim: the object shape (direct), a prose
+ * string, or absent (both fallback forms — Stage C+2 deliberate spec
+ * change). The string/absent forms are NOT fabrication: the images
+ * claim (imageRefs, the seeker's own list) is the evidence, the string
+ * rides as a note, and the plugin forces seat/when authoritatively. */
+export type ConsultProvenanceClaim = VisionProvenance | string | undefined;
 
 export interface ConsultReturn {
   readonly description: string;
   readonly imageRefs: readonly string[];
-  readonly provenance: VisionProvenance;
+  readonly provenance: ConsultProvenanceClaim;
 }
 
-/** A consult return without refs or provenance is refused. */
+/** A consult return validates on the description plus the images claim
+ * (imageRefs, non-empty). The provenance rides three ways: the object
+ * shape (validated for its images list), a prose string, or absent —
+ * the string/absent forms are the documented fallback (Stage C+2
+ * decision): the images claim IS the evidence and normalizes to the
+ * stamped provenance with the string as a note (disclosed, never
+ * silent). No images claim (empty/missing imageRefs) refuses — the
+ * fallback cannot invent one (the never-fabricate boundary). */
 export function assertConsultReturn(candidate: unknown): asserts candidate is ConsultReturn {
   const record = candidate as Record<string, unknown>;
   if (typeof candidate !== "object" || candidate === null) {
@@ -108,10 +134,17 @@ export function assertConsultReturn(candidate: unknown): asserts candidate is Co
   if (!Array.isArray(record["imageRefs"]) || (record["imageRefs"] as unknown[]).length === 0) {
     throw new Error("vision refused: consult return carries no image references (F17-VL-04)");
   }
-  assertProvenance(record["provenance"]);
+  const provenance = record["provenance"];
+  if (provenance !== undefined && typeof provenance !== "string") {
+    assertProvenance(provenance);
+  }
 }
 
-/** Provenance presence check shared by both paths (BR-02: direct read too). */
+/** Provenance presence check shared by both paths (BR-02: direct read too).
+ * The seeker's images list is the claim under check; the seat and time
+ * are plugin-stamped at completion (forced, never taken from the block),
+ * so the block carries them only optionally — and a wrong-but-present
+ * seat/when never fails validation (the plugin overwrites). */
 export function assertProvenance(candidate: unknown): asserts candidate is VisionProvenance {
   const record = candidate as Record<string, unknown>;
   if (typeof candidate !== "object" || candidate === null) {
@@ -119,12 +152,6 @@ export function assertProvenance(candidate: unknown): asserts candidate is Visio
   }
   if (!Array.isArray(record["images"]) || (record["images"] as unknown[]).length === 0) {
     throw new Error("vision refused: provenance names no images (F17-VL-06)");
-  }
-  if (record["seat"] !== "dispatcher" && record["seat"] !== "seeker") {
-    throw new Error("vision refused: provenance names no eyes seat (F17-VL-06)");
-  }
-  if (typeof record["when"] !== "string" || (record["when"] as string).trim() === "") {
-    throw new Error("vision refused: provenance carries no time (F17-VL-06)");
   }
 }
 

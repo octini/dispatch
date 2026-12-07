@@ -355,7 +355,10 @@ const SEAT_BRIEF: Readonly<Record<SeatId, string>> = {
     "with validated delegation envelopes; routes consequential uncertainty " +
     "and blocked work to expert; never overrules unresolved blocking findings. " +
     "Delegation is two-step: call dispatch_delegate first and start every " +
-    "child prompt with the returned promptPrefix verbatim.",
+    "child prompt with the returned promptPrefix verbatim. To ask the seeker " +
+    "about an image, use the delegate tool's consult block (imagePaths + " +
+    "ask). The seeker returns the structured block; the description is " +
+    "evidence-only, never ground truth.",
   writer:
     "Sole agent editing project artifacts; applies Dispatcher-authored specs " +
     "without changing intent; works only in approved scope; never delegates; " +

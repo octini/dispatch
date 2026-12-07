@@ -291,7 +291,7 @@ describe("STAGE C record: skills.budget setup line (F8-PS-09)", () => {
     const h = await setupWithPointer("dispatch-spec rev stage-c");
     const records = h.data("skills.budget");
     assert.equal(records.length, 1, "exactly one setup record, never per-request");
-    assert.deepEqual(records[0]?.["seatCores"], { dispatcher: 320, writer: 285, seeker: 378, expert: 276 });
+    assert.deepEqual(records[0]?.["seatCores"], { dispatcher: 349, writer: 285, seeker: 378, expert: 276 });
     assert.equal(records[0]?.["exposureBound"], 2000);
     assert.equal(records[0]?.["warnThreshold"], 0.75);
     assert.equal(records[0]?.["warnTokens"], 1500);

@@ -29,9 +29,11 @@ import {
   stampDescription,
   treatImageTextAsEvidence,
   NO_EYES_DISCLOSURE,
+  type ConsultProvenanceClaim,
   type StampedDescription,
   type VisionFailure,
   type VisionPark,
+  type VisionProvenance,
 } from "./vision.js";
 import {
   visionCapableForAssignment,
@@ -51,15 +53,22 @@ export const VISION_CONSULT_MARKER = "[VISION-CONSULT F17-VL-04]" as const;
 
 // The structured-return instruction the brief carries: the seeker's
 // report MUST carry the JSON block below. A report without it is
-// malformed — disclosed, never fabricated (VL-08).
+// malformed — disclosed, never fabricated (VL-08). The instruction
+// teaches by copy: a LITERAL fenced example of the exact JSON to emit
+// (the few-shot pattern — far more reliable for shape compliance than
+// instruction alone). The example asks only for what the seeker knows
+// (the description + the paths it read); the seat and time are NOT
+// demanded — the plugin stamps those authoritatively at completion
+// (Stage C+1 compliance-burden reduction). The example costs ~100
+// tokens of envelope content (never prompt-core).
 export const VISION_STRUCTURED_RETURN_INSTRUCTION =
-  'Return a single structured block as JSON: {"description": string, "imageRefs": string[], "provenance": {"images": string[], "seat": "seeker", "when": string}} (F17-VL-04). The block is required; a report without it is malformed, never fabricated.' as const;
+  'Return a single structured block as JSON: {"description": string, "imageRefs": string[], "provenance": {"images": string[]}} (F17-VL-04). The block is required; a report without it is malformed, never fabricated. Return EXACTLY this JSON shape (a fenced block):\n```json\n{"description": "<what you observe in the image(s)>", "imageRefs": ["<the image paths you read>"], "provenance": {"images": ["<the same image paths>"]}}\n``` The provenance MUST be an object ({"images": [...]}), never a sentence — WRONG: "provenance": "a visual read of the image" ✗.' as const;
 
 // The return contract the consult delegation carries (the envelope's
 // returnContract field): the same shape, named once so the brief and
 // the envelope cannot drift apart.
 export const VISION_CONSULT_RETURN_CONTRACT =
-  "structured JSON {description, imageRefs, provenance} per F17-VL-04; a return without refs or provenance is refused; a malformed return discloses, never fabricates" as const;
+  "structured JSON {description, imageRefs, provenance} per F17-VL-04; a return without refs is refused; a string/absent provenance derives from imageRefs with disclosure; a malformed return discloses, never fabricates" as const;
 
 /** A brief carries the consult marker (the delegation-complete gate). */
 export function isVisionConsultBrief(brief: unknown): boolean {
@@ -167,17 +176,29 @@ export interface VisionConsultCompletion {
   readonly model: string;
 }
 
-/** Validate a seeker's report and stamp the description (the
- * delegation-complete flow). The provenance stamps seat = seeker (the
- * eyes), when = completion time, images = the returned refs. The
- * consult id + model travel on the decision-log record (see
- * visionDescriptionRecordId); the kernel provenance shape carries
- * images/seat/when. Throws on malformed returns — the caller
+/** The completion detail: the stamped description plus whether the
+ * Stage C+2 fallback fired (a string/absent provenance normalized from
+ * the seeker's own imageRefs) and the note length for disclosure. */
+export interface VisionCompletionDetail {
+  readonly stamped: StampedDescription;
+  readonly derivedFromImageRefs: boolean;
+  readonly noteLength: number;
+}
+
+/** Validate a seeker's report, normalize the provenance, and stamp the
+ * description (the delegation-complete flow). The provenance stamps
+ * seat = seeker (the eyes), when = completion time. The images come
+ * from the block's object provenance when it names them, else from the
+ * block's own imageRefs (the fallback: the seeker's string/absent
+ * provenance carries no images of its own, so the images claim stands
+ * in — normalization, never fabrication — with the string as a note).
+ * The consult id + model travel on the decision-log record (see
+ * visionDescriptionRecordId). Throws on malformed returns — the caller
  * discloses, never fabricates. */
-export function completeVisionConsult(
+export function completeVisionConsultDetailed(
   report: string,
   completion: VisionConsultCompletion,
-): StampedDescription {
+): VisionCompletionDetail {
   if (completion.consultId.trim() === "") {
     throw new Error("vision refused: consult completion names no consult id (F17-VL-06)");
   }
@@ -186,13 +207,31 @@ export function completeVisionConsult(
   }
   const block = extractConsultBlock(report);
   assertConsultReturn(block);
-  const proven = (block as { provenance: { images: readonly string[] } }).provenance;
+  const proven: ConsultProvenanceClaim = block.provenance;
+  const derived = typeof proven !== "object" || proven === null;
+  // The object path's images are guaranteed non-empty by the assert;
+  // the fallback path reuses the block's own (asserted non-empty) refs.
+  // stampDescription re-checks images below (defense in depth).
+  const provenanceImages = derived ? [...block.imageRefs] : [...(proven as VisionProvenance).images];
+  const note = typeof proven === "string" && proven.length > 0 ? proven : undefined;
   void completion.model;
-  return stampDescription(
-    (block as { description: string }).description,
-    (block as { imageRefs: readonly string[] }).imageRefs,
-    { images: [...proven.images], seat: "seeker", when: completion.when },
-  );
+  const stamped = stampDescription(block.description, block.imageRefs, {
+    images: provenanceImages,
+    seat: "seeker",
+    when: completion.when,
+    ...(note === undefined ? {} : { note }),
+  });
+  return { stamped, derivedFromImageRefs: derived, noteLength: note?.length ?? 0 };
+}
+
+/** Validate a seeker's report and stamp the description (the
+ * delegation-complete flow). Thin wrapper over the detailed
+ * completion — existing callers keep the stamped description. */
+export function completeVisionConsult(
+  report: string,
+  completion: VisionConsultCompletion,
+): StampedDescription {
+  return completeVisionConsultDetailed(report, completion).stamped;
 }
 
 /** The decision-log record id for a stamped consult description. The
@@ -323,6 +362,23 @@ export function planVisionWork(input: PlanVisionWorkInput): PlannedVisionWork {
     artifacts: draft.artifacts,
     returnContract: draft.returnContract,
   };
+}
+
+/** The live consult gate (VL-10, accumulated review): the serving
+ * capability the delegate tool consults before registering a consult
+ * (block-built or upgraded). The merged flags table, the preset's
+ * dispatcher capability, and the SERVING seeker model. The seeker
+ * model is the STATIC preset assignment — no backup-substitution
+ * awareness here: backup substitution is VL-10's runtime concern per
+ * the recorded Stage-A scope note (setup pins per-preset, VL-10 owns
+ * runtime), and the runtime serving-model check at consult time is the
+ * live-truth surface. Computed once per setup from the same sources
+ * as the vision.pin derivation. Absent (an unconfigured tool surface)
+ * reads as no known eyes: the tool refuses + parks (fail-closed). */
+export interface VisionConsultGate {
+  readonly flags: Readonly<Record<string, VisionModelFlag>>;
+  readonly dispatcherCapable: boolean;
+  readonly seekerModel: string;
 }
 
 /** Derive the runtime seeker capability from the SERVING seeker model
@@ -553,4 +609,55 @@ export function visionReviewPosture(): {
     standing: surfaced.standing,
     grantsAuthority: surfaced.grantsAuthority,
   };
+}
+
+// ------------------------- MIMIC DETECTION + UPGRADE (VL-04, live legs) ---
+
+/** Visual-observation verbs (a DETECTION HEURISTIC, not a spec
+ * constant): the ask targets the image's CONTENT — what it shows —
+ * rather than the file's properties — that it exists. Whole-word
+ * stems with common inflections; bare `see` never matches inside
+ * `seeker`. File-property asks ("verify the file exists") lack these
+ * verbs and stay plain. */
+const VISION_OBSERVATION_PATTERN =
+  /\bwhat\b|\bsees?\b|\bseen\b|\bsaw\b|\blooks?\b|\bobserve\w*\b|\bdescrib\w*\b|\bcolou?rs?\b|\bshown?\b|\bshows?\b|\bshowing\b/i;
+
+/** A consult-mimicking hand-rolled delegation (the live emission stall),
+ * HYBRID detector (recorded decision): the upgrade fires when a SEEKER
+ * envelope without the consult contract carries (a) the EXACT marker
+ * string (the R1a precision arm for marker mimics) OR (b) an
+ * image-extension path AND a visual-observation verb (the content arm:
+ * per VL-07's own routing, an ask targeting an image's content IS
+ * vision work — upgrading it is the lane's routing, not a false
+ * positive). Block-built consults always carry the contract, so neither
+ * arm re-fires on them (no double upgrade). The residual file-property
+ * class ("verify the file exists") lacks the visual verbs and stays
+ * plain. */
+export function isVisionMimicEnvelope(params: {
+  readonly seat: unknown;
+  readonly taskContent: unknown;
+  readonly returnContract: unknown;
+}): boolean {
+  if (params.seat !== "seeker") return false;
+  if (typeof params.taskContent !== "string") return false;
+  if (params.returnContract === VISION_CONSULT_RETURN_CONTRACT) return false;
+  if (isVisionConsultBrief(params.taskContent)) return true;
+  return (
+    extractVisionImagePaths(params.taskContent).length > 0 &&
+    VISION_OBSERVATION_PATTERN.test(params.taskContent)
+  );
+}
+
+/** Extract image paths from free text (the mimic's brief): runs of path
+ * characters ending in a vision image extension (.png/.jpg/.jpeg/.gif/
+ * .webp, case-insensitive), dequoted and deduped in first-seen order.
+ * Best-effort: adjacent prose may ride along only as disclosed paths —
+ * the seeker reads what resolves, and the detection is logged. */
+export function extractVisionImagePaths(text: string): string[] {
+  if (typeof text !== "string" || text.length === 0) return [];
+  const raw = text.match(/[\w\-./~+\\]+?\.(?:png|jpg|jpeg|gif|webp)/gi) ?? [];
+  const cleaned = raw
+    .map((m) => m.replace(/^['"“‘`(<\[]+/, "").replace(/['"”’`)>\].,;:!?]+$/, ""))
+    .filter((p) => p.length > 0);
+  return [...new Set(cleaned)];
 }

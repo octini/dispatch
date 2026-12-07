@@ -13,6 +13,7 @@ import {
   checkVisionBinding,
   completeVisionConsult,
   buildVisionConsultBrief,
+  isVisionConsultIntent,
   visionBindingDisclosure,
   visionReviewPosture,
   VISION_CONSULT_RETURN_CONTRACT,
@@ -20,10 +21,13 @@ import {
 import { DESCRIPTION_STANDING } from "../v2/vision.js";
 import { VisionRegistry } from "../v2/vision-registry.js";
 import {
+  dispatchToolId,
   registerDispatchTools,
   type DispatchToolDefinition,
   type DispatchToolExecuteContext,
 } from "../v2/tools.js";
+import { resolveVisionModelFlags } from "../v2/vision-flags.js";
+import type { VisionConsultGate } from "../v2/vision-flow.js";
 import { DelegationRegistry } from "../v2/delegation.js";
 import { SddRegistry } from "../v2/sdd.js";
 import {
@@ -485,8 +489,10 @@ describe("dispatch-9hw STAGE C: the plugin wiring — registry write, binding, s
     };
   }
 
-  function call(h: Harness, input: Record<string, unknown>): void {
-    h.before({ tool: "test-tool", input });
+  function call(h: Harness, input: Record<string, unknown>, tool = "test-tool"): void {
+    // Dispatcher callers: dispatch_complete is dispatcher-only at the
+    // before-hook (like the live dispatcher completing its consult).
+    h.before({ tool, input, agent: "dispatcher" });
   }
 
   function consultIntent(h: Harness, delegationId: string, taskId: string, brief = buildVisionConsultBrief("the layout")): void {
@@ -524,6 +530,94 @@ describe("dispatch-9hw STAGE C: the plugin wiring — registry write, binding, s
     assert.equal(record.status, "current");
     assert.equal(record.taskId, "task-9");
     assert.ok(h.data("vision.snapshot").length >= 1);
+  });
+
+  it("Stage C+1 end-to-end: the upgraded brief with the example → an images-only return validates and records", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-ex", "task-ex");
+    call(h, {
+      visionConsultReturn: {
+        delegationId: "vis-ex",
+        report: JSON.stringify({
+          description: "a red square",
+          imageRefs: ["shot.png"],
+          provenance: { images: ["shot.png"] },
+        }),
+        consultId: "c-ex",
+        when: WHEN,
+      },
+    });
+    const returned = h.data("vision.consult.return");
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0]?.["recordId"], "vision-desc-c-ex");
+    assert.deepEqual(returned[0]?.["unboundRefs"], []);
+    const record = h.vision.getRecord("vision-desc-c-ex");
+    assert.ok(record !== undefined);
+    assert.equal(record.status, "current");
+    assert.equal(record.stamped.provenance.seat, "seeker");
+  });
+
+  it("Stage C+2: the string provenance derives from imageRefs with disclosure; the record keeps the note", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-str", "task-str");
+    const note = "seeker visual read of shot.png";
+    call(h, {
+      visionConsultReturn: {
+        delegationId: "vis-str",
+        report: JSON.stringify({ description: "a red square", imageRefs: ["shot.png"], provenance: note }),
+        consultId: "c-str",
+        when: WHEN,
+      },
+    });
+    const derived = h.data("vision.provenance.derived");
+    assert.equal(derived.length, 1);
+    assert.equal(derived[0]?.["source"], "imageRefs");
+    assert.equal(derived[0]?.["noteLength"], note.length);
+    const returned = h.data("vision.consult.return");
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0]?.["recordId"], "vision-desc-c-str");
+    assert.ok(h.data("vision.snapshot").length >= 1);
+    const record = h.vision.getRecord("vision-desc-c-str");
+    assert.deepEqual([...(record?.unboundRefs ?? [])], []);
+    assert.deepEqual([...(record?.stamped.provenance.images ?? [])], ["shot.png"]);
+    assert.equal(record?.stamped.provenance.note, note);
+  });
+
+  it("Stage C+2: an absent provenance derives without a note", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-abs", "task-abs");
+    call(h, {
+      visionConsultReturn: {
+        delegationId: "vis-abs",
+        report: JSON.stringify({ description: "a red square", imageRefs: ["shot.png"] }),
+        consultId: "c-abs",
+        when: WHEN,
+      },
+    });
+    const derived = h.data("vision.provenance.derived");
+    assert.equal(derived.length, 1);
+    assert.equal(derived[0]?.["noteLength"], 0);
+    assert.equal(h.data("vision.consult.return").length, 1);
+  });
+
+  it("the return log carries the resolved serving model when the envelope names none", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-serve", "task-serve");
+    call(h, {
+      visionConsultReturn: {
+        delegationId: "vis-serve",
+        report: block(),
+        consultId: "c-serve",
+        when: WHEN,
+      },
+    });
+    const returned = h.data("vision.consult.return");
+    assert.equal(returned.length, 1);
+    assert.equal(
+      returned[0]?.["model"],
+      "opencode-go/muse-spark-1.3-contributor#xhigh",
+      "the serving seeker model, not unknown (the envelope carries none on normal dispatches)",
+    );
   });
 
   it("a ref outside the draft discloses (provenance-noted) and records; authority unchanged", async () => {
@@ -582,6 +676,89 @@ describe("dispatch-9hw STAGE C: the plugin wiring — registry write, binding, s
     assert.equal(h.vision.getRecord("vision-desc-c1")?.stamped.description, "a login form");
   });
 
+  it("the live trigger: dispatch_complete carrying the report validates, stamps, and records", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-live", "task-live");
+    call(h, { delegationId: "vis-live", report: block("a red square") }, "dispatch_complete");
+    const returned = h.data("vision.consult.return");
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0]?.["recordId"], "vision-desc-vis-live", "consultId defaults to the delegation id");
+    assert.equal(returned[0]?.["description"], "a red square");
+    assert.deepEqual(returned[0]?.["unboundRefs"], []);
+    assert.ok(h.data("vision.snapshot").length >= 1);
+    const record = h.vision.getRecord("vision-desc-vis-live");
+    assert.ok(record !== undefined);
+    assert.equal(record.status, "current");
+  });
+
+  it("a non-consult completion ignores its report (plain delegations unchanged)", async () => {
+    const h = await harness();
+    h.delegation.registerIntent(
+      {
+        delegationId: "plain-live",
+        lineageId: "l1",
+        taskId: "task-live",
+        seat: "writer",
+        issuedBy: "dispatcher",
+        taskContent: "do it",
+        requirements: [],
+        prohibitions: [],
+        artifacts: [],
+        omissions: [],
+        specRevision: "r1",
+        returnContract: "return",
+        issuedAt: WHEN,
+      },
+      "parent-1",
+    );
+    call(h, { delegationId: "plain-live", report: block() }, "dispatch_complete");
+    assert.equal(h.data("vision.consult.return").length, 0);
+    assert.equal(h.data("vision.return.refused").length, 0);
+    assert.equal(h.data("vision.return.ignored").length, 0, "the complete path only speaks for consults");
+    assert.equal(h.data("vision.return.missing-report").length, 0);
+    assert.equal(h.vision.getRecord("vision-desc-plain-live"), undefined);
+  });
+
+  it("a consult completed without its report discloses missing-report; the record is not written", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-noreport", "task-live");
+    call(h, { delegationId: "vis-noreport" }, "dispatch_complete");
+    const missing = h.data("vision.return.missing-report");
+    assert.equal(missing.length, 1);
+    assert.equal(missing[0]?.["delegationId"], "vis-noreport");
+    assert.equal(h.data("vision.consult.return").length, 0);
+    assert.equal(h.data("vision.retry").length, 0, "no F5 charge for a missing report");
+    assert.equal(h.data("vision.park").length, 0);
+    assert.equal(h.vision.getRecord("vision-desc-vis-noreport"), undefined);
+  });
+
+  it("a malformed live report discloses and charges the shared retry flow (never fabricated)", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-badlive", "task-live");
+    call(h, { delegationId: "vis-badlive", report: "the seeker saw nothing" }, "dispatch_complete");
+    assert.equal(h.data("vision.consult.return").length, 0);
+    assert.equal(h.data("vision.return.refused").length, 1);
+    assert.equal(h.data("vision.retry").length, 1, "the live path shares the bounded retry");
+    assert.equal(h.vision.getRecord("vision-desc-vis-badlive"), undefined);
+  });
+
+  it("the binding check fires on the live path too", async () => {
+    const h = await harness();
+    consultIntent(h, "vis-bindlive", "task-live");
+    call(h, {
+      delegationId: "vis-bindlive",
+      report: JSON.stringify({
+        description: "a login form",
+        imageRefs: ["shot.png", "extra.png"],
+        provenance: { images: ["shot.png", "extra.png"], seat: "seeker", when: "t0" },
+      }),
+    }, "dispatch_complete");
+    const returned = h.data("vision.consult.return");
+    assert.equal(returned.length, 1);
+    assert.deepEqual(returned[0]?.["unboundRefs"], ["extra.png"]);
+    assert.match(String(returned[0]?.["bindingDisclosure"] ?? ""), /extra\.png/);
+  });
+
   it("the review evidence log composes the kernel-derived posture (no literals)", async () => {
     const h = await harness();
     call(h, { visionReview: { needsVisualEvidence: true, eyesAvailable: true } });
@@ -591,5 +768,268 @@ describe("dispatch-9hw STAGE C: the plugin wiring — registry write, binding, s
     assert.equal(evidence[0]?.["verdictWeight"], posture.verdictWeight);
     assert.equal(evidence[0]?.["standing"], posture.standing);
     assert.equal(evidence[0]?.["grantsAuthority"], posture.grantsAuthority);
+  });
+});
+
+describe("dispatch-9hw STAGE C+1: the mimic upgrade end-to-end (tool + hooks)", () => {
+  interface LiveHarness {
+    before: (event: ToolExecuteEvent) => void;
+    kinds: () => string[];
+    data: (kind: string) => Record<string, unknown>[];
+    defs: DispatchToolDefinition[];
+    delegation: DelegationRegistry;
+  }
+
+  // VL-10 gate fixture: the real flags table + real assignment strings
+  // (the personal preset's seeker is vision-capable; `work` (unlisted
+  // names) and `none` (no assignments) carry no known eyes). The tools
+  // and the plugin read the same preset, so the tool gate and the mirror
+  // gate cannot disagree.
+  function harnessGate(preset: "personal" | "work" | "none" = "personal"): VisionConsultGate {
+    if (preset === "personal") {
+      return {
+        flags: resolveVisionModelFlags(),
+        dispatcherCapable: true,
+        seekerModel: "opencode-go/muse-spark-1.3-contributor#xhigh",
+      };
+    }
+    // work (unlisted Copilot names) and none (no assignments) carry no
+    // known-capable seat — the fail-closed shape FIX 1 protects.
+    return { flags: resolveVisionModelFlags(), dispatcherCapable: false, seekerModel: "" };
+  }
+  async function liveHarness(preset: "personal" | "work" | "none" = "personal"): Promise<LiveHarness> {
+    const lines: string[] = [];
+    const befores: Array<(event: ToolExecuteEvent) => void> = [];
+    const delegation = new DelegationRegistry();
+    await setupDispatchPlugin(
+      {
+        appVersion: "test",
+        onShellCreateBefore(): void {},
+        onPermissionEvaluate(): void {},
+        onToolExecuteBefore(listener): void {
+          befores.push(listener);
+        },
+        appendDecisionLog(line: string): void {
+          lines.push(line);
+        },
+      },
+      new MemoryGrantRegistry(),
+      "/workspace",
+      { delegation, sdd: new SddRegistry(), vision: new VisionRegistry(), modelPreset: preset },
+    );
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools(
+      { add: (d) => void defs.push(d) },
+      { delegation, visionConsultGate: harnessGate(preset) },
+    );
+    const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
+      lines.map((l) => JSON.parse(l) as { kind: string; data: Record<string, unknown> });
+    return {
+      before: befores[0] as (event: ToolExecuteEvent) => void,
+      kinds: () => parsed().map((p) => p.kind),
+      data: (kind: string) => parsed().filter((p) => p.kind === kind).map((p) => p.data),
+      defs,
+      delegation,
+    };
+  }
+
+  function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefinition {
+    const found = defs.find((d) => d.name === name);
+    assert.ok(found !== undefined, `tool ${name} registered`);
+    return found;
+  }
+
+  const CTX = { sessionID: "parent-1", agent: "dispatcher" };
+  const WHEN = "2026-10-14T00:00:00Z";
+
+  function mimicInput(taskContent: string): Record<string, unknown> {
+    return {
+      delegationId: "del-mimic",
+      lineageId: "l1",
+      taskId: "task-m",
+      seat: "seeker",
+      issuedBy: "dispatcher",
+      taskContent,
+      requirements: [],
+      prohibitions: [],
+      artifacts: [],
+      omissions: [],
+      specRevision: "r1",
+      returnContract: "report back",
+      issuedAt: WHEN,
+    };
+  }
+
+  it("the upgraded delegation logs upgraded + consult (hook-only drive; registration covered in v2-tools)", async () => {
+    const h = await liveHarness();
+    const brief = "Vision consult: what color is /tmp/red.png? [VISION-CONSULT F17-VL-04]";
+    // NOTE: no tool execute here — registering first would make this same
+    // input a duplicate the hook correctly stays silent for (next test).
+    h.before({ tool: dispatchToolId("delegate"), input: mimicInput(brief), agent: "dispatcher" });
+    const upgraded = h.data("vision.consult.upgraded");
+    assert.equal(upgraded.length, 1);
+    assert.deepEqual(upgraded[0]?.["detectedPaths"], ["/tmp/red.png"]);
+    assert.equal(upgraded[0]?.["askLength"], brief.length);
+    const consult = h.data("vision.consult");
+    assert.equal(consult.length, 1);
+    assert.equal(consult[0]?.["charged"], "1/1/0");
+    assert.deepEqual(consult[0]?.["artifacts"], ["/tmp/red.png"]);
+    assert.equal(h.data("vision.consult.return").length, 0, "no return yet — nothing completed");
+    // The R1a end-to-end: register the upgraded envelope through the tool,
+    // then complete with a structured return — the gate passes (marker AND
+    // contract), the return is NOT ignored.
+    const out = await byName(h.defs, "delegate").execute(
+      { ...mimicInput(brief), delegationId: "del-mimic-2", taskId: "task-m2" },
+      CTX,
+    );
+    assert.equal((JSON.parse(out.content) as Record<string, unknown>)["registered"], true);
+    assert.equal(
+      isVisionConsultIntent(h.delegation.getIntent("del-mimic-2")?.envelope),
+      true,
+      "the upgraded envelope passes the R1a gate",
+    );
+    h.before({
+      tool: "test-tool",
+      input: {
+        visionConsultReturn: {
+          delegationId: "del-mimic-2",
+          report: JSON.stringify({
+            description: "red",
+            imageRefs: ["/tmp/red.png"],
+            provenance: { images: ["/tmp/red.png"], seat: "seeker", when: "t" },
+          }),
+          consultId: "c-mimic",
+          when: WHEN,
+        },
+      },
+    });
+    const validated = h.data("vision.consult.return");
+    assert.equal(validated.length, 1, "the upgraded return is NOT ignored");
+    assert.equal(validated[0]?.["recordId"], "vision-desc-c-mimic");
+    assert.equal(h.data("vision.return.ignored").length, 0);
+  });
+
+  it("no paths → the incomplete disclosure and no consult line (hook-only drive)", async () => {
+    const h = await liveHarness();
+    const brief = "Vision consult: what color is it? [VISION-CONSULT F17-VL-04]";
+    // Hook-only: the tool's plain-proceed is covered in v2-tools.
+    h.before({ tool: dispatchToolId("delegate"), input: mimicInput(brief), agent: "dispatcher" });
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    assert.equal(h.data("vision.consult").length, 0);
+    const incomplete = h.data("vision.consult.upgrade-incomplete");
+    assert.equal(incomplete.length, 1);
+    assert.match(String(incomplete[0]?.["disclosure"] ?? ""), /never fabricated/);
+    assert.equal(h.delegation.getIntent("del-mimic"), undefined, "the hook never registers");
+  });
+
+  it("a block-built consult logs the routing line with no upgrade line (hook-only drive)", async () => {
+    const h = await liveHarness();
+    const input = {
+      ...mimicInput("ignored"),
+      delegationId: "del-block",
+      taskContent: "do research",
+      consult: { imagePaths: ["shot.png"], ask: "the color" },
+    };
+    // Hook-only: the tool's registration is covered in v2-tools.
+    h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    const consult = h.data("vision.consult");
+    assert.equal(consult.length, 1);
+    assert.equal(consult[0]?.["charged"], "1/1/0");
+    assert.deepEqual(consult[0]?.["artifacts"], ["shot.png"]);
+  });
+
+  it("a malformed approvedLookups carrier logs nothing (the tool refuses it first)", async () => {
+    const h = await liveHarness();
+    const input = {
+      ...mimicInput("Vision consult: what color is /tmp/x.png? [VISION-CONSULT F17-VL-04]"),
+      approvedLookups: "not-an-array",
+    };
+    h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 0);
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    assert.equal(h.data("vision.consult.upgrade-incomplete").length, 0);
+  });
+
+  it("a present-but-non-object consult carrier logs nothing (never silently mimicked)", async () => {
+    const h = await liveHarness();
+    for (const consult of ["yes", ["shot.png"]]) {
+      const input = {
+        ...mimicInput("Vision consult: what color is /tmp/x.png? [VISION-CONSULT F17-VL-04]"),
+        consult,
+      };
+      h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    }
+    assert.equal(h.data("vision.consult").length, 0);
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    assert.equal(h.data("vision.consult.upgrade-incomplete").length, 0);
+  });
+
+  it("a refused delegation logs nothing (no false consult line)", async () => {
+    const h = await liveHarness();
+    const input = { ...mimicInput("see /tmp/x.png [VISION-CONSULT F17-VL-04]"), seat: "historian" };
+    const out = await byName(h.defs, "delegate").execute(input, CTX);
+    assert.equal((JSON.parse(out.content) as Record<string, unknown>)["registered"], false);
+    h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 0);
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+  });
+
+  it("a duplicate registration logs no second consult line", async () => {
+    const h = await liveHarness();
+    const brief = "Vision consult: what color is /tmp/dup.png? [VISION-CONSULT F17-VL-04]";
+    // Fresh input logs once…
+    h.before({ tool: dispatchToolId("delegate"), input: mimicInput(brief), agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 1);
+    assert.equal(h.data("vision.consult.upgraded").length, 1);
+    // …then the tool registers it…
+    const first = await byName(h.defs, "delegate").execute(mimicInput(brief), CTX);
+    assert.equal((JSON.parse(first.content) as Record<string, unknown>)["registered"], true);
+    // …and the duplicate re-drive stays silent — no second routing line.
+    const second = await byName(h.defs, "delegate").execute(mimicInput(brief), CTX);
+    assert.equal((JSON.parse(second.content) as Record<string, unknown>)["registered"], false);
+    h.before({ tool: dispatchToolId("delegate"), input: mimicInput(brief), agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 1);
+    assert.equal(h.data("vision.consult.upgraded").length, 1);
+  });
+
+  it("FIX GAP 1: a no-eyes deployment logs park disclosure, never a charged consult (block)", async () => {
+    const h = await liveHarness("none");
+    const input = {
+      ...mimicInput("Vision consult: what color is /tmp/x.png?"),
+      delegationId: "del-blind",
+      taskId: "task-blind",
+      consult: { imagePaths: ["/tmp/x.png"], ask: "the color" },
+    };
+    h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 0, "no charged consult line");
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    const parks = h.data("vision.park");
+    assert.equal(parks.length, 1);
+    assert.equal(parks[0]?.["disclosure"], "no vision-capable seat available");
+    assert.equal(parks[0]?.["branch"], "seeker/task-blind");
+  });
+
+  it("FIX GAP 1: a no-eyes deployment logs park disclosure, never a charged consult (mimic)", async () => {
+    const h = await liveHarness("none");
+    const brief = "Vision consult: what color is /tmp/x.png? [VISION-CONSULT F17-VL-04]";
+    h.before({ tool: dispatchToolId("delegate"), input: mimicInput(brief), agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 0, "no charged consult line");
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    const parks = h.data("vision.park");
+    assert.equal(parks.length, 1);
+    assert.equal(parks[0]?.["disclosure"], "no vision-capable seat available");
+  });
+
+  it("FIX GAP 2: an empty lineageId logs nothing (the tool refuses BAD-ENVELOPE)", async () => {
+    const h = await liveHarness();
+    const input = {
+      ...mimicInput("Vision consult: what color is /tmp/x.png? [VISION-CONSULT F17-VL-04]"),
+      lineageId: "",
+    };
+    h.before({ tool: dispatchToolId("delegate"), input, agent: "dispatcher" });
+    assert.equal(h.data("vision.consult").length, 0);
+    assert.equal(h.data("vision.consult.upgraded").length, 0);
+    assert.equal(h.data("vision.consult.upgrade-incomplete").length, 0);
   });
 });

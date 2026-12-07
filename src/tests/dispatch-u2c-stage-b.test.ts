@@ -133,7 +133,7 @@ describe("STAGE B WC-03 V2 kernel: the same three spec-defined items as the Pi-e
     for (const seat of SEATS) {
       cores[seat] = estimateContextTokens_UNVERIFIED(seatSystemPrompt(seat)) + asm.totalTokens;
     }
-    assert.deepEqual(cores, { dispatcher: 320, writer: 285, seeker: 378, expert: 276 });
+    assert.deepEqual(cores, { dispatcher: 349, writer: 285, seeker: 378, expert: 276 });
     for (const seat of SEATS) assert.ok(cores[seat]! <= 500, `${seat} core fits the target`);
   });
 });
@@ -193,7 +193,7 @@ describe("STAGE B WC-03 V2 wiring: setup registers the context hook; the handler
         livingSpecPointer: POINTER,
       },
     );
-    assert.deepEqual(reg[0]?.["seatCoreEstimate"], { dispatcher: 320, writer: 285, seeker: 378, expert: 276 });
+    assert.deepEqual(reg[0]?.["seatCoreEstimate"], { dispatcher: 349, writer: 285, seeker: 378, expert: 276 });
     assert.ok(!("overBudgetSeats" in (reg[0] ?? {})), "no over-budget seat at registration");
 
     const asm = assembleContextReinjection({ livingSpecPointer: POINTER });

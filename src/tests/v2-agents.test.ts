@@ -109,6 +109,15 @@ describe("dispatch-cus AGENTS: dispatcher two-step protocol sentence", () => {
     assert.match(prompt, /promptPrefix/, "names the returned prefix");
     assert.match(prompt, /verbatim/, "prefix must be verbatim");
   });
+
+  it("dispatcher brief carries the consult-block note with no marker mention (F17-VL-04 live leg)", () => {
+    const prompt = seatSystemPrompt("dispatcher");
+    assert.match(prompt, /consult block/, "names the delegate consult block");
+    assert.match(prompt, /imagePaths \+ ask/, "names the consult fields");
+    assert.doesNotMatch(prompt, /marker/, "no marker mention — the marker is the plugin's business");
+    assert.match(prompt, /structured block/, "names the seeker return shape");
+    assert.match(prompt, /evidence-only/, "the description never decides");
+  });
 });
 
 describe("dispatch-hmq AGENTS: F7 assignment-slice presets (user decision 2026-12-05)", () => {

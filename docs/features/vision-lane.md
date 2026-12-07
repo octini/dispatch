@@ -57,6 +57,8 @@ Not in this feature:
 ### 2.3 Eyes flow (F17-Q3)
 
 - F17-VL-04 — THE EYES FLOW: the Dispatcher reads images itself when multimodal (no routing). Otherwise — or when independent eyes are wanted — a BOUNDED CONSULT goes to the Seeker ("observe these images and report X") returning a structured description plus image references plus provenance (which images, which seat, when). The structured-description field shape is a section 7 pin — fields/shapes only, never chosen here. (F17-Q3 Agreed 2026-09-24.)
+
+  Amendment 2026-12-07 (F17-VL-04/VL-06 composition, orchestrator decision on live evidence): the return's provenance rides three forms — the object shape, a prose string, or absent. A string/absent provenance with non-empty imageRefs derives the stamped provenance from the imageRefs (the seeker's own images claim is the evidence; the plugin forces seat/when authoritatively; the string rides the stamped record as a disclosed note, never silent). The images-less return (missing/empty refs) is still refused — the fallback cannot invent images (the never-fabricate boundary stands). Rationale: four straight live consults returned a string provenance despite the literal fenced example (the seeker's shape-compliance gap); treating the string as a refusal burned the lane retry without evidence gain, while the images claim was present and checkable every time. The derivation is normalization of the seeker's own claim, not fabrication.
 - F17-VL-05 — CONSULT SEMANTICS: the eyes consult carries NO verdict weight (the Expert-consult pattern, amendment B). It counts in the task's budgets and the F1-Q11 global-8 ceiling like any specialist invocation. The direct-read path (multimodal Dispatcher) consumes no specialist invocation — it is the Dispatcher's own turn. A designated review may use the eyes' description as evidence with no verdict weight on the consult itself. (F17-Q3 Agreed 2026-09-24; direct-read accounting from approved design details.)
 
 ### 2.4 Evidence standing (design detail 3)
@@ -115,7 +117,7 @@ Format per scenario: input / observe-or-block / pass. Every scenario is FUTURE. 
 
 - VL-01 (F17-VL-01/04). Input: a multimodal Dispatcher receives images with the task / Observe: routing check runs / Pass: the Dispatcher reads the images itself in its own turn with no routing and no specialist invocation consumed. FUTURE.
 - VL-02 (F17-VL-01/04). Input: a vision-blind Dispatcher receives images / Observe: routing check runs / Pass: a bounded consult goes to the Seeker ("observe these images and report X"); the Dispatcher does not read the images itself. FUTURE.
-- VL-03 (F17-VL-04). Input: the Seeker completes an eyes consult / Observe: return-packet check runs / Pass: a structured description plus image references plus provenance (which images, which seat, when) returns; a description without refs or provenance refused. FUTURE.
+- VL-03 (F17-VL-04). Input: the Seeker completes an eyes consult / Observe: return-packet check runs / Pass: a structured description plus image references plus provenance (which images, which seat, when) returns; a description without refs refused; a string/absent provenance with refs derives from the imageRefs with disclosure (amendment 2026-12-07). FUTURE.
 - VL-04 (F17-VL-06). Input: the eyes' description enters an envelope and a summarization pass / Observe: stamp-carry check runs / Pass: the provenance stamp rides the description through both, per the F10/F11-DM-02 source-carry rule; the Dispatcher's direct-read notes carry the same stamp (which images, seat = Dispatcher, when); a stripped description refused. FUTURE.
 - VL-05 (F17-VL-01). Input: the Writer is asked to describe its own rendered UI work for verification / Observe: independence-guard check runs / Pass: refused — the Writer never describes its own rendered work for verification; the eyes seat reads instead. FUTURE.
 - VL-06 (F17-VL-03). Input: a preset pins neither Dispatcher nor Seeker vision-capable and vision work arrives / Observe: pin check runs / Pass: pin violation refused; no unflagged seat reads the images. FUTURE.
@@ -171,7 +173,7 @@ Format per scenario: input / observe-or-block / pass. Every scenario is FUTURE. 
 Open items only — no invented values:
 
 1. Per-SKU vision flags build pin: exact per-model vision capability flags named at build via the F7 live picker — no SKU named here.
-2. Structured-description shape: the consult return's fields and shapes (description, image references, provenance) — shapes only, no field list chosen here.
+2. Structured-description shape: the consult return's fields and shapes (description, image references, provenance) — shapes only, no field list chosen here. Decided 2026-12-07 (implementation, orchestrator decision): the provenance field accepts the object shape, a prose string, or absence when imageRefs is non-empty — the string/absent form derives from imageRefs with a disclosed note and an authoritative plugin stamp (seat/when forced); missing/empty imageRefs refuses (the never-fabricate boundary).
 3. Image size/format bounds build pin: maximum image size, accepted formats, and page/attachment bounds named at build — no bound asserted here.
 4. Consult token bound shape: the bounded consult's budget envelope shape (input images plus return description) — shape only, no count chosen here.
 

@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import {
   buildVisionConsult,
   buildVisionConsultBrief,
+  completeVisionConsultDetailed,
   carryVisionStampForEnvelope,
   completeDirectRead,
   completeVisionConsult,
@@ -128,6 +129,14 @@ describe("dispatch-9hw STAGE B: the consult delegation (VL-04) — brief, artifa
     assert.ok(brief.includes(VISION_CONSULT_MARKER));
   });
 
+  it("Stage C+1: the brief teaches by copy — a literal fenced example of the exact JSON", () => {
+    const brief = buildVisionConsultBrief("the layout");
+    assert.match(brief, /```json/);
+    assert.match(brief, /"description": "<what you observe/);
+    assert.match(brief, /"provenance": \{"images": \["<the same image paths>"\]\}/);
+    assert.doesNotMatch(brief, /"seat": "seeker"/, "the example demands only what the seeker knows");
+  });
+
   it("the marker recognizes consult briefs; ordinary briefs are not consults", () => {
     assert.equal(isVisionConsultBrief(buildVisionConsultBrief("X")), true);
     assert.equal(isVisionConsultBrief("do it"), false);
@@ -216,6 +225,77 @@ describe("dispatch-9hw STAGE B: the return validation + the stamp (VL-04/06)", (
     const stamped = completeVisionConsult(block(), { consultId: "c1", when: WHEN, model: "glm-5.3-flash" });
     assert.equal(stamped.description, "a login form");
     assert.deepEqual([...stamped.imageRefs], ["shot.png"]);
+    assert.equal(stamped.provenance.seat, "seeker");
+    assert.equal(stamped.provenance.when, WHEN);
+  });
+
+  it("Stage C+1: an images-only block validates — the plugin fills seat/when", () => {
+    const report = JSON.stringify({
+      description: "red",
+      imageRefs: ["shot.png"],
+      provenance: { images: ["shot.png"] },
+    });
+    const stamped = completeVisionConsult(report, { consultId: "c1", when: WHEN, model: "m" });
+    assert.equal(stamped.provenance.seat, "seeker");
+    assert.equal(stamped.provenance.when, WHEN);
+  });
+
+  it("Stage C+2: a string provenance normalizes from the imageRefs with the note preserved", () => {
+    const note = "seeker visual read of shot.png";
+    const report = JSON.stringify({ description: "red", imageRefs: ["shot.png"], provenance: note });
+    const detailed = completeVisionConsultDetailed(report, { consultId: "c1", when: WHEN, model: "m" });
+    assert.equal(detailed.derivedFromImageRefs, true);
+    assert.equal(detailed.noteLength, note.length);
+    assert.deepEqual([...detailed.stamped.provenance.images], ["shot.png"]);
+    assert.equal(detailed.stamped.provenance.seat, "seeker");
+    assert.equal(detailed.stamped.provenance.when, WHEN);
+    assert.equal(detailed.stamped.provenance.note, note);
+  });
+
+  it("Stage C+2: an absent provenance normalizes from the imageRefs with no note", () => {
+    const report = JSON.stringify({ description: "red", imageRefs: ["shot.png"] });
+    const detailed = completeVisionConsultDetailed(report, { consultId: "c1", when: WHEN, model: "m" });
+    assert.equal(detailed.derivedFromImageRefs, true);
+    assert.equal(detailed.noteLength, 0);
+    assert.deepEqual([...detailed.stamped.provenance.images], ["shot.png"]);
+    assert.equal(detailed.stamped.provenance.note, undefined);
+  });
+
+  it("Stage C+2: no images claim refuses — the fallback cannot invent one", () => {
+    assert.throws(
+      () => completeVisionConsult(JSON.stringify({ description: "red", imageRefs: [], provenance: "seen red" }), { consultId: "c1", when: WHEN, model: "m" }),
+      /no image references/,
+    );
+    assert.throws(
+      () => completeVisionConsult(JSON.stringify({ description: "red", imageRefs: [] }), { consultId: "c1", when: WHEN, model: "m" }),
+      /no image references/,
+    );
+  });
+
+  it("Stage C+2: the object provenance keeps its own images (the direct path unchanged)", () => {
+    const report = JSON.stringify({
+      description: "red",
+      imageRefs: ["a.png"],
+      provenance: { images: ["b.png"], seat: "seeker", when: "t" },
+    });
+    const detailed = completeVisionConsultDetailed(report, { consultId: "c1", when: WHEN, model: "m" });
+    assert.equal(detailed.derivedFromImageRefs, false);
+    assert.deepEqual([...detailed.stamped.provenance.images], ["b.png"]);
+  });
+
+  it("Stage C+2: the brief demands the object shape (MUST) with the string form marked WRONG", () => {
+    const brief = buildVisionConsultBrief("the color");
+    assert.match(brief, /MUST be an object/);
+    assert.match(brief, /WRONG/);
+  });
+
+  it("Stage C+1: a wrong seat/when in the block is overwritten by the plugin stamp", () => {
+    const report = JSON.stringify({
+      description: "red",
+      imageRefs: ["shot.png"],
+      provenance: { images: ["shot.png"], seat: "writer", when: "garbage" },
+    });
+    const stamped = completeVisionConsult(report, { consultId: "c1", when: WHEN, model: "m" });
     assert.equal(stamped.provenance.seat, "seeker");
     assert.equal(stamped.provenance.when, WHEN);
   });

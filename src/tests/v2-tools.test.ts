@@ -1,4 +1,4 @@
-// dispatch-xym: the ten callable Dispatch tools under the `dispatch`
+// dispatch-xym: the eleven callable Dispatch tools under the `dispatch`
 // namespace, backed by the existing kernels. Handlers return content;
 // domain refusals never throw. Pi-era src/ is untouched.
 import { describe, it } from "node:test";
@@ -15,6 +15,18 @@ import {
   type DispatchToolExecuteContext,
 } from "../v2/tools.js";
 import { DelegationRegistry, type DelegationEnvelope } from "../v2/delegation.js";
+import { SddRegistry } from "../v2/sdd.js";
+import {
+  completeVisionConsult,
+  extractVisionImagePaths,
+  isVisionConsultBrief,
+  isVisionConsultIntent,
+  isVisionMimicEnvelope,
+  VISION_CONSULT_MARKER,
+  VISION_CONSULT_RETURN_CONTRACT,
+  type VisionConsultGate,
+} from "../v2/vision-flow.js";
+import { resolveVisionModelFlags } from "../v2/vision-flags.js";
 import { DISPATCH_SEATS } from "../v2/seats.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
 import { BeadOperationLedger } from "../v2/beads.js";
@@ -271,6 +283,321 @@ describe("dispatch-xym TOOLS: delegate", () => {
   });
 });
 
+describe("dispatch-9hw TOOLS: delegate consult block (the live vision leg)", () => {
+  // VL-10 gate fixtures: the real flags table + real assignment strings
+  // (the personal preset's seeker is vision-capable; the expert's
+  // deepseek model is unlisted → fail-closed incapable).
+  function capableGate(): VisionConsultGate {
+    return {
+      flags: resolveVisionModelFlags(),
+      dispatcherCapable: true,
+      seekerModel: "opencode-go/muse-spark-1.3-contributor#xhigh",
+    };
+  }
+  function blindGate(): VisionConsultGate {
+    return {
+      flags: resolveVisionModelFlags(),
+      dispatcherCapable: false,
+      seekerModel: "opencode-go/deepseek-v4.1-flash#max",
+    };
+  }
+  function defsWith(
+    delegation: DelegationRegistry,
+    sdd?: SddRegistry,
+    gate: VisionConsultGate | undefined = capableGate(),
+  ): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation, sdd, visionConsultGate: gate });
+    return defs;
+  }
+  async function consult(
+    overrides: Record<string, unknown> = {},
+    gate: VisionConsultGate | undefined = capableGate(),
+  ): Promise<{ payload: Record<string, unknown>; delegation: DelegationRegistry }> {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation, undefined, gate);
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", consult: { imagePaths: ["shot.png"], ask: "the color" }, ...overrides }),
+      CTX,
+    );
+    return { payload: JSON.parse(out.content) as Record<string, unknown>, delegation };
+  }
+
+  it("the consult block builds the marked delegation (brief, contract, artifacts, seeker seat)", async () => {
+    const { payload, delegation } = await consult();
+    assert.equal(payload["registered"], true);
+    assert.equal(payload["seat"], "seeker");
+    const intent = delegation.getIntent("del-1");
+    assert.ok(intent !== undefined);
+    assert.ok(isVisionConsultBrief(intent.envelope.taskContent), "the brief carries the marker");
+    assert.ok(intent.envelope.taskContent.includes(VISION_CONSULT_MARKER));
+    assert.equal(intent.envelope.returnContract, VISION_CONSULT_RETURN_CONTRACT);
+    assert.deepEqual([...intent.envelope.artifacts], ["shot.png"]);
+    assert.match(intent.envelope.taskContent, /structured block as JSON/);
+  });
+
+  it("the consult block with a non-seeker seat refuses (the consult routes to the seeker only)", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "writer", consult: { imagePaths: ["shot.png"], ask: "the color" } }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], false);
+    assert.equal(payload["reason"], "DELEG-CONSULT-SEAT-MISMATCH");
+    assert.equal(delegation.getIntent("del-1"), undefined);
+  });
+
+  it("an empty imagePaths or ask refuses; a malformed block refuses", async () => {
+    const { payload: emptyPaths } = await consult({ consult: { imagePaths: [], ask: "the color" } });
+    assert.equal(emptyPaths["registered"], false);
+    assert.equal(emptyPaths["reason"], "DELEG-CONSULT-NO-IMAGES");
+    const { payload: blankPaths } = await consult({ consult: { imagePaths: ["", " "] } });
+    assert.equal(blankPaths["reason"], "DELEG-CONSULT-NO-IMAGES");
+    const { payload: emptyAsk } = await consult({ consult: { imagePaths: ["shot.png"], ask: "  " } });
+    assert.equal(emptyAsk["registered"], false);
+    assert.equal(emptyAsk["reason"], "DELEG-CONSULT-NO-ASK");
+    const { payload: malformed } = await consult({ consult: "yes" });
+    assert.equal(malformed["registered"], false);
+    assert.equal(malformed["reason"], "DELEG-BAD-REQUEST");
+  });
+
+  it("the consult block never composes with backup/repair carriers", async () => {
+    const { payload: withBackup } = await consult({
+      consult: { imagePaths: ["shot.png"], ask: "the color" },
+      backup: { forSeat: "seeker", trigger: "unavailability" },
+    });
+    assert.equal(withBackup["reason"], "DELEG-CONSULT-BAD-REQUEST");
+    const { payload: withRepair } = await consult({
+      consult: { imagePaths: ["shot.png"], ask: "the color" },
+      repair: { taskId: "task-1", kind: "task" },
+    });
+    assert.equal(withRepair["reason"], "DELEG-CONSULT-BAD-REQUEST");
+  });
+
+  it("the mimic upgrade: a marker hand-roll with image paths upgrades to a proper consult", async () => {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation);
+    const brief =
+      "Vision consult: what color is /tmp/red-16x16.png? " + VISION_CONSULT_MARKER;
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", taskContent: brief, returnContract: "report back", artifacts: [] }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    const intent = delegation.getIntent("del-1");
+    assert.ok(intent !== undefined);
+    // The envelope is a proper consult now: the marked brief
+    // regenerated, the contract set, the artifacts = detected paths.
+    assert.ok(isVisionConsultBrief(intent.envelope.taskContent));
+    assert.equal(intent.envelope.returnContract, VISION_CONSULT_RETURN_CONTRACT);
+    assert.deepEqual([...intent.envelope.artifacts], ["/tmp/red-16x16.png"]);
+    assert.ok(intent.envelope.taskContent.includes(brief), "the ask preserved verbatim");
+    assert.match(intent.envelope.taskContent, /structured block as JSON/);
+    const consult = payload["consult"] as Record<string, unknown>;
+    assert.equal(consult["upgraded"], true);
+    assert.deepEqual(consult["detectedPaths"], ["/tmp/red-16x16.png"]);
+    assert.equal(consult["askLength"], brief.length);
+  });
+
+  it("the marker without detectable paths proceeds plain with the incomplete disclosure", async () => {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation);
+    const brief = "Vision consult: what color is it? " + VISION_CONSULT_MARKER;
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", taskContent: brief, returnContract: "report back" }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true, "the delegation proceeds as plain");
+    const intent = delegation.getIntent("del-1");
+    assert.equal(intent?.envelope.taskContent, brief, "the brief untouched — never fabricated");
+    assert.equal(intent?.envelope.returnContract, "report back");
+    const consult = payload["consult"] as Record<string, unknown>;
+    assert.equal(consult["upgraded"], false);
+    assert.equal(consult["reason"], "VISION-CONSULT-NO-PATHS");
+  });
+
+  it("no double upgrade: the consult-block delegation is already proper", async () => {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation);
+    const out = await byName(defs, "delegate").execute(
+      envelope({
+        seat: "seeker",
+        consult: { imagePaths: ["shot.png"], ask: "the color " + VISION_CONSULT_MARKER },
+      }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    const intent = delegation.getIntent("del-1");
+    // The block-built brief stands as built (the ask verbatim, exactly
+    // one appended marker) — the upgrade never re-fires on the contract.
+    assert.equal(intent?.envelope.returnContract, VISION_CONSULT_RETURN_CONTRACT);
+    assert.equal(payload["consult"], undefined, "no upgrade disclosure on a block-built consult");
+  });
+
+  it("the R1a interaction: the upgraded delegation's return passes the gate and validates", async () => {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation);
+    const brief = "Vision consult: describe /tmp/shot.png " + VISION_CONSULT_MARKER;
+    await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", taskContent: brief, returnContract: "report back" }),
+      CTX,
+    );
+    const intent = delegation.getIntent("del-1");
+    assert.ok(intent !== undefined);
+    // The upgrade put the contract on the envelope, so the return-path
+    // gate (marker AND contract) passes — the return is NOT ignored.
+    assert.equal(isVisionConsultIntent(intent.envelope), true);
+    const stamped = completeVisionConsult(
+      JSON.stringify({
+        description: "a red square",
+        imageRefs: ["/tmp/shot.png"],
+        provenance: { images: ["/tmp/shot.png"], seat: "seeker", when: "t" },
+      }),
+      { consultId: "del-1", when: "2026-10-14T00:00:00Z", model: "m" },
+    );
+    assert.equal(stamped.description, "a red square");
+    assert.equal(stamped.provenance.seat, "seeker");
+  });
+
+  it("the mimic predicate scopes to seeker envelopes with the marker and a foreign contract", () => {
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "see a.png " + VISION_CONSULT_MARKER, returnContract: "x" }),
+      true,
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "writer", taskContent: "see a.png " + VISION_CONSULT_MARKER, returnContract: "x" }),
+      false,
+      "a non-seeker seat is never upgraded",
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "do research", returnContract: "x" }),
+      false,
+      "no marker and no image path, no mimic",
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "see a.png " + VISION_CONSULT_MARKER, returnContract: VISION_CONSULT_RETURN_CONTRACT }),
+      false,
+      "the contract means block-built (no double upgrade)",
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "what color is /tmp/red.png?", returnContract: "report back" }),
+      true,
+      "the content arm: image path + visual verb, no marker needed",
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "verify /tmp/x.png exists and is readable", returnContract: "report back" }),
+      false,
+      "the residual file-property class stays plain (no visual verb)",
+    );
+    assert.equal(
+      isVisionMimicEnvelope({ seat: "seeker", taskContent: "ask the seeker to check red.png", returnContract: "report back" }),
+      false,
+      "a bare seeker mention is not a visual verb",
+    );
+  });
+
+  it("the hybrid upgrade fires on the content arm (no marker in the brief)", async () => {
+    const delegation = new DelegationRegistry();
+    const defs = defsWith(delegation);
+    const out = await byName(defs, "delegate").execute(
+      envelope({
+        seat: "seeker",
+        taskContent: "what color is /tmp/red.png?",
+        returnContract: "report back",
+      }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    const intent = delegation.getIntent("del-1");
+    assert.ok(intent !== undefined);
+    assert.equal(intent.envelope.returnContract, VISION_CONSULT_RETURN_CONTRACT);
+    assert.deepEqual([...intent.envelope.artifacts], ["/tmp/red.png"]);
+    assert.ok(isVisionConsultBrief(intent.envelope.taskContent), "the proper marked brief");
+    const consult = payload["consult"] as Record<string, unknown>;
+    assert.equal(consult["upgraded"], true);
+  });
+
+  it("extractVisionImagePaths finds vision paths and ignores the rest", () => {
+    assert.deepEqual(extractVisionImagePaths("see /tmp/red-16x16.png please"), ["/tmp/red-16x16.png"]);
+    assert.deepEqual(extractVisionImagePaths('the ("shot.JPG") and img/photo.jpeg!'), ["shot.JPG", "img/photo.jpeg"]);
+    assert.deepEqual(extractVisionImagePaths("a.png and a.png again"), ["a.png"]);
+    assert.deepEqual(extractVisionImagePaths("no images here [VISION-CONSULT F17-VL-04]"), []);
+    assert.deepEqual(extractVisionImagePaths("notes.txt and data.csv"), []);
+    assert.deepEqual(extractVisionImagePaths(""), []);
+  });
+
+  it("VL-10: the no-eyes consult block refuses with the disclosure and parks the branch", async () => {
+    const delegation = new DelegationRegistry();
+    const sdd = new SddRegistry();
+    const defs = defsWith(delegation, sdd, blindGate());
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", consult: { imagePaths: ["shot.png"], ask: "the color" } }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], false);
+    assert.equal(payload["reason"], "DELEG-NO-EYES");
+    assert.equal(payload["disclosure"], "no vision-capable seat available");
+    assert.equal(delegation.getIntent("del-1"), undefined, "nothing registers");
+    assert.equal(sdd.isBranchParked("seeker/task-1"), true, "the vision branch parks; text-only work continues");
+  });
+
+  it("VL-10: the no-eyes mimic upgrade refuses with the disclosure and parks the branch", async () => {
+    const delegation = new DelegationRegistry();
+    const sdd = new SddRegistry();
+    const defs = defsWith(delegation, sdd, blindGate());
+    const out = await byName(defs, "delegate").execute(
+      envelope({
+        seat: "seeker",
+        taskContent: "Vision consult: what color is /tmp/red.png? [VISION-CONSULT F17-VL-04]",
+        returnContract: "report back",
+      }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], false);
+    assert.equal(payload["reason"], "DELEG-NO-EYES");
+    assert.equal(sdd.isBranchParked("seeker/task-1"), true);
+    assert.equal(delegation.getIntent("del-1"), undefined);
+  });
+
+  it("VL-10: an unconfigured gate fails closed (refuse + park, never a blind consult)", async () => {
+    const delegation = new DelegationRegistry();
+    const sdd = new SddRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation, sdd });
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", consult: { imagePaths: ["shot.png"], ask: "the color" } }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], false);
+    assert.equal(payload["reason"], "DELEG-NO-EYES");
+  });
+
+  it("a plain delegation without the consult block is unchanged", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    const out = await byName(defs, "delegate").execute(
+      envelope({ seat: "seeker", taskContent: "do research", returnContract: "report back" }),
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    const intent = delegation.getIntent("del-1");
+    assert.equal(intent?.envelope.taskContent, "do research");
+    assert.equal(isVisionConsultBrief(intent?.envelope.taskContent ?? ""), false);
+  });
+});
+
 describe("dispatch-igj TOOLS: delegation prefix carries seat identity", () => {
   it("prefix carries the seat name and role text for all four seats", () => {
     for (const seat of DISPATCH_SEATS) {
@@ -355,6 +682,21 @@ describe("dispatch-xym TOOLS: complete", () => {
       reason: "DELEG-COMPLETED",
       delegationId: "del-1",
     });
+    assert.equal(delegation.getIntent("del-1")?.state, "completed");
+  });
+
+  it("complete carries an optional report (the vision consult return carriage)", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    await byName(defs, "delegate").execute(envelope(), CTX);
+    const out = await byName(defs, "complete").execute(
+      { delegationId: "del-1", report: "the seeker saw red" },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["completed"], true);
+    assert.equal(payload["reason"], "DELEG-COMPLETED");
     assert.equal(delegation.getIntent("del-1")?.state, "completed");
   });
 
