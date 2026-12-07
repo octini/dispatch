@@ -10,7 +10,7 @@
 // (ii)  s-suite: `node --test dist/tests/s-suite.test.js` (executable halves;
 //       the live halves are PENDING-LIVE skips inside the suite, NOT gated
 //       here — they gate the LIVE pilot entry, recorded per the runbook).
-// (iii) strings: the full-294 STRINGS.md match (VH-11 — a mismatch BLOCKS).
+// (iii) strings: the full-300 STRINGS.md match (VH-11 — a mismatch BLOCKS).
 // (iv)  lane: the local `npm test` green as the v1 lane-green stand-in
 //       (RECORDED: the macOS CI green is the production form; the local run
 //       is the stand-in until CI runs it).
@@ -132,7 +132,7 @@ const sSuite = sSuiteRun.pass
   ? { leg: "s-suite", pass: true, detail: "green (" + sSuiteCmd + ")" }
   : { leg: "s-suite", pass: false, detail: "BLOCK: S-suite red: " + sSuiteRun.detail };
 
-// (iii) full-294 strings match (VH-11 — mismatch BLOCKS).
+// (iii) full-300 strings match (VH-11 — mismatch BLOCKS).
 let strings;
 try {
   const md = readFileSync(stringsPath, "utf8");

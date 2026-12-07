@@ -252,10 +252,14 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 - `vision refused: consult return carries no image references (F17-VL-04)` (throw) — `src/v2/vision.ts:97`
 - `vision refused: description carries no provenance (F17-VL-06)` (throw) — `src/v2/vision.ts:106`
 - `vision refused: provenance names no images (F17-VL-06)` (throw) — `src/v2/vision.ts:109`
-- `vision refused: provenance names no eyes seat (F17-VL-06)` (throw) — `src/v2/vision.ts:112`
-- `vision refused: provenance carries no time (F17-VL-06)` (throw) — `src/v2/vision.ts:115`
+- `vision refused: provenance names no eyes seat (F17-VL-06)` — RETIRED 2026-12-07 (dispatch-08d): the ConsultProvenanceClaim model (the plugin-forced seat/when stamp) makes the seeker's seat/time refusals unreachable by construction; the user-approved reconcile 2026-12-07 takes the register-update direction. Formerly `src/v2/vision.ts:112`; the code no longer emits this string.
+- `vision refused: provenance carries no time (F17-VL-06)` — RETIRED 2026-12-07 (dispatch-08d): the ConsultProvenanceClaim model (the plugin-forced seat/when stamp) makes the seeker's seat/time refusals unreachable by construction; the user-approved reconcile 2026-12-07 takes the register-update direction. Formerly `src/v2/vision.ts:115`; the code no longer emits this string.
 - `vision refused: empty description is not evidence (F17-VL-06)` (throw) — `src/v2/vision.ts:147`
 - `vision refused: unstamped description refused as evidence (F17-VL-06)` (throw) — `src/v2/vision.ts:151`
+- `vision refused: consult return carries no structured block (F17-VL-04); the consult does not fabricate (F17-VL-08)` (throw) — `src/v2/vision-flow.ts:142,170`
+- `vision refused: consult completion names no consult id (F17-VL-06)` (throw) — `src/v2/vision-flow.ts:203`
+- `vision refused: consult completion carries no time (F17-VL-06)` (throw) — `src/v2/vision-flow.ts:206`
+- `vision refused: description record names no consult id (F17-VL-06)` (throw) — `src/v2/vision-flow.ts:242`
 - `` `vision refused: ${kind} is no-scope for the vision lane (F17-VL-07)` `` (throw) — `src/v2/vision.ts:192`
 - `` `vision refused: unknown work class ${kind} (F17-VL-07)` `` (throw) — `src/v2/vision.ts:194`
 - `vision refused: park without disclosure is a silent drop (F17-VL-08)` (throw) — `src/v2/vision.ts:236`
@@ -263,6 +267,10 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 - `no vision-capable seat available` — `src/v2/vision.ts:246` (runtime-availability park disclosure)
 - `revisable best reading; never ground truth` — `src/v2/vision.ts:264` (description standing)
 - `four seats plus council mode; no Observer seat` — `src/v2/vision.ts:32`
+- `vision refused: consult return names no delegation (F17-VL-04)` — `src/v2/plugin.ts:1040`
+- `` `vision refused: unknown delegation "${delegationId}" (F17-VL-04)` `` — `src/v2/plugin.ts:1047`
+- `vision refused: consult failure names no task (F17-VL-08)` (throw) — `src/v2/plugin.ts:1243`
+- `vision refused: unknown consult failure kind (F17-VL-08)` (throw) — `src/v2/plugin.ts:1250`
 - `tracker refused: cross-project view is out of scope in v1 (F18-VT-06)` (throw) — `src/v2/tracker.ts:38`
 - `` `tracker refused: panel ${action} is read-only in v1; use the F4-Q3 prose path (F18-VT-03)` `` (throw) — `src/v2/tracker.ts:51`
 - `` `tracker refused: seats never mutate via the panel (${action}); Dispatcher-typed-tools-only stands (F18-VT-04)` `` (throw) — `src/v2/tracker.ts:57`
