@@ -29,7 +29,7 @@ function input(over: Partial<ReleaseGateInput> = {}): ReleaseGateInput {
     pins: pins(),
     unexplainedRollbacks: 0,
     refusalStringsAsSignedOff: true,
-    lanes: { "windows-latest": "green", "macos-latest": "green" },
+    lanes: { "macos-latest": "green" },
     agplReviewSigned: true,
     rollbackMechanicsDone: true,
     sSuiteRegreen: true,
@@ -68,7 +68,7 @@ describe("pin record: the gate CHECKS pins, never fills them", () => {
 });
 
 describe("objective floor (F13-VH-05/01)", () => {
-  it("zero unexplained rollbacks, signed-off strings, both OSes green", () => {
+  it("zero unexplained rollbacks, signed-off strings, macOS-matrix green (V2 pivot)", () => {
     assert.equal(releaseGate(input()).verdict, "ship");
   });
 
@@ -82,17 +82,17 @@ describe("objective floor (F13-VH-05/01)", () => {
     assert.equal(releaseGate(input({ refusalStringsAsSignedOff: false })).verdict, "blocked");
   });
 
-  it("a red lane on EITHER OS blocks", () => {
-    assert.equal(releaseGate(input({ lanes: { "windows-latest": "green", "macos-latest": "red" } })).verdict, "blocked");
-    assert.equal(releaseGate(input({ lanes: { "windows-latest": "red", "macos-latest": "green" } })).verdict, "blocked");
+  it("a red macOS lane blocks (macOS-only matrix)", () => {
+    assert.equal(releaseGate(input({ lanes: { "macos-latest": "red" } })).verdict, "blocked");
+    assert.equal(releaseGate(input({ lanes: { "macos-latest": "missing" } })).verdict, "blocked");
   });
 
   it("the gate checks the floor through the imported harness bar (VH-05/01)", () => {
-    const floor = { unexplainedRollbacks: 0, refusalStringsAsSignedOff: true, lanes: { "windows-latest": "green", "macos-latest": "green" } as const };
+    const floor = { unexplainedRollbacks: 0, refusalStringsAsSignedOff: true, lanes: { "macos-latest": "green" } as const };
     assert.equal(checkObjectiveFloor({ ...floor, lanes: { ...floor.lanes } }).pass, true);
     assert.equal(checkObjectiveFloor({ ...floor, lanes: { ...floor.lanes }, unexplainedRollbacks: 1 }).pass, false);
     assert.equal(checkObjectiveFloor({ ...floor, lanes: { ...floor.lanes }, refusalStringsAsSignedOff: false }).pass, false);
-    assert.equal(checkObjectiveFloor({ ...floor, lanes: { "windows-latest": "green", "macos-latest": "red" } }).pass, false);
+    assert.equal(checkObjectiveFloor({ ...floor, lanes: { "macos-latest": "red" } }).pass, false);
     const blocked = releaseGate(input({ unexplainedRollbacks: 1 }));
     assert.equal(blocked.verdict, "blocked");
     assert.ok(blocked.reasons.some((r) => r.includes("pilotExitBar")));

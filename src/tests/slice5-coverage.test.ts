@@ -46,7 +46,7 @@ const COVERAGE: Record<string, string> = {
   "F9-Q7": "installer.test.ts: per-OS selection, checksum-verified install",
   "MANIFEST-CLASSES": "installer.test.ts: verification-before-execution, reference-only never executes",
   "F9-C7": "installer.test.ts: step→switch table gates install and upgrade",
-  "F13-VH-01": "harness.test.ts: both lanes green in v1; ci.yml matrix windows+macos",
+  "F13-VH-01": "harness.test.ts: macOS lane green on the approved matrix (V2 pivot); ci.yml matrix macos-only",
   "F13-VH-02": "harness.test.ts: requirement-complete coverage, adversarial scenario required",
   "F13-VH-03": "harness.test.ts: 13 S-scenarios, reviewed drafts",
   "F13-VH-04": "harness.test.ts: triple entry gate",

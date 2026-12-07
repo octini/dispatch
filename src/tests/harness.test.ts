@@ -11,6 +11,7 @@ import {
   WATCHED_METRICS,
   admitFallback,
   bothLanesGreen,
+  macLaneGreen,
   checkCoverage,
   checkRepin,
   checkSignedString,
@@ -66,16 +67,20 @@ describe("substitution boundary: gaodes fallback-only, verify-then-admit (F13-VH
   });
 });
 
-describe("two CI lanes: Windows AND macOS green in v1 (F13-VH-01)", () => {
-  it("both lanes ship in v1", () => {
-    assert.deepEqual([...CI_LANES], ["windows-latest", "macos-latest"]);
+describe("macOS-only CI lane: approved matrix green gates entry (F13-VH-01; V2 pivot 2026-12-07)", () => {
+  it("the approved matrix ships macOS-only (historical both-OS becomes macOS matrix)", () => {
+    assert.deepEqual([...CI_LANES], ["macos-latest"]);
   });
 
-  it("both green passes; a missing or red macOS lane blocks exactly as Windows does", () => {
-    assert.equal(bothLanesGreen({ "windows-latest": "green", "macos-latest": "green" }).pass, true);
-    assert.equal(bothLanesGreen({ "windows-latest": "green", "macos-latest": "red" }).pass, false);
-    assert.equal(bothLanesGreen({ "windows-latest": "green", "macos-latest": "missing" }).pass, false);
-    assert.equal(bothLanesGreen({ "windows-latest": "red", "macos-latest": "green" }).pass, false);
+  it("macOS green passes; a missing or red macOS lane blocks", () => {
+    assert.equal(macLaneGreen({ "macos-latest": "green" }).pass, true);
+    assert.equal(macLaneGreen({ "macos-latest": "red" }).pass, false);
+    assert.equal(macLaneGreen({ "macos-latest": "missing" }).pass, false);
+  });
+
+  it("historical both-OS alias still resolves to the macOS matrix", () => {
+    assert.equal(bothLanesGreen({ "macos-latest": "green" }).pass, true);
+    assert.equal(bothLanesGreen({ "macos-latest": "red" }).pass, false);
   });
 });
 
@@ -110,10 +115,10 @@ describe("S-suite mapping + requirement-complete coverage (F13-VH-02/03; PS-SEAM
 
 describe("pilot protocol: synthetic-then-supervised entry + exit (F13-VH-04/05)", () => {
   it("entry needs all-green plus approval plus sign-off at ONE checkpoint", () => {
-    assert.equal(pilotEntryGate({ lanesGreenBoth: true, sSuiteGreenBoth: true, userApproved: true, verbatimSignedOff: true }).enter, true);
-    assert.equal(pilotEntryGate({ lanesGreenBoth: true, sSuiteGreenBoth: false, userApproved: true, verbatimSignedOff: true }).enter, false);
-    assert.equal(pilotEntryGate({ lanesGreenBoth: true, sSuiteGreenBoth: true, userApproved: false, verbatimSignedOff: true }).enter, false);
-    assert.equal(pilotEntryGate({ lanesGreenBoth: true, sSuiteGreenBoth: true, userApproved: true, verbatimSignedOff: false }).enter, false);
+    assert.equal(pilotEntryGate({ macLaneGreen: true, sSuiteGreen: true, userApproved: true, verbatimSignedOff: true }).enter, true);
+    assert.equal(pilotEntryGate({ macLaneGreen: true, sSuiteGreen: false, userApproved: true, verbatimSignedOff: true }).enter, false);
+    assert.equal(pilotEntryGate({ macLaneGreen: true, sSuiteGreen: true, userApproved: false, verbatimSignedOff: true }).enter, false);
+    assert.equal(pilotEntryGate({ macLaneGreen: true, sSuiteGreen: true, userApproved: true, verbatimSignedOff: false }).enter, false);
   });
 
   it("exit needs the objective floor plus sign-off; no numeric thresholds consulted", () => {

@@ -9,7 +9,7 @@ import { STALENESS_MAX_AGE_PIN } from "../tracker/index.js";
 import { SNIPPET_BOUND_STATUS, BACKOFF_STATUS } from "../adapter/donsetch-adapter.js";
 import { TRAIL_FRESHNESS_WINDOW_PIN } from "../retrieval/stack.js";
 import { PER_SKU_VISION_FLAGS } from "../eyes/classes.js";
-import { bothLanesGreen, pilotExitBar, WATCHED_METRICS, type WatchedMetric } from "../harness/index.js";
+import { macLaneGreen, pilotExitBar, WATCHED_METRICS, type WatchedMetric } from "../harness/index.js";
 import type { CiLane, LaneResult } from "../harness/index.js";
 
 /**
@@ -72,7 +72,7 @@ export interface ReleaseGateInput {
   unexplainedRollbacks: number;
   /** Refusal-string samples behaving as signed-off. */
   refusalStringsAsSignedOff: boolean;
-  /** Both OSes green (F13-VH-01). */
+  /** macOS-matrix green (F13-VH-01 macOS-only; V2 pivot 2026-12-07). */
   lanes: Record<CiLane, LaneResult>;
   /** PS-SEAM-07 ship blocker: the user-signed AGPL boundary review. */
   agplReviewSigned: boolean;
@@ -87,7 +87,7 @@ export interface ReleaseGateInput {
 /**
  * Objective-floor bar, IMPORTED explicitly from the harness (F13-VH-05/01):
  * zero unexplained rollbacks + refusal-string samples (via pilotExitBar) +
- * both-OSes green (via bothLanesGreen). Named here and checked by the gate.
+ * macOS-matrix green (via macLaneGreen). Named here and checked by the gate.
  */
 export interface ObjectiveFloorCheck {
   pass: boolean;
@@ -100,9 +100,9 @@ export function checkObjectiveFloor(input: {
   lanes: Record<CiLane, LaneResult>;
 }): ObjectiveFloorCheck {
   const reasons: string[] = [];
-  const lanesCheck = bothLanesGreen(input.lanes);
+  const lanesCheck = macLaneGreen(input.lanes);
   if (!lanesCheck.pass) {
-    reasons.push(`objective floor unmet (F13-VH-01, via harness bothLanesGreen): ${lanesCheck.reason}`);
+    reasons.push(`objective floor unmet (F13-VH-01 macOS-only, via harness macLaneGreen): ${lanesCheck.reason}`);
   }
   const exitCheck = pilotExitBar({
     metricsRecorded: Object.fromEntries(WATCHED_METRICS.map((m) => [m, true])) as Record<WatchedMetric, boolean>,
@@ -152,5 +152,5 @@ export function releaseGate(input: ReleaseGateInput): ReleaseOutcome {
     reasons.push("pilot exit BLOCKED without user sign-off on evidence, even when the floor holds (F13-VH-05)");
   }
   if (reasons.length > 0) return { verdict: "blocked", reasons };
-  return { verdict: "ship", reasons: ["v1 release bar met: pins complete, floor holds, AGPL review signed, both lanes green, mechanics done, S-suite re-green, user signed off"] };
+  return { verdict: "ship", reasons: ["v1 release bar met: pins complete, floor holds, AGPL review signed, macOS lane green, mechanics done, S-suite re-green, user signed off"] };
 }

@@ -71,21 +71,31 @@ export function admitFallback(_pin: FallbackPin, provenance: FallbackProvenance)
   return { admitted: true, reason: "gaodes fallback admitted verified-then-pinned, fallback-only (F13-VH-09)" };
 }
 
-// --- Two CI lanes (F13-VH-01: F13-Q1 USER OVERRIDE, both-in-v1) ---
+// --- macOS-only CI lane (F13-VH-01 as amended 2026-12-07 by the V2 pivot:
+// historical both-OS becomes the approved macOS matrix;
+// docs/v2-migration/REQUIREMENTS-F10-F18.md:277; PLAN.md:87,94; PS-GATE-11) ---
 
-export const CI_LANES = ["windows-latest", "macos-latest"] as const;
+export const CI_LANES = ["macos-latest"] as const;
 export type CiLane = (typeof CI_LANES)[number];
 export type LaneResult = "green" | "red" | "missing";
 
-export function bothLanesGreen(lanes: Record<CiLane, LaneResult>): { pass: boolean; reason: string } {
+export function macLaneGreen(lanes: Record<CiLane, LaneResult>): { pass: boolean; reason: string } {
   const missing = (CI_LANES as readonly string[]).filter((lane) => lanes[lane as CiLane] !== "green");
   if (missing.length > 0) {
     return {
       pass: false,
-      reason: `pilot entry blocked: lane(s) not green (${missing.join(", ")}); a missing or red macOS lane blocks exactly as Windows does (F13-VH-01)`,
+      reason: `pilot entry blocked: macOS lane(s) not green (${missing.join(", ")}) (F13-VH-01 macOS-only matrix)`,
     };
   }
-  return { pass: true, reason: "Windows AND macOS lanes green in v1 (F13-Q1 override; F13-VH-01)" };
+  return { pass: true, reason: "macOS lane green on the approved matrix (F13-VH-01 macOS-only; V2 pivot 2026-12-07)" };
+}
+
+/**
+ * @deprecated Historical both-OS name; preserved as an alias for the approved
+ * macOS matrix. New code uses macLaneGreen.
+ */
+export function bothLanesGreen(lanes: Record<CiLane, LaneResult>): { pass: boolean; reason: string } {
+  return macLaneGreen(lanes);
 }
 
 // --- S-suite (F13-VH-03: 13 coverage names from the tgo-uz53 record) ---
@@ -178,15 +188,15 @@ export function checkCoverage(entries: CoverageEntry[]): { pass: boolean; violat
 // --- Pilot entry gate (F13-VH-04: ONE checkpoint, three legs) ---
 
 export interface PilotEntryInput {
-  lanesGreenBoth: boolean;
-  sSuiteGreenBoth: boolean;
+  macLaneGreen: boolean;
+  sSuiteGreen: boolean;
   userApproved: boolean;
   verbatimSignedOff: boolean;
 }
 
 export function pilotEntryGate(input: PilotEntryInput): { enter: boolean; reason: string } {
-  if (!input.lanesGreenBoth || !input.sSuiteGreenBoth) {
-    return { enter: false, reason: "pilot entry BLOCKED: all-green on both OS lanes required (S-suite plus coverage-rule executable items) (F13-VH-04)" };
+  if (!input.macLaneGreen || !input.sSuiteGreen) {
+    return { enter: false, reason: "pilot entry BLOCKED: all-green on the approved macOS matrix required (S-suite plus coverage-rule executable items) (F13-VH-04; V2 pivot 2026-12-07)" };
   }
   if (!input.userApproved) {
     return { enter: false, reason: "pilot entry BLOCKED: explicit user approval required (F13-VH-04)" };
@@ -194,7 +204,7 @@ export function pilotEntryGate(input: PilotEntryInput): { enter: boolean; reason
   if (!input.verbatimSignedOff) {
     return { enter: false, reason: "pilot entry BLOCKED: verbatim sign-off on refusal/disclosure strings required (F13-VH-04)" };
   }
-  return { enter: true, reason: "pilot enters at ONE checkpoint: all-green + explicit approval + verbatim sign-off (F13-VH-04)" };
+  return { enter: true, reason: "pilot enters at ONE checkpoint: macOS-matrix all-green + explicit approval + verbatim sign-off (F13-VH-04)" };
 }
 
 // --- Pilot exit bar (F13-VH-05: user sign-off + objective floor, no numeric thresholds) ---

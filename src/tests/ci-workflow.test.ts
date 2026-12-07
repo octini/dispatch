@@ -3,8 +3,10 @@
 //
 // Dependency-free structural check: no YAML parser is in package.json, so
 // this asserts the file has no non-YAML `//` comments and that the designed
-// [windows-latest, macos-latest] x node 22/24 matrix plus the mac install
-// step are present. Full YAML validity is verified in CI itself.
+// macOS-only matrix (macos-latest x node 22/24; V2 pivot 2026-12-07) plus the
+// mac install step are present. Full YAML validity is verified in CI itself.
+// Historical both-OS becomes the approved macOS matrix
+// (REQUIREMENTS-F10-F18.md:277; PLAN.md:94; PS-GATE-11).
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -28,12 +30,13 @@ describe("ci workflow", () => {
     }
   });
 
-  it("keeps the windows + macos lanes and the node 22/24 matrix", () => {
+  it("keeps the macOS-only lane and the node 22/24 matrix (V2 pivot)", () => {
     const { text } = readWorkflow();
     assert.match(text, /name:\s*dispatch-ci/);
     assert.match(text, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
-    assert.ok(text.includes("windows-latest"), "windows lane present");
+    assert.ok(!text.includes("windows-latest"), "windows lane absent on the approved macOS matrix");
     assert.ok(text.includes("macos-latest"), "macos lane present");
+    assert.match(text, /os:\s*\[macos-latest\]/);
     assert.match(text, /node:\s*\[22,\s*24\]/);
     assert.match(text, /strategy:/);
     assert.match(text, /matrix:/);
