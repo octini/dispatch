@@ -118,6 +118,11 @@ import {
   runStartupUpdateIO,
 } from "./update-stage.js";
 import {
+  classifyOs,
+  type OsFamily,
+  type OsOutcome,
+} from "./self-update.js";
+import {
   assertVisionPin,
   carryStampThroughEnvelope,
   NO_EYES_DISCLOSURE,
@@ -522,10 +527,25 @@ export interface DispatchServiceBindings {
    * non-positive), the startup check is the only check. The scheduled check
    * reports drift only — staging stays user-commanded (F6-PD-04). */
   readonly updateCheckIntervalMs?: number | undefined;
-  /** Health-probe seam for the BQ8 gate (dispatch-sk9 Stage B): the adapter
-   * may report setup health explicitly. Absent the startup path probes
-   * deps/ (checkDepsHealth). Tests bind this; production leaves it absent. */
-  readonly updateHealthy?: boolean | undefined;
+  /** Health-probe seam for the BQ8 gate (dispatch-sk9 Stage B/C): the adapter
+   * binds a callback reporting setup success/failure (the REAL signal — the
+   * plugin resolves it at check time; a throwing probe falls back to the
+   * structural deps/ probe). Tests bind plain booleans (or a throwing
+   * function for the fallback); absent the startup path probes deps/
+   * (checkDepsHealth). */
+  readonly updateHealthy?: boolean | (() => boolean) | undefined;
+  /** Explicit experiment override flag (dispatch-sk9 Stage C, F6-PD-09): the
+   * user's opt-in for an unlisted OS. When absent, the unsupported OS
+   * refuses. Config-data, carried by the adapter from the plugin option. */
+  readonly osOverride?: boolean | undefined;
+  /** Injected degraded-banner value (dispatch-sk9 Stage C, F6-PD-09):
+   * config-data overriding the kernel's disclosed default fallback. Absent
+   * the kernel default applies (marked UNVERIFIED pending the build pin). */
+  readonly osDegradedBanner?: string | undefined;
+  /** Prereq probe seam (dispatch-sk9 Stage C, F6-PD-09/10 tests): platform +
+   * Node version override. Tests bind this; production leaves it absent
+   * (process.platform / process.version apply). */
+  readonly prereqProbe?: { readonly platform?: string; readonly nodeVersion?: string } | undefined;
   /** AGPL ship-gate flag (Stage C, F10-WR-11): the adapter reads the
    * config/plugin option and passes it here; default false (fail-closed).
    * The kernel's resolveShipGate consumes it. The flag is wired end-to-end
@@ -2244,6 +2264,70 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
  * defense-in-depth per the F2 design), so a denied tool call surfaces as
  * a thrown block, not a log line.
  */
+/**
+ * dispatch-sk9 Stage C (F6-PD-09): host platform → the kernel OS class. The
+ * pivot drops Windows hosts to "other" (refused without the experiment
+ * override flag, never proceeding banner-free); an empty/unreadable platform
+ * reads as "uncertain" (the STRICTER branch — refuse). Every other
+ * classified host is "other" (refused without the override flag).
+ */
+export function mapNodePlatform(platform: string): OsFamily {
+  if (platform === "darwin") return "macos";
+  if (platform === "linux") return "linux";
+  if (platform.length === 0) return "uncertain";
+  return "other";
+}
+
+export interface PrereqWiringInput {
+  platform: string;
+  nodeVersion: string | null;
+  overrideFlag: boolean;
+  degradedBanner?: string | undefined;
+}
+
+export interface PrereqWiring {
+  os: OsFamily;
+  outcome: OsOutcome;
+}
+
+/**
+ * dispatch-sk9 Stage C (F6-PD-09/10): the setup's prerequisite gate. The
+ * setup itself IS the manifest check — prereqsOk reads true and the kernel
+ * classifyOs decides on the OS class + the live Node version vs NODE_FLOOR
+ * (the kernel's compareVersions, live). The kernel's reason/disclosure
+ * surface VERBATIM in update.prereq (contract 3 — no paraphrase); the banner
+ * rides the same line at setup (runtime) and never waives fixed integrity
+ * (the update path still runs fully on proceed-banner).
+ */
+export function resolvePrereqForSetup(input: PrereqWiringInput): PrereqWiring {
+  const os = mapNodePlatform(input.platform);
+  const outcome = classifyOs({
+    os,
+    nodeVersion: input.nodeVersion,
+    overrideFlag: input.overrideFlag,
+    prereqsOk: true,
+    ...(input.degradedBanner !== undefined ? { degradedBanner: input.degradedBanner } : {}),
+  });
+  return { os, outcome };
+}
+
+/**
+ * dispatch-sk9 Stage C: the BQ8 health-signal resolution. The adapter binds
+ * a callback (setup success/failure — the REAL signal); tests bind plain
+ * booleans. A throwing probe falls back to the structural check (undefined —
+ * runStartupUpdateIO probes deps/).
+ */
+export function resolveUpdateHealthy(value: boolean | (() => boolean) | undefined): boolean | undefined {
+  if (typeof value === "function") {
+    try {
+      return value();
+    } catch {
+      return undefined;
+    }
+  }
+  return value;
+}
+
 export async function setupDispatchPlugin(
   ctx: DispatchHostContext,
   registry: GrantRegistry,
@@ -2598,6 +2682,40 @@ export async function setupDispatchPlugin(
     log("retrieval.donsetch.version", { ok: false, reason: err instanceof Error ? err.message : String(err) });
   }
 
+  // F6-C prerequisite manifest (dispatch-sk9 Stage C, F6-PD-09/10): the OS
+  // class + the Node floor gate the startup update path. Best-effort
+  // warn-only — a refusal skips the update path with disclosure, never
+  // blocks load. The decision log carries the kernel's reason/disclosure
+  // VERBATIM (contract 3); the banner rides the setup log (runtime) and
+  // never waives fixed integrity (the update path still runs fully on
+  // proceed-banner).
+  let prereqRefused = false;
+  let prereqSkipReason = "";
+  try {
+    const prereq = resolvePrereqForSetup({
+      platform: bound?.prereqProbe?.platform ?? process.platform,
+      nodeVersion: bound?.prereqProbe?.nodeVersion ?? process.version,
+      overrideFlag: bound?.osOverride ?? false,
+      ...(bound?.osDegradedBanner !== undefined ? { degradedBanner: bound.osDegradedBanner } : {}),
+    });
+    log("update.prereq", {
+      os: prereq.os,
+      verdict: prereq.outcome.verdict,
+      reason: prereq.outcome.reason,
+      disclosure: prereq.outcome.disclosure,
+      ...(prereq.outcome.banner !== null ? { banner: prereq.outcome.banner } : {}),
+    });
+    if (prereq.outcome.verdict === "refused") {
+      prereqRefused = true;
+      prereqSkipReason = prereq.outcome.disclosure;
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    prereqRefused = true;
+    prereqSkipReason = reason;
+    log("update.prereq.refused", { reason });
+  }
+
   // F6-B startup update check (dispatch-sk9 Stage B, F6-PD-04/05): the
   // next-restart activation + the drift disclosure. Best-effort warn-only —
   // a failure never blocks load (F6 §7.7). Staging is user-commanded only
@@ -2609,7 +2727,12 @@ export async function setupDispatchPlugin(
   // user-commanded (F6-PD-04).
   try {
     const updateRoot = bound?.updateRoot;
-    if (typeof updateRoot !== "string" || updateRoot.length === 0) {
+    const updateHealthy = resolveUpdateHealthy(bound?.updateHealthy);
+    if (prereqRefused) {
+      log("update.startup.skipped", {
+        reason: `prerequisite gate refused — the startup check is skipped with disclosure (F6-PD-09): ${prereqSkipReason}`,
+      });
+    } else if (typeof updateRoot !== "string" || updateRoot.length === 0) {
       log("update.startup.skipped", {
         reason: "no update root bound (services.updateRoot); manual-deploy posture — the startup check runs when the adapter binds the live root (F6-B)",
       });
@@ -2618,7 +2741,7 @@ export async function setupDispatchPlugin(
         root: updateRoot,
         ...(bound?.installRecordPath !== undefined ? { recordPath: bound.installRecordPath } : {}),
         ...(bound?.updateSource !== undefined ? { updateSource: bound.updateSource } : {}),
-        ...(bound?.updateHealthy !== undefined ? { healthy: bound.updateHealthy } : {}),
+        ...(updateHealthy !== undefined ? { healthy: updateHealthy } : {}),
         at: new Date().toISOString(),
         trigger: "startup-check",
       });
@@ -2631,7 +2754,11 @@ export async function setupDispatchPlugin(
       });
     }
     const schedule = resolveUpdateCheckSchedule(bound?.updateCheckIntervalMs);
-    if (schedule.mode === "startup-only") {
+    if (prereqRefused) {
+      log("update.check.unscheduled", {
+        reason: `prerequisite gate refused — no scheduled check without a passing gate (F6-PD-09): ${prereqSkipReason}`,
+      });
+    } else if (schedule.mode === "startup-only") {
       log("update.check.startup-only", {
         reason: "no check interval configured; the startup check is the only check (F6-B)",
       });

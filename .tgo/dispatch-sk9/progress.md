@@ -236,3 +236,179 @@ review follows).
   the outage disclosure (never the manual-deploy-only line), no swap.
 - Gates: `npm test` 2768 pass / 0 fail (baseline 2767 + 1 new round-2 it);
   `npx tsc --noEmit` clean. No commit, no deploy.
+
+## Stage B commit (2026-12-07)
+
+- Commit: da3dded16670397a9126dd9495abdbbac4d53118 ("dispatch-sk9 Stage B:
+  staging-and-swap + startup check (staging slot, activation lock,
+  kept-prior revert, BQ8 health gate, kill-switch, drift check); Horowitz
+  READY"). `git show --name-only` matches the 7-path set (6 files +
+  force-added progress.md); AGENTS.md, .beads/interactions.jsonl, all
+  other .tgo files, .cortexkit/ excluded. No push.
+- Gates: `npm test` 2768 pass / 0 fail (746 suites); `npx tsc --noEmit`
+  clean.
+- Build: `npm run build` ok (tsc + stamp + postbuild: "dist closure
+  complete (10 files)", "deployed layout resolves (deps/v2 link
+  present)"). dist/BUILD-COMMIT stamps
+  ea8662777c4d3921355e43bb42e0f8d5a0bdfee8, matches HEAD at build time
+  (the Stage-A commit; Stage-B tree uncommitted at build — same posture
+  as the Stage-A fold-c note: only src/scripts feed dist).
+- Deploy (live-244, port 49378): Target 1 `diff -r dist/v2
+  deps/dispatch-dist` identical; Target-2 closure identical (root-4
+  diff -q, seats/eyes `diff -rq --exclude='*.d.ts'`, bootstrap
+  `diff -q`); Target-3 `diff -r skills deps/skills` identical;
+  `node --check deps/dispatch-adapter/index.js` ok; `deps/v2` symlink ->
+  dispatch-dist intact (`diff -q deps/v2/skills.js dist/v2/skills.js`).
+- Service 49378 restarted (old PID 76591 -> new PID 25029, port closed
+  between); poll gate 106 total / 0 failed (all active), dispatch
+  present.
+- 11-tool battery: ELEVEN dispatch-namespace `tools.add` distinct in the
+  post-restart burst (t >= 02:25:41Z) — approve, bead, complete, delegate,
+  memory, retrieve, review, sdd, skill, status, vision.
+- Startup-check skip observable post-restart (the recorded plan's F6-C
+  deferral: the adapter does NOT yet bind updateRoot): two
+  `update.startup.skipped` lines, post-restart at 02:25:41.097Z, reason
+  "no update root bound (services.updateRoot); manual-deploy posture —
+  the startup check runs when the adapter binds the live root (F6-B)".
+
+## Stage C (dispatch-sk9: the prerequisite manifest + the verbatim strings + the adapter binding, F6-PD-09/10)
+
+Objective: PD-09 the classifyOs wiring (OS class, banner, override, stricter);
+PD-10 the Node floor vs NODE_FLOOR (22.19.0, compareVersions live); section-7
+contract 3 the verbatim refusal/disclosure strings; the Stage B recorded plan
+(the adapter binds updateRoot + updateHealthy; updateSource + interval stay
+absent); the remaining P6 probes. Implementation + tests; no commit (Horowitz
+review follows).
+
+### Touch set
+- `src/v2/plugin.ts` — three bindings + one widened seam + three exported
+  helpers + the prereq gate block before the F6-B startup block:
+  - `osOverride?: boolean` (config-data experiment override; absent refuses).
+  - `osDegradedBanner?: string` (config-data injected banner; absent the
+    kernel default applies, UNVERIFIED pending the build pin).
+  - `prereqProbe?: { platform?, nodeVersion? }` (test seam; production reads
+    process.platform / process.version).
+  - `updateHealthy` widened to `boolean | (() => boolean) | undefined` (the
+    adapter binds a setup success/failure callback; booleans still pass).
+  - `mapNodePlatform` (darwin→macos, linux→linux, win32→other per the pivot,
+    other→other, empty→uncertain), `resolvePrereqForSetup` (the setup IS the
+    manifest check: prereqsOk true, kernel classifyOs decides), and
+    `resolveUpdateHealthy` (fn resolves live; a throwing probe falls back to
+    the structural check).
+  - The `update.prereq` line (os/verdict + the kernel reason/disclosure
+    VERBATIM + the banner when warranted — the setup log IS the runtime
+    banner); a refused gate skips the update path with disclosure
+    (`update.startup.skipped` + `update.check.unscheduled`), never blocking
+    load. On proceed-banner the update path still runs fully (the banner
+    never waives fixed integrity).
+- `src/tests/dispatch-sk9-stage-c.test.ts` (new, 20 its) — P6-14a-d (pure +
+  setup-level), the Node floor, the banner-keeps-integrity, the override,
+  the health callback (true/false/throwing → structural fallback; false is
+  REAL → BQ8 parked), the verbatim audit, P6-01 (npm-free PATH + real git
+  fixture), P6-04 (npm/brew checksums), P6-07 (corrupt kept prior warns,
+  record untouched), P6-15 (bd missing installs / below-floor upgrades /
+  429 verbatim; always-trust cited F2-owned), P6-17 (moved tag =
+  mismatch/bump-refuse + drift-warn), the bound-root-runs-checked baseline.
+- No script changes (the audit cleared them: stage-update/revert/write
+  scripts print kernel disclosures verbatim or own IO-layer strings).
+
+### Decisions (the RECORD choices the task demands)
+- prereqsOk reads true at setup: the setup's OS-class + Node-floor check IS
+  the manifest enforcement; the kernel's `prereqsOk: false` branch stays the
+  install-time manifest-failure path (kernel-tested).
+- Refusal skips but never blocks: the F6-B block is best-effort warn-only by
+  design, so the gate composes as skip-with-disclosure (no new block mode).
+- The health callback reflects the PREVIOUS setup epoch (setup N-1
+  success/failure; initial healthy — no failure observed). A current-epoch
+  signal is unobservable at check time (the check runs mid-setup). Structural
+  probing is NOT duplicated in the callback: when the adapter binds
+  callback-true the structural probe is skipped by design (the callback is
+  the REAL signal per the recorded plan); absent/throwing falls back to
+  checkDepsHealth.
+- P6-14's Windows member stays dropped per the pivot (win32→other, refused
+  without override — encoded in mapNodePlatform + the override test).
+- P6-02/05/06/08/09/16/18 are cited, never re-decided: one composition it
+  pins drift/no-op/verify agreement; the suites own the rest.
+
+### Verbatim audit (contract 3 — result: NO fixes needed)
+- update-stage.ts carries kernel strings verbatim: the startup/drift paths
+  pass `outcome.reason/disclosure` through untouched; the kill-switch FILE
+  line (`kill-switch file update-disabled present`) and the manifest/lock/
+  copy-failure lines are distinct IO-layer disclosures with no kernel
+  counterpart (not paraphrases). `stagedDueReason` matches the kernel
+  downgrade + pre-swap wording exactly (pinned by a Stage-C parity test).
+- The one composition (`checkDriftOnce` refused-resolution: resolver
+  disclosure + `current state kept, warned; never a partial install`) is the
+  recorded round-2 posture (refused = outage posture, never the
+  manual-deploy line) — disclosed composition, SOUND.
+- Scripts print `staged.disclosure`/resolver disclosures verbatim; the
+  `update.staged tag=...` console line is a new trigger line, not a kernel
+  rewording. install-record's deploy-verify string is a distinct deploy
+  situation (not the install mismatch). plugin.ts `update.prereq` carries the
+  kernel strings by strict equality (Stage-C test asserts `===`).
+
+### Status
+- STAGE C COMPLETE, uncommitted. Gates: `npm test` 2788 pass / 0 fail
+  (baseline 2768 + 20 new Stage-C its, 750 suites); `npx tsc --noEmit`
+  clean. Next: Horowitz review, then the Stage-C deploy (no deploy this
+  stage).
+- Tool note: the `write`/`edit` tool floor mismatch persists (as in Stage
+  A), so plugin.ts edits + the new test file went through bash heredocs +
+  python precise replacements; content verified via tsc + tests.
+
+### Stage-C deploy checklist (post-review; the adapter binding lands at deploy)
+- Adapter diff (live-owned `deps/dispatch-adapter/index.js`, NOT repo
+  source — apply at deploy, then `node --check`):
+  1. Module scope: add `let priorSetupFailed = false;` beside
+     `setupEpoch`/`persistActive`.
+  2. `sharedServices`: add `updateRoot: PILOT_ROOT,` and
+     `updateHealthy: () => !priorSetupFailed,` (the REAL signal; the
+     initial healthy reads "no failure observed"). `updateSource` stays
+     ABSENT (manual-deploy posture — the repo carries no tags yet);
+     `updateCheckIntervalMs` stays ABSENT (startup-only).
+  3. Wrap `await captured.setup(hostCtx)` in try/catch: on throw set
+     `priorSetupFailed = true` and rethrow; on success set
+     `priorSetupFailed = false` before the `exact.setup.done` log.
+- `node --check deps/dispatch-adapter/index.js` must pass after the edit.
+- Restart the service (live-244 pattern: stop, start, poll gate 106/0).
+- Post-restart verification: the `update.startup` line must be
+  `update.startup.checked` (manual-deploy-only no-op while the source is
+  absent — never `update.startup.skipped` for a missing root), and the new
+  `update.prereq` line must read `verdict: proceed, os: macos` (darwin host,
+  node v26 ≥ floor 22.19.0).
+
+## Stage C commit (PENDING hash — filled post-commit)
+
+- Commit message: "dispatch-sk9 Stage C: prerequisite manifest wiring (OS/Node gate, verbatim strings, health callback seam, remaining probes); Horowitz READY". `git show --name-only` matches the 3-path set (src/v2/plugin.ts, src/tests/dispatch-sk9-stage-c.test.ts + force-added progress.md); AGENTS.md, .beads/interactions.jsonl, all other .tgo files excluded. No push.
+- NIT folds (Horowitz READY three minor gaps): (a) the prereq catch branch treats a throw as REFUSED-with-disclosure (`update.prereq.refused` carrying the throw's message as reason; `prereqRefused=true` so the update path skips) — the stricter, spec-consistent direction (was fail-open `update.prereq.warned`, proceeded ungated); new test: the throwing nested probe getter → refused, `update.startup.skipped` + `update.check.unscheduled`, never `update.startup.checked`. (b) `prereqProbe.nodeVersion` typed `string` (not `string | null`) — `??` no longer collapses null to the live `process.version` through the setup wiring; the null→refuse path stays kernel-direct-call-only (`PrereqWiringInput`/`classifyOs` keep `string | null`). (c) The P6-06 comment corrected: the downgrade wording is pinned via regex above (`/sole carve-out is the explicit user revert/`); the `===` equivalence holds by construction per the kernel templates.
+- Gates: `npm test` 2789 pass / 0 fail (baseline 2788 + 1 new throwing-probe it, 750 suites); `npx tsc --noEmit` clean.
+- Build: `npm run build` ok (tsc + stamp + postbuild "dist closure complete (10 files)", "deployed layout resolves (deps/v2 link present)"). dist/BUILD-COMMIT stamps da3dded16670397a9126dd9495abdbbac4d53118, matches HEAD at build time (the Stage-B commit; Stage-C tree uncommitted at build — same posture as the Stage-A fold-c note: only src/scripts feed dist).
+- Deploy (live-244, port 49378): Target 1 `diff -r dist/v2 deps/dispatch-dist` identical; Target-2 closure identical (root-4 `diff -q`, seats/eyes `diff -rq --exclude='*.d.ts'`, bootstrap `diff -q`); Target-3 `diff -r skills deps/skills` identical; `node --check deps/dispatch-adapter/index.js` ok; `deps/v2` symlink -> dispatch-dist intact (`diff -q deps/v2/skills.js dist/v2/skills.js`, `readlink deps/v2` → dispatch-dist).
+- Adapter binding (live-owned `deps/dispatch-adapter/index.js`, NOT repo source): module scope `let priorSetupFailed = false` (initial healthy — no failure observed); `services` gains `updateRoot: PILOT_ROOT` (the live root /Users/ryan/opencode/dispatch-live-244) + `updateHealthy: () => !priorSetupFailed` (the REAL signal); `updateSource` stays ABSENT (manual-deploy posture — the config key wired for the post-push future); `updateCheckIntervalMs` stays ABSENT (startup-only). `await captured.setup(hostCtx)` wrapped: success clears (`priorSetupFailed = false` before `exact.setup.done`), throw sets (`priorSetupFailed = true`) + rethrows. `node --check` passes after the edit.
+- Service 49378 restarted; poll gate 106 total / 0 failed (dispatch active).
+- 11-tool battery: ELEVEN dispatch-namespace distinct in the post-restart burst (after last setup.epoch) — approve, bead, complete, delegate, memory, retrieve, review, sdd, skill, status, vision.
+- POST-RESTART VERIFICATION (the startup check RUNS, never skipped): `update.prereq` {os: macos, verdict: proceed, reason: "supported OS (macos): proceeds (F6-PD-09)"} at 2026-12-07T02:50:25.870Z; `update.startup.checked` {verdict: no-op, reason/disclosure: "no updateSource configured: the manual deploy is the only path; the git-tag install activates when the source is configured (F6-PD-01)"} at 2026-12-07T02:50:25.873Z (the manual-deploy-only no-op — never `update.startup.skipped` for a missing root); `update.check.startup-only` follows. Mid-deploy evidence (same process, pre-restart): the new-adapter + old-dist setup ran checked-without-prereq, then the new-dist setup ran prereq+checked — each half verified independently before the restart.
+
+## The extraction checklist (section-7 contract 4 — F6-PD-06; PREPARED, awaiting the user's word)
+
+Status: the product-repo split is NOT executed (no explicit user word — the
+gate holds). The checklist below is the prepared record for the split at
+build start; the split itself, the beads init, and the Dispatcher repair all
+wait on the user's explicit word.
+
+1. Docs move: `docs/pi-successor/*` becomes the product repo's docs root
+   (the TGO repo keeps tracker history + session links only).
+2. Cutover: all future source, tests, and release artifacts land in the
+   product repo from the word forward; the TGO tree freezes for product
+   work (tracker/links only).
+3. Beads init: the product repo initializes its OWN beads store at
+   extraction (planning refs travel as links/exports — never silent copies
+   claiming live authority).
+4. Links/exports: cross-repo references resolve via the links/exports
+   manifest only; after extraction the product repo owns its install
+   records, update logs, license verdicts, and the AGPL boundary review.
+5. Dispatcher repair: the Dispatcher owns reference repair at extraction
+   (recorded owner); planning-issue refs that break in the move park for
+   the user, never silently rewritten.
+6. Refusal case: with NO explicit user word, any split proposal refuses and
+   the single-repo layout stands unchanged (P6-11).
