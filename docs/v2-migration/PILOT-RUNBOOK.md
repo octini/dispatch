@@ -74,6 +74,16 @@ Instrumentation is counters and logs only; nothing measured gates anything in v1
 - **Ledger preservation:** preserve ledgers/artifacts (task/lineage identities, session ledgers, spend, bars, verdicts, budgets, approvals, side-effect records, Magic writes/history) as source-linked evidence; capture before any recovery restore.
 - **Reproduced-green re-entry:** re-entry BLOCKED until the failing scenario reproduces green AND F13 evidence is refreshed; rollback/re-entry consume and reset no review budget.
 
+### Rollback procedure (numbered steps — VH-08; PRD:306-307)
+
+1. **Flip to harness-only (the user's explicit action; stops supervised operation; never a restore of older state).** Mechanism RECORDED per the existing surfaces — the F6 `data/update-disabled` kill-switch disables only the UPDATE check, never the plugin, so the plugin flip is the config disable-prefix: `-dispatch` in `plugins` (§2 records the spelling "Prefix an ID or wildcard with `-` to disable it"), applied at the highest-precedence inline guard in `pilot-env.sh` (`OPENCODE_CONFIG_CONTENT='{"plugins":["-*",...]}'`), plus stopping the managed service (`pilot-opencode service stop` + port-closed verify per §8.2.5). No raw kill (recorded-PID-only constraint, §2).
+2. **Revoke grants (F2 composition).** Revoke live pilot-scoped Dispatch grants: keyed-slot grants via `revokeKeyedGrant` / `revokeKeyedSlotGrant` (`src/retrieval/stack.ts`, `src/adapter/donsetch-adapter.ts` F10-Q7 home — revocation clears the keyed grant; the next keyed activation re-checks); task-scoped approvals via `revokeApproval` (standing-allowlist entries are user-only); plus native saved permissions/session rules. Removing the isolated directory alone is NOT revocation.
+3. **Preserve ledgers (before any recovery restore).** Capture: session ledgers, `<pilot-root>/tmp/dispatch-pilot.jsonl`, task/lineage identities, spend/bars/budgets, approvals, side-effect records, Magic writes/history (§8.7 ledger-preservation rule). Capture first, restore second.
+
+### Re-entry procedure (VH-08; PRD:308)
+
+Re-entry BLOCKED until the failing scenario reproduces green AND F13 evidence is refreshed; rollback/re-entry consume and reset no review budget (F1 task budgets + the ONE shared integration budget stand unchanged). Reproduced-green = the three re-runs green: S-suite green + coverage complete (`checkCoverage`) + strings match (`checkStringsMatch` full-294). The harness wiring: `reentryGate(checkReproducedGreen({ sSuiteGreen, coveragePass, stringsMatchPass }).reproduced)` (`src/harness/index.ts`) — `enter: true` only when all three hold.
+
 ## 6. Exit criteria
 
 **"Pilot evidence accepted"** = user sign-off over the pilot evidence PLUS the objective floor (F13-VH-05 / validation-harness.md §2.5; PLAN.md:319): watched metrics §4 items 1-7 (the seven PRD:303-305 metrics) recorded over the window, ZERO unexplained rollbacks, strings behaving as signed-off. The §4 item-8 F7 falsifier counters (F13-VH-06) and the §4 item-2 BQ4 resume-hit-rate counters (F13-VH-07) are record-only and NEVER gate pilot exit. Exit without user sign-off is BLOCKED even when the floor holds. Scoped exceptions are recorded as exceptions, never as clean passes (PLAN.md:319); an accepted exception never converts failed evidence into PASS (PLAN.md:339-340).
@@ -91,6 +101,21 @@ Instrumentation is counters and logs only; nothing measured gates anything in v1
 | G5/G7 residuals (worktree_create 3x500; permission.evaluate gaps; nested executes; MCP catalog) + G10–G14 live gates (Phase-4 synthetic rehearsal only) | EARLY-RESULTS.md G5/G7/G10–G14 rows |
 
 SETTLED 2026-10-14 (user approval): pilot window = two weeks, ~10-15 tasks. In-scope deferred legs: the G6 Go catalog; the G8 search chain + quotas; full-294 string coverage as exercised; live multimodal with at least one image; the statusline/TUI visibility; the G5/G7 residuals. Recorded exceptions (never passes): the Copilot-backed G6 legs per the user's skip; the G10-G14 live gates; the paid lanes.
+
+### Live halves (S-suite PENDING-LIVE — VH-03; gate the LIVE pilot entry)
+
+Status: PENDING-LIVE (recorded; the live halves' evidence = the supervised pilot's live runs — the user's daily use IS the pilot; a half's green = the user's sign-off on its live evidence). The entry-gate script (`scripts/pilot-entry-gate.mjs`, leg ii) runs the executable halves; these two ride inside the suite as skips, NOT as gates there — they gate the LIVE pilot entry (Stage B record).
+
+1. **PS-GATE-06 mount-visibility (TUI panel mount; static half: `probeGate` / `probeHealth` in `src/tracker/index.ts`).**
+   - Setup: a live TUI session with the Dispatch panel mounted.
+   - Action: observe mount visibility (mounted + visible?).
+   - Assertion: mounted+visible serves the `panel-tab` form; a mounted-but-invisible (or unmounted) live outcome serves the disclosed fallback; a null probe (no live wiring) stays `UNVERIFIED` with the disclosed banner — never a silent downgrade or blank (the static half's three forms: `panel-tab` / `fallback-disclosed` / `UNVERIFIED`).
+   - Blocker (exact, 2026-09-28): headless run reports "not a tty" — no interactive TUI possible, visibility unverifiable here.
+2. **PS-GATE-05 Magic cleanliness (path-(a) pin; static half: `gatePathPin` in `src/context/working.ts`).**
+   - Setup: a live keyed-model session; the probe result returned to the user before anything pins.
+   - Action: run the live cleanliness probe on path (a) (disable-historian + native compaction).
+   - Assertion: `gatePathPin(true)` pins `MAGIC_PATH` only after the user saw the probe result — no path lock-in without user review.
+   - Blocker (exact, 2026-09-28): piped run answers "No API key found for the selected model" — no keyed model session in scope.
 
 ## 7. Candidate pilot projects (user picks one; proposed 2026-10-14)
 

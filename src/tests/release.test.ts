@@ -10,6 +10,7 @@ import {
   type PinRecordInput,
   type ReleaseGateInput,
 } from "../release/index.js";
+import { coverageEntriesForCheck } from "../harness/coverage-map.js";
 
 function pins(over: Partial<PinRecordInput> = {}): PinRecordInput {
   return {
@@ -32,7 +33,9 @@ function input(over: Partial<ReleaseGateInput> = {}): ReleaseGateInput {
     lanes: { "macos-latest": "green" },
     agplReviewSigned: true,
     rollbackMechanicsDone: true,
-    sSuiteRegreen: true,
+    coverage: coverageEntriesForCheck(),
+    stringsMatchPass: true,
+    sSuiteGreen: true,
     userSignedOff: true,
     ...over,
   };
@@ -111,7 +114,7 @@ describe("ship blockers (PS-SEAM-07; F13-VH-08; S-suite; sign-off)", () => {
   });
 
   it("a missing S-suite regression re-green blocks", () => {
-    assert.equal(releaseGate(input({ sSuiteRegreen: false })).verdict, "blocked");
+    assert.equal(releaseGate(input({ sSuiteGreen: false })).verdict, "blocked");
   });
 
   it("exit without user sign-off blocks even when the floor holds", () => {

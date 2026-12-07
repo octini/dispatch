@@ -3,14 +3,22 @@
 // PS-SEAM-07/13 + PS-GATE-08. The gate CHECKS the pin record, never fills it:
 // open pins stay open here; an incomplete pin record blocks
 // shipment. Enforcement is unverified until probes decide.
+// Stage C (dispatch-47k): the gate composes all five legs — the macOS lane
+// green (via harness macLaneGreen) + the AGPL signature + the coverage
+// completeness (via harness checkCoverage over the Stage-A map) + the strings
+// match (the full-294 checkStringsMatch run by the procedure) + the S-suite
+// green (run by the procedure). RELEASE_PROCEDURE documents the release steps
+// (checks → build → push): the AGPL signature gates the PUSH per the F10
+// work, the coverage/strings/S-suite gate the release VERDICT.
 
 import { LOCK_TTL_PIN, PARK_DEADLINE_PIN } from "../beads/index.js";
 import { STALENESS_MAX_AGE_PIN } from "../tracker/index.js";
 import { SNIPPET_BOUND_STATUS, BACKOFF_STATUS } from "../adapter/donsetch-adapter.js";
 import { TRAIL_FRESHNESS_WINDOW_PIN } from "../retrieval/stack.js";
 import { PER_SKU_VISION_FLAGS } from "../eyes/classes.js";
-import { macLaneGreen, pilotExitBar, WATCHED_METRICS, type WatchedMetric } from "../harness/index.js";
+import { checkCoverage, macLaneGreen, pilotExitBar, WATCHED_METRICS, type CoverageEntry, type WatchedMetric } from "../harness/index.js";
 import type { CiLane, LaneResult } from "../harness/index.js";
+import { universeGapFor } from "../harness/coverage-map.js";
 
 /**
  * Release-gating pins (PRIMARY-SPEC section 8 + PS-GATE-08 confirm): the lock
@@ -78,8 +86,12 @@ export interface ReleaseGateInput {
   agplReviewSigned: boolean;
   /** F13-VH-08 mechanics present: flip + revocation + preservation + reproduced-green re-entry. */
   rollbackMechanicsDone: boolean;
-  /** S-suite regression re-green at pilot exit. */
-  sSuiteRegreen: boolean;
+  /** F13-VH-02 (Stage C): the Stage-A map entries the gate checks via checkCoverage — a missing mapping BLOCKS. */
+  coverage: CoverageEntry[];
+  /** F13-VH-11 (Stage C): the full-294 checkStringsMatch pass flag from the release procedure's strings run. */
+  stringsMatchPass: boolean;
+  /** F13-VH-03 (Stage C; renames the Stage-B sSuiteRegreen per the spec wording): the S-suite green flag from the release procedure's S-suite run. */
+  sSuiteGreen: boolean;
   /** User sign-off on the watched metrics. */
   userSignedOff: boolean;
 }
@@ -145,12 +157,49 @@ export function releaseGate(input: ReleaseGateInput): ReleaseOutcome {
   if (!input.rollbackMechanicsDone) {
     reasons.push("F13-VH-08 mechanics incomplete: rollback flip + grant revocation + ledger preservation + reproduced-green re-entry all required");
   }
-  if (!input.sSuiteRegreen) {
-    reasons.push("S-suite regression re-green at pilot exit missing (PRIMARY-SPEC section 8)");
+  // VH-02 fail-closed (Stage C fix): checkCoverage enforces per-entry shape
+  // only — [] passes it silently. The leg composes the universe gap so an
+  // absent or universe-incomplete map BLOCKS with the absence named.
+  if (!Array.isArray(input.coverage) || input.coverage.length === 0) {
+    reasons.push("coverage map absent (F13-VH-02): the release procedure's coverage run produced no entries — a missing mapping BLOCKS");
+  } else {
+    const gap = universeGapFor(input.coverage);
+    if (gap.length > 0) {
+      reasons.push(`coverage incomplete (F13-VH-02, universe): missing ID(s): ${gap.join(", ")}`);
+    }
+    // Inside the array-positive branch only (round-2 fix): the non-array map
+    // BLOCKS above — checkCoverage never runs on it, so the gate returns the
+    // structured verdict with every other leg's reasons, never a throw.
+    const coverageCheck = checkCoverage(input.coverage);
+    if (!coverageCheck.pass) {
+      reasons.push(`coverage incomplete (F13-VH-02, via harness checkCoverage): ${coverageCheck.violations.join("; ")}`);
+    }
+  }
+  if (!input.stringsMatchPass) {
+    reasons.push("strings mismatch (F13-VH-11 full-294 checkStringsMatch): runtime text deviates from the signed-off register — the release procedure's strings run must pass");
+  }
+  if (!input.sSuiteGreen) {
+    reasons.push("S-suite not green (F13-VH-03): the release procedure runs the S-suite before the release — red BLOCKS the verdict");
   }
   if (!input.userSignedOff) {
     reasons.push("pilot exit BLOCKED without user sign-off on evidence, even when the floor holds (F13-VH-05)");
   }
   if (reasons.length > 0) return { verdict: "blocked", reasons };
-  return { verdict: "ship", reasons: ["v1 release bar met: pins complete, floor holds, AGPL review signed, macOS lane green, mechanics done, S-suite re-green, user signed off"] };
+  return { verdict: "ship", reasons: ["v1 release bar met: pins complete, floor holds, AGPL review signed, macOS lane green, mechanics done, coverage complete, strings match, S-suite green, user signed off"] };
 }
+
+/**
+ * The documented release steps, in order (Stage C). The procedure runs every
+ * check the gate composes; the AGPL signature gates the PUSH per the F10
+ * work (PS-SEAM-07: unsigned = does not ship), while the
+ * coverage/strings/S-suite legs gate the release VERDICT.
+ */
+export const RELEASE_PROCEDURE: readonly string[] = [
+  "checks — S-suite: run `node --test dist/tests/s-suite.test.js`; sSuiteGreen gates the verdict (F13-VH-03; the PENDING-LIVE halves ride as skips and gate the LIVE pilot entry, not this run)",
+  "checks — coverage: run harness checkCoverage over the Stage-A map (coverageEntriesForCheck) plus the universe gap (universeGapFor); an absent map, a universe-incomplete map, or a missing mapping BLOCKS (F13-VH-02)",
+  "checks — strings: run the full-294 checkStringsMatch; a mismatch BLOCKS (F13-VH-11)",
+  "checks — lane + pins + mechanics + sign-off: macOS-matrix green (F13-VH-01), pin record complete (PS-GATE-08), AGPL review signed (PS-SEAM-07), rollback mechanics done (F13-VH-08), user signed off (F13-VH-05)",
+  "verdict — evaluate releaseGate: ship only when every leg passes; BLOCK names every missing check (the never-silent rule)",
+  "build — `npm run build` (+ postbuild closure check)",
+  "push — gated by the SIGNED AGPL boundary review per the F10 work (PS-SEAM-07): unsigned = does not ship; internal pinned-artifact testing proceeds while unsigned",
+];

@@ -184,4 +184,159 @@ the NEVER-gate pin. Implementation + tests; no commit (Horowitz review follows).
 - Message: "dispatch-47k Stage B: pilot entry/exit gates (5-leg entry, 4-leg exit, full-294 string match, coverage enforcement, record-only counters); Horowitz READY".
 - Staged exactly the 7 spec paths; AGENTS.md, `.beads/interactions.jsonl`,
   all other `.tgo` files, `.cortexkit/` excluded. No push.
-- Hash: (recorded below post-commit)
+- Hash: 6192b32391b74a6d98e15dd5fb19789d36e1773f ("dispatch-47k Stage B: pilot entry/exit gates (5-leg entry, 4-leg exit, full-294 string match, coverage enforcement, record-only counters); Horowitz READY"). `git show --name-only` matches the 7-file set; AGENTS.md, .beads/interactions.jsonl, all other .tgo files, .cortexkit/ excluded. No push.
+
+## Stage C — release-gate composition + S-suite live halves + rollback/re-entry (2026-12-07, Dylan implement)
+
+### Objective
+Implement STAGE C per spec: the VH-02/03/11 release-gate composition, the
+VH-03 S-suite live-half definitions, the VH-08 rollback/re-entry procedures.
+Implementation + tests; no commit (Horowitz review follows). Completes the
+F13 code scope.
+
+### Touch set
+- `src/release/index.ts` (input gains `coverage` + `stringsMatchPass` +
+  `sSuiteGreen` — renames Stage-B `sSuiteRegreen` per the spec wording; gate
+  composes checkCoverage + strings + S-suite; RELEASE_PROCEDURE documents
+  checks → build → push; header records the Stage C authority)
+- `src/harness/index.ts` (NEW pure `checkReproducedGreen` + `ReproducedGreenInput`:
+  re-entry's green = S-suite + coverage + strings re-runs all green; the
+  re-entry procedure wires `reentryGate(checkReproducedGreen(...).reproduced)`)
+- `src/tests/release.test.ts` (helper carries the new legs; `sSuiteGreen` rename)
+- `src/tests/dispatch-47k-stage-c.test.ts` (NEW: 19 tests)
+- `docs/v2-migration/PILOT-RUNBOOK.md` (live halves under §6: PS-GATE-06 +
+  PS-GATE-05 setup/action/assertion + PENDING-LIVE + LIVE-entry gating;
+  rollback/re-entry procedures under §5: flip mechanism + revoke + preserve)
+- `.tgo/dispatch-47k/progress.md` (this section)
+
+### Decisions
+- Rename (not duplicate): `sSuiteRegreen` → `sSuiteGreen`. Only
+  release.test.ts consumed it (verified: no other `release/index` importer);
+  the PRIMARY-SPEC "re-green" wording stays in the test title.
+- Release input carries `coverage: CoverageEntry[]` (gate runs checkCoverage,
+  violations named) + `stringsMatchPass: boolean` (the procedure runs the
+  full-294 checkStringsMatch; the gate takes its verdict — no heavy file-map
+  crosses the gate boundary). Flat booleans mirror the existing legs.
+- Flip mechanism RECORDED (not invented): the F6 `data/update-disabled`
+  kill-switch disables only the UPDATE check, never the plugin — the plugin
+  flip is the config disable-prefix (`-dispatch`, runbook §2.3 spelling) via
+  the pilot-env inline guard + managed-service stop.
+- Live halves = the two PENDING-LIVE probes (PS-GATE-06 mount-visibility,
+  PS-GATE-05 Magic cleanliness) with exact 2026-09-28 blockers; per-half
+  setup/action/assertion; green = the user's sign-off on the live evidence.
+
+### Blockers
+- AFT write/edit tools down (same aft.db fault as Stages A/B); all writes
+  via shell. No commit per scope (Horowitz review follows).
+
+### Gates
+- `npx tsc --noEmit`: clean (exit 0).
+- `npm test`: 2872 pass / 0 fail, 770 suites (baseline 2853/0; +19 stage-c).
+- No commit, no deploy; Horowitz review follows.
+
+## Stage C revision (review findings 2026-12-07, +8m)
+
+- FIX1 [BLOCKING] the VH-02 fail-closed hole: checkCoverage enforces
+  per-entry shape only ([] passed silently). NEW `universeGapFor(entries)`
+  in `src/harness/coverage-map.ts` (universe IDs with no entry). The
+  release gate composes it: absent map → BLOCK "coverage map absent";
+  universe-incomplete → BLOCK naming the missing IDs; shape violations
+  unchanged. The entry-gate script folds the same class hole
+  (`scripts/pilot-entry-gate.mjs`): the fixture path checks the fixture's
+  own accounting (universeGapFor), the built-map path verifies the
+  construction (universeCovered); absent/universe-incomplete/extra-unknown
+  all BLOCK. RELEASE_PROCEDURE step 2 restates the three BLOCK cases.
+  The old stage-b shape fixture (single-entry F99) was itself
+  universe-incomplete, so the gap leg — correctly — fired first; the test
+  now uses a universe-complete full-map fixture with one nulled
+  adversarial scenario (the shape path still pins F1-AR-01).
+- FIX2 [minor] the PS-GATE-06 recorded assertion gains the UNVERIFIED
+  branch (the runbook now records all three static forms:
+  panel-tab / fallback-disclosed / UNVERIFIED with the disclosed banner).
+- F3 (record): the `sSuiteRegreen` → `sSuiteGreen` rename fully applied
+  (gate + helper + block test); the PRIMARY-SPEC "re-green" term survives
+  only in the test title — intentional, unchanged.
+- F4 (record): the no-budget pin is structural, not behavioral — the
+  invariant is encoded structurally (RollbackState keys pinned to exactly
+  3 fields; reentryGate(boolean) admits no budget surface), documenting
+  the F13-VH-08 closed-loop budget rule rather than enforcing it
+  behaviorally. Acceptable; noted for honesty.
+
+### Gates (revision)
+- `npx tsc --noEmit`: clean (exit 0).
+- `npm test`: 2875 pass / 0 fail, 770 suites (baseline 2872/0; +2 stage-c
+  fail-closed pins +1 stage-b fixture-empty pin; the shape-fixture repair
+  keeps its pin).
+- No commit, no deploy; quick re-review follows.
+
+## Stage C revision (review residues round 2, 2026-12-07, +9m)
+
+- FIX1 the non-array coverage THROW: checkCoverage ran unconditionally, so
+  a null/non-array map crashed the gate instead of BLOCKing. Hoisted into
+  the array-positive branch (same guard as the gap leg): non-array → BLOCK
+  "coverage map absent" with the structured verdict, every other leg's
+  reasons preserved. Pinned: `coverage: null` → BLOCK absent + AGPL reason
+  intact.
+- FIX2 the fixture-path extra-unknown: extra was computed only on the
+  built-map path, so a fixture with the full universe plus an unknown ID
+  sailed through with a lying "152/151 universe-complete" detail. NEW
+  symmetric `universeExtraFor(entries)` in coverage-map.ts (helper, not
+  inline — recorded choice: keeps the composition testable); the script's
+  fixture branch computes extras and the existing extra BLOCK names the
+  unknown IDs. Pinned: full-map + F99-FAKE-00 fixture → BLOCK naming the ID.
+
+### Gates (round 2)
+- `npx tsc --noEmit`: clean (exit 0).
+- `npm test`: 2877 pass / 0 fail, 770 suites (baseline 2875/0; +1 stage-c
+  non-array pin +1 stage-b extra-unknown pin).
+- No commit, no deploy; quick re-review follows.
+
+## Stage C commit section (2026-12-07, Dylan commit+deploy)
+
+### Gates
+- `npx tsc --noEmit`: clean (exit 0).
+- `npm test`: 2877 pass / 0 fail, 770 suites (baseline 2875/0; +1 stage-c
+  non-array pin +1 stage-b extra-unknown pin).
+
+### Deploy (live-244, port 49378)
+- `npm run build` rebuilt dist (build + postbuild closure check green: dist
+  closure complete, 10 files; deployed layout resolves).
+- Three-target copy to `/Users/ryan/opencode/dispatch-live-244/deps/`:
+  Target 1 `dist/v2/*` -> `deps/dispatch-dist/`; Target 2 10-file closure ->
+  `deps/` root (pi-bootstrap.js, prompt.js, seat-models.js, tool-surface.js,
+  seats/{dispatcher,writer,seeker,expert}.js, bootstrap/index.js,
+  eyes/consult.js); Target 3 `skills/.` -> `deps/skills/`.
+- `diff -r dist/v2 deps/dispatch-dist` IDENTICAL (0 lines); all 10 closure
+  diffs identical; `diff -r skills deps/skills` IDENTICAL;
+  `node --check deps/dispatch-adapter/index.js` OK.
+- Harness check: dist/harness (coverage-map, index, pilot-gates, strings) +
+  dist/release present in the repo build; absent from ALL deploy targets (no
+  harness/ or release/ dirs in dist/v2, dispatch-dist, or deps root — the
+  lone "harness" grep hit is a comment word in authority-gate.js, identical
+  both sides). Recorded: the gates run at the pilot entry/exit and release
+  time, not at plugin load — the deploy is unchanged in that respect.
+- Service restarted on port 49378 (old PID 94203 -> new PID 31548 LISTEN;
+  port-closed confirmed between); `/tmp/pollgate.sh` POLL_PASS iter=5;
+  `api plugin.list` 106 total / 0 failed, dispatch active (local path
+  deps/dispatch-adapter).
+- 11-tool battery: ELEVEN dispatch-namespace `tools.add` distinct in the
+  04:55 UTC post-restart burst — approve, bead, complete, delegate, memory,
+  retrieve, review, sdd, skill, status, vision.
+
+### Commit
+- Message: "dispatch-47k Stage C: release gate composition (coverage/strings/S-suite legs, universe fail-closed), live-half definitions, rollback/re-entry; Horowitz READY".
+- Staged the 7 spec paths + `scripts/pilot-entry-gate.mjs` (deviation, see
+  below) + force-added `.tgo/dispatch-47k/progress.md`; AGENTS.md,
+  `.beads/interactions.jsonl`, all other `.tgo` files, `.cortexkit/` excluded.
+  No push.
+- Hash: TBD (recorded post-commit in the working copy).
+
+### Deviation (spec-list omission, evidence-backed)
+- Spec section 3 lists 7 source paths; `scripts/pilot-entry-gate.mjs` (the
+  round-1/round-2 fail-closed folds, Horowitz-reviewed) is omitted. The listed
+  `src/tests/dispatch-47k-stage-b.test.ts` pins the new script behavior
+  (empty-fixture /absent/, extra-unknown /F99-FAKE-00/). Proof: with the
+  script stashed, `node --test dist/tests/dispatch-47k-stage-b.test.js` fails
+  (actual 0, expected 2). Committing the listed set alone lands a red HEAD
+  against the spec's own 2877/0 gate — so the script rides in this commit.
+  Revert-out is one path if Bernstein disagrees.

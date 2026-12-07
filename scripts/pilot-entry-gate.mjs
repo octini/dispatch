@@ -87,16 +87,40 @@ const coverageEntriesPath = a["coverage-entries"] ?? process.env.PILOT_COVERAGE_
 const harness = await import(pathToFileURL(join(harnessDir, "index.js")).href);
 const coverageMap = await import(pathToFileURL(join(harnessDir, "coverage-map.js")).href);
 
-// (i) coverage — VH-02 wired: the missing mapping BLOCKS.
+// (i) coverage — VH-02 wired: the missing mapping BLOCKS. checkCoverage
+// enforces per-entry shape only ([] passes it silently), so the leg composes
+// the universe gap to fail closed: the fixture path checks the fixture's own
+// accounting (universeGapFor), the built-map path verifies the construction
+// (universeCovered — universe-complete by design).
 let coverage;
 try {
-  const entries = coverageEntriesPath !== null
+  const fromFixture = coverageEntriesPath !== null;
+  const entries = fromFixture
     ? JSON.parse(readFileSync(resolve(coverageEntriesPath), "utf8"))
     : coverageMap.coverageEntriesForCheck();
-  const out = harness.checkCoverage(entries);
-  coverage = out.pass
-    ? { leg: "coverage", pass: true, detail: entries.length + "/151 entries mapped, preventive scenarios present (" + (coverageEntriesPath !== null ? "fixture " + coverageEntriesPath : "built map") + ")" }
-    : { leg: "coverage", pass: false, detail: "BLOCK: " + out.violations.length + " violation(s): " + out.violations.slice(0, 5).join("; ") };
+  const source = fromFixture ? "fixture " + coverageEntriesPath : "built map";
+  let gap;
+  let extra = [];
+  if (fromFixture) {
+    gap = Array.isArray(entries) ? coverageMap.universeGapFor(entries) : [];
+    extra = Array.isArray(entries) ? coverageMap.universeExtraFor(entries) : [];
+  } else {
+    const built = coverageMap.universeCovered();
+    gap = built.missing;
+    extra = built.extra;
+  }
+  const shapeOut = Array.isArray(entries) ? harness.checkCoverage(entries) : { pass: false, violations: ["coverage entries are not an array"] };
+  if (!Array.isArray(entries) || entries.length === 0) {
+    coverage = { leg: "coverage", pass: false, detail: "BLOCK: coverage map absent (" + source + " produced no entries) — a missing mapping BLOCKS (F13-VH-02)" };
+  } else if (gap.length > 0) {
+    coverage = { leg: "coverage", pass: false, detail: "BLOCK: universe-incomplete (" + source + "): missing ID(s): " + gap.slice(0, 5).join(", ") + (gap.length > 5 ? " (+" + (gap.length - 5) + " more)" : "") + " (F13-VH-02)" };
+  } else if (extra.length > 0) {
+    coverage = { leg: "coverage", pass: false, detail: "BLOCK: coverage map carries unknown ID(s) outside the universe (" + source + "): " + extra.slice(0, 5).join(", ") + " (F13-VH-02)" };
+  } else if (!shapeOut.pass) {
+    coverage = { leg: "coverage", pass: false, detail: "BLOCK: " + shapeOut.violations.length + " violation(s): " + shapeOut.violations.slice(0, 5).join("; ") };
+  } else {
+    coverage = { leg: "coverage", pass: true, detail: entries.length + "/151 entries mapped, universe-complete, preventive scenarios present (" + source + ")" };
+  }
 } catch (e) {
   coverage = { leg: "coverage", pass: false, detail: "BLOCK: coverage check errored: " + String((e && e.message) || e) };
 }

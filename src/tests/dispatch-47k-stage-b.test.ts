@@ -517,15 +517,42 @@ describe("stage-b scripts end-to-end on fixtures (the checks + the verdicts)", (
 
   it("entry gate BLOCKS the coverage leg on a synthetic missing-mapping fixture", () => {
     const f = fixtureRoot();
-    const broken = join(f.root, "broken-coverage.json");
-    writeFileSync(
-      broken,
-      JSON.stringify([{ requirementId: "F99-XX-00", control: "preventive", adversarialScenario: null, targets: [{ kind: "suite-item", item: "x" }] }]),
+    // Universe-complete fixture with one broken shape leg: the gap check
+    // passes, the shape violation (F1-AR-01 preventive without its
+    // adversarial scenario) BLOCKS and names the ID.
+    const full = coverageEntriesForCheck().map((e) =>
+      e.requirementId === "F1-AR-01" ? { ...e, adversarialScenario: null } : e,
     );
+    const broken = join(f.root, "broken-coverage.json");
+    writeFileSync(broken, JSON.stringify(full));
     const r = runGate(ENTRY_SCRIPT, [...entryBase(f), "--coverage-entries", broken]);
     assert.equal(r.status, 2);
     assert.match(r.out, /coverage/);
-    assert.match(r.out, /F99-XX-00/);
+    assert.match(r.out, /F1-AR-01/);
+  });
+
+  it("entry gate BLOCKS the coverage leg on an empty fixture map (absent map fails closed)", () => {
+    const f = fixtureRoot();
+    const empty = join(f.root, "empty-coverage.json");
+    writeFileSync(empty, JSON.stringify([]));
+    const r = runGate(ENTRY_SCRIPT, [...entryBase(f), "--coverage-entries", empty]);
+    assert.equal(r.status, 2);
+    assert.match(r.out, /coverage/);
+    assert.match(r.out, /absent/);
+  });
+
+  it("entry gate BLOCKS the coverage leg on a fixture with an unknown ID (no lying universe-complete)", () => {
+    const f = fixtureRoot();
+    const withExtra = [
+      ...coverageEntriesForCheck(),
+      { requirementId: "F99-FAKE-00", control: "preventive", adversarialScenario: "P-X", targets: [{ kind: "suite-item", item: "x" }] },
+    ];
+    const extra = join(f.root, "extra-coverage.json");
+    writeFileSync(extra, JSON.stringify(withExtra));
+    const r = runGate(ENTRY_SCRIPT, [...entryBase(f), "--coverage-entries", extra]);
+    assert.equal(r.status, 2);
+    assert.match(r.out, /coverage/);
+    assert.match(r.out, /F99-FAKE-00/);
   });
 
   it("exit gate passes on a full fixture", () => {

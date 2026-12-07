@@ -240,6 +240,29 @@ export function universeCovered(): { missing: string[]; extra: string[] } {
   };
 }
 
+/**
+ * Universe gap for ARBITRARY entries (the release gate + the entry-gate
+ * fixture path, dispatch-47k Stage C): universe IDs with no entry. checkCoverage
+ * enforces per-entry shape only — an empty or universe-incomplete map passes
+ * it silently, so the gates compose this gap check to fail closed (F13-VH-02).
+ */
+export function universeGapFor(entries: readonly CoverageEntry[]): string[] {
+  const present = new Set(entries.map((e) => e.requirementId));
+  return (REQUIREMENT_UNIVERSE as readonly string[]).filter((id) => !present.has(id));
+}
+
+/**
+ * Universe extras for ARBITRARY entries (Stage C round 2, symmetric with
+ * universeGapFor): entry IDs outside the universe. The entry-gate fixture
+ * path BLOCKs on these — otherwise a fixture carrying the full universe
+ * plus an unknown ID sails through with a lying "152/151 universe-complete"
+ * detail. Helper (not inline) so the composition stays testable.
+ */
+export function universeExtraFor(entries: readonly CoverageEntry[]): string[] {
+  const universe = new Set(REQUIREMENT_UNIVERSE as readonly string[]);
+  return entries.map((e) => e.requirementId).filter((id) => !universe.has(id));
+}
+
 export function bucketCounts(): Record<CoverageBucket, number> {
   const out: Record<CoverageBucket, number> = { executable: 0, authored: 0, "acceptance-matrix": 0 };
   for (const e of FULL_COVERAGE_MAP) out[e.bucket] += 1;

@@ -294,6 +294,30 @@ export function reentryGate(failingScenarioReproducedGreen: boolean): { enter: b
   return { enter: true, reason: "re-entry: failing scenario reproduced green (F13-VH-08)" };
 }
 
+/**
+ * Reproduced-green composition (Stage C): re-entry's green = the S-suite +
+ * the coverage + the strings re-runs ALL green. The re-entry procedure
+ * (runbook) references reentryGate with this composition's output:
+ * reentryGate(checkReproducedGreen({ sSuiteGreen, coveragePass,
+ * stringsMatchPass }).reproduced).
+ */
+export interface ReproducedGreenInput {
+  sSuiteGreen: boolean;
+  coveragePass: boolean;
+  stringsMatchPass: boolean;
+}
+
+export function checkReproducedGreen(input: ReproducedGreenInput): { reproduced: boolean; reason: string } {
+  const missing: string[] = [];
+  if (!input.sSuiteGreen) missing.push("S-suite");
+  if (!input.coveragePass) missing.push("coverage");
+  if (!input.stringsMatchPass) missing.push("strings");
+  if (missing.length > 0) {
+    return { reproduced: false, reason: "reproduced-green UNMET — re-run(s) still red: " + missing.join(", ") + " (F13-VH-08)" };
+  }
+  return { reproduced: true, reason: "reproduced-green: S-suite + coverage + strings re-runs all green (F13-VH-08)" };
+}
+
 // --- Verbatim-string sign-off gates (F13-VH-11: spec review AND pre-pilot) ---
 
 export type SignoffGate = "spec-review" | "pre-pilot";
