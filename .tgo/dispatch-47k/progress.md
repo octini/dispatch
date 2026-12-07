@@ -68,4 +68,120 @@ the traceable acceptance-matrix document. Implementation + tests; no commit
 ### Commit
 - Message: "dispatch-47k Stage A: coverage map 151/151 (executable 128 / authored 4 / acceptance 19) + macOS-only CI lane; Horowitz READY".
 - Staged exactly the 10 spec files + force-added `.tgo/dispatch-47k/progress.md`; AGENTS.md, `.beads/interactions.jsonl`, all other `.tgo` files, `.cortexkit/` excluded. No push.
+- Hash: 05ca05e4a0d422feae45919b50a05a775b96b219 ("dispatch-47k Stage A: coverage map 151/151 (executable 128 / authored 4 / acceptance 19) + macOS-only CI lane; Horowitz READY"). `git show --name-only` matches the 11-file set; AGENTS.md, .beads/interactions.jsonl, all other .tgo files, .cortexkit/ excluded. No push.
+
+## Stage B — pilot entry/exit gates + string match + record-only counters (2026-12-07, Dylan implement)
+
+### Objective
+Implement STAGE B per spec: the VH-04 pilot-entry gate script, the VH-05
+pilot-exit gate script, the full-294 VH-11 string match, the VH-02 coverage
+enforcement wired into the entry gate, the VH-06/07 record-only counters with
+the NEVER-gate pin. Implementation + tests; no commit (Horowitz review follows).
+
+### Touch set
+- `src/harness/strings.ts` (NEW: parseStringsRegister/signedStringsEntries/
+  checkStringsMatch/loadSources; signed scope 294/16; rungs V/I/E/U + codeOnly)
+- `src/harness/pilot-gates.ts` (NEW: sign-off forms + checkSignoff, entry/exit
+  pure verdicts, pilot-evidence parse, counter JSONL append/parse)
+- `src/harness/index.ts` (re-export append only; pure VH-01…12 functions untouched)
+- `scripts/pilot-entry-gate.mjs` (NEW: 5 legs, exit 0/2, --json, fixture overrides)
+- `scripts/pilot-exit-gate.mjs` (NEW: sign-off + floor + strings, exit 0/2)
+- `src/tests/dispatch-47k-stage-b.test.ts` (NEW: 36 tests)
+- `.tgo/dispatch-47k/progress.md` (this section)
+
+### Decisions
+- Signed scope = 317 bullets − 22 STEP4-AGENTS delta bullets (header marks them
+  pending user sign-off 2026-11-17: unsigned deltas are not signed-off text)
+  − 1 RETIRED row (PKG-NO-CLI-ENTRY, dead string) = 294 across 16 sections.
+  REVIEW POINTS holds numbered items, never bullets. Count pinned by test.
+- Matcher ladder (recorded in code, every rung reported, never silent):
+  V verbatim; I inventory tokens (row-prose- or `/`+`…`-shape-gated);
+  E ellipsis-parts (raw or backslash-stripped source); U regex-source
+  (backslash-stripped span match). Real-data outcome: 282V/3I/5U-E/2 codeOnly.
+- Sign-off locations RECORDED (defaults, overridable): entry
+  `docs/v2-migration/pilot-entry-signoff.md`, exit
+  `docs/v2-migration/pilot-exit-signoff.md`. Neither file ships — absence
+  BLOCKS honestly; the USER signs by creating the verbatim record.
+  Expected forms live in harness (ENTRY/EXIT_SIGNOFF_FORM); the check verifies
+  verbatim lines + a filled Signed-off-by + a YYYY-MM-DD Date.
+- Lane leg = local `npm test` green as the v1 stand-in (RECORDED: macOS CI
+  green is the production form). S-suite leg runs
+  `node --test dist/tests/s-suite.test.js` (PENDING-LIVE halves ride inside as
+  skips, not gates — they gate the LIVE pilot entry). Every leg overridable
+  for fixtures; overrides are reported in the per-check detail.
+- Counters wiring: JSONL append/read to the pilot decision log (runbook 8.6
+  `<pilot-root>/tmp/dispatch-pilot.jsonl`); shapes PilotCounters/CounterRecord;
+  NEVER-gate pinned structurally (gates:"none" + verdict-invariance test).
+- Exit evidence schema `{metricsRecorded, rollbacks[]}` (default
+  `docs/v2-migration/pilot-evidence.json` — absent until pilot evidence exists).
+
+### Blockers
+- Genuine register-vs-code drift (NOT a parser gap): vision.ts moved to the
+  ConsultProvenanceClaim model and no longer emits `vision refused:
+  provenance names no eyes seat` / `provenance carries no time` (F17-VL-06).
+  Pinned as KNOWN_VISION_DRIFT in-test. The strings legs BLOCK on the real
+  repo until register/code reconcile (user decision). Entry gate today:
+  BLOCK on strings + signoff; exit gate: BLOCK on all four legs.
+- AFT write/edit tools down (same fault as Stage A); all writes via shell.
+
+### Status
+- Gates: `npx tsc --noEmit` clean; `npm test` 2847 pass / 0 fail
+  (baseline 2811/0; +36 stage-b).
+- No commit, no deploy; Horowitz review follows.
+
+## Stage B commit section (2026-12-07, Dylan commit+deploy)
+
+### Folds applied (Horowitz review findings)
+- Finding 1: parsePilotEvidence validates rollback item shapes (a non-object
+  item, a non-string id, a non-string non-null explanation all parse to
+  null) — malformed evidence BLOCKS exit 2 on the floor legs, never crashes
+  exit 1 on `explanation.trim()`. Test: the malformed rollback item →
+  exit 2 BLOCK (not exit 1).
+- Finding 4: ENTRY_KNOWN_FLAGS / EXIT_KNOWN_FLAGS — unknown --flags ERROR
+  exit 1 (a typo'd --lanecmd no longer runs the default lane command with
+  the intent dropped). Test: the unknown flag → the error exit (both scripts).
+- Finding 5a: the duplicate StringsMatchResult declaration collapsed to the
+  full shape (normalized / normalizedIds kept).
+- Finding 5b: the truncated header comment completed (code-only rows carry
+  no literals and pass vacuously).
+- Finding 5c: the exit-gate strings PASS detail gains the rung breakdown
+  (verbatim / inventory / normalized / code-only, matching the entry gate).
+- Finding 2: the E/U rung synthetic pins (ellipsis-parts matching;
+  backslash-stripped span matching).
+- Finding 3: the exit-gate real-repo e2e (the actual repo → BLOCK on all
+  four legs, matching the entry-gate real-repo e2e).
+
+### Gates
+- `npx tsc --noEmit`: clean (exit 0).
+- `npm test`: 2853 pass / 0 fail, 766 suites (baseline 2847/0; +6: E pin,
+  U pin, malformed-item exit-2, unknown-flag entry, unknown-flag exit,
+  exit real-repo e2e).
+
+### Deploy (live-244, port 49378)
+- `npm test` rebuilt dist (build + postbuild closure check green).
+- Three-target copy to `/Users/ryan/opencode/dispatch-live-244/deps/`:
+  Target 1 `dist/v2/*` -> `deps/dispatch-dist/` (deps/v2 is a symlink to
+  dispatch-dist); Target 2 10-file closure -> `deps/` root
+  (pi-bootstrap.js, prompt.js, seat-models.js, tool-surface.js,
+  seats/{dispatcher,writer,seeker,expert}.js, bootstrap/index.js,
+  eyes/consult.js); Target 3 `skills/.` -> `deps/skills/`.
+- `diff -r dist/v2 deps/dispatch-dist` IDENTICAL; all 10 closure diffs
+  identical; `diff -r skills deps/skills` IDENTICAL;
+  `node --check deps/dispatch-adapter/index.js` OK.
+- Harness check: dist/harness IS in the repo build (pilot-gates.js +
+  strings.js with the folds) but NOT in any deploy target (dist/v2 carries
+  no harness; dispatch-dist harness grep = 0). Recorded: the gates are
+  repo-side tooling, not runtime — the deploy is unchanged in that respect.
+- Service restarted on port 49378 (old PID 76403 -> new PID 94203 LISTEN;
+  port-closed confirmed between); `/tmp/pollgate.sh` POLL_PASS iter=5;
+  `api plugin.list` 106 total / 0 failed, dispatch active (local path
+  deps/dispatch-adapter).
+- 11-tool battery: ELEVEN dispatch-namespace `tools.add` distinct in the
+  post-restart burst (t >= 2026-12-07T04:20:30Z) — approve, bead, complete,
+  delegate, memory, retrieve, review, sdd, skill, status, vision.
+
+### Commit
+- Message: "dispatch-47k Stage B: pilot entry/exit gates (5-leg entry, 4-leg exit, full-294 string match, coverage enforcement, record-only counters); Horowitz READY".
+- Staged exactly the 7 spec paths; AGENTS.md, `.beads/interactions.jsonl`,
+  all other `.tgo` files, `.cortexkit/` excluded. No push.
 - Hash: (recorded below post-commit)

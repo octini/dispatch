@@ -311,3 +311,48 @@ export function checkSignedString(signed: SignedString): { pass: boolean; reason
   }
   return { pass: true, reason: `runtime string matches the text signed off at ${signed.gate} (F13-VH-11)` };
 }
+
+// --- Stage B re-exports (dispatch-47k): the VH-11 register match and the
+// VH-04/05 gate verdicts live in their own modules; the pure VH-01…12
+// functions above stay untouched. ---
+export {
+  STRINGS_REGISTER_PATH,
+  STRINGS_SIGNED_COUNT,
+  STRINGS_SIGNED_SECTIONS,
+  STRINGS_DELTA_SECTION_PREFIX,
+  parseStringsRegister,
+  signedStringsEntries,
+  signedSections,
+  checkStringsMatch,
+  loadSources,
+  type StringsEntry,
+  type StringsMismatch,
+  type StringsMatchResult,
+  type NormalizedHit,
+} from "./strings.js";
+export {
+  ENTRY_SIGNOFF_PATH,
+  EXIT_SIGNOFF_PATH,
+  PILOT_EVIDENCE_PATH,
+  ENTRY_SIGNOFF_FORM,
+  EXIT_SIGNOFF_FORM,
+  checkSignoff,
+  evaluateEntryGate,
+  evaluateExitGate,
+  parsePilotEvidence,
+  formatCounterRecord,
+  parseCounterRecords,
+  appendCounterRecord,
+  readOptional,
+  type SignoffCheck,
+  type EntryLeg,
+  type EntryLegResult,
+  type EntryVerdict,
+  type RollbackRecord,
+  type PilotEvidence,
+  type ExitLeg,
+  type ExitLegResult,
+  type ExitVerdict,
+  type PilotCounters,
+  type CounterRecord,
+} from "./pilot-gates.js";
