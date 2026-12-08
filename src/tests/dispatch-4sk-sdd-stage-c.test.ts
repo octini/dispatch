@@ -1035,6 +1035,7 @@ describe("dispatch-4sk REV1 F1: the bead close runs the completion gate", () => 
     mutation: "close",
     tracker: "reachable",
     operationId: "op-close-1",
+    issueId: "bd-test",
   };
 
   it("a close with open gates + no acceptance refuses with the gate tag", async () => {
@@ -1391,6 +1392,7 @@ describe("dispatch-4sk REV2 GAP 2: malformed close shapes refuse", () => {
     mutation: "close",
     tracker: "reachable",
     operationId: "op-gap2",
+    issueId: "bd-test",
   };
 
   it("each malformed declaration shape refuses BEADS-BAD-REQUEST", async () => {

@@ -173,6 +173,7 @@ function pluginBlockText(version: string, today: string): string {
     `Provenance: dispatch ${version} ${today}. Seat prompt core, permission gate, and budgeted prompt assembly ship with the plugin.\n` +
     `\n` +
     `Pointers: plugin docs live under docs/features/ in the dispatch package (agent-roles, permissions, bootstrap-init, writing-style, retrieval-discipline).\n` +
+    `Dispatcher runbook: the dispatcher has no shell. Beads reads go through the typed read tools (beads_show/list/ready/blocked/search/memories, seat-granted). Beads mutations go through dispatch_bead: authorize, completion declaration (open blockers need a covering acceptance), execute through the verify-then-mutate chain, confirm the operation ledger; with the runtime unbound it authorizes and begins only, and the writer executes bd under the recorded operation. bd close --reason strings are screened by the shell policy as part of the command argv: keep reasons in prose, never quote commands or tool names that collide with the deny lists. Files outside the session's working directory are out of scope for every seat: approvals cannot extend the scope; only dispatcher-or-user authority may relocate a session (specialist seats cannot rebind their own boundary).\n` +
     `${PLUGIN_END}\n`
   );
 }
@@ -184,7 +185,7 @@ function adviceBlockText(): string {
     `\n` +
     `> ${ADVICE_STABLE_LINE}\n` +
     `\n` +
-    `Useful reads: \`bd ready\` for unblocked work, \`bd show <id>\` for detail, \`bd close <id>\` when done. Never invent issue state; read it with \`bd\`.\n` +
+    `Useful reads: \`bd ready\` for unblocked work, \`bd show <id>\` for detail. Never invent issue state; read it with \`bd\`. Beads mutations are dispatcher-only through dispatch_bead; no seat runs \`bd close\` itself.\n` +
     `${ADVICE_END}\n`
   );
 }

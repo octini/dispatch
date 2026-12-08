@@ -113,6 +113,10 @@ interface Harness {
 async function harness(): Promise<Harness> {
   const lines: string[] = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
+  const hosts: Array<(event: HostSessionEvent) => void | Promise<void>> = [];
+  const sessions = new Map<string, HostSessionInfo>([
+    ["ses-1", { sessionID: "ses-1", directory: ROOT, projectDirectory: ROOT }],
+  ]);
   const sdd = new SddRegistry();
   const services = {
     delegation: new DelegationRegistry(),
@@ -128,6 +132,12 @@ async function harness(): Promise<Harness> {
       onToolExecuteBefore(listener): void {
         tools.push(listener);
       },
+      onHostEvent(_types, listener): void {
+        hosts.push(listener);
+      },
+      getSession(query: { readonly sessionID: string }): HostSessionInfo | undefined {
+        return sessions.get(query.sessionID);
+      },
       appendDecisionLog(line: string): void {
         lines.push(line);
       },
@@ -136,6 +146,7 @@ async function harness(): Promise<Harness> {
     ROOT,
     services,
   );
+  await hosts[0]?.({ type: "session.created", data: { sessionID: "ses-1" } });
   const tool = tools[0] as (event: ToolExecuteEvent) => void;
   const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
     lines.map((l) => JSON.parse(l) as { kind: string; data: Record<string, unknown> });
@@ -148,7 +159,7 @@ async function harness(): Promise<Harness> {
 }
 
 function call(tool: (e: ToolExecuteEvent) => void, input: Record<string, unknown>): void {
-  tool({ tool: "test-tool", input });
+  tool({ tool: "test-tool", input, sessionID: "ses-1" });
 }
 
 describe("Phase-4 BINDING delegation: envelope + registry + resume bar", () => {
@@ -337,12 +348,12 @@ describe("Phase-4 BINDING review: triggers and verdict registry", () => {
 });
 
 describe("dispatch-xym WIRING: tools register when the host supports them", () => {
-  it("registerTools receives the ten dispatch tools with effective ids", async () => {
+  it("registerTools receives the seventeen dispatch tools with effective ids", async () => {
     const h = await fullHarness();
-    assert.equal(h.defs.length, 11);
+    assert.equal(h.defs.length, 17);
     assert.deepEqual(
       h.defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory", "retrieve", "skill", "vision"],
+      ["delegate", "status", "complete", "approve", "bead", "beads_show", "beads_list", "beads_ready", "beads_blocked", "beads_search", "beads_memories", "review", "sdd", "memory", "retrieve", "skill", "vision"],
     );
     for (const def of h.defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
@@ -352,6 +363,7 @@ describe("dispatch-xym WIRING: tools register when the host supports them", () =
     assert.ok(h.kinds().includes("host.events.registered"));
     assert.deepEqual(h.eventTypes(), [
       "session.created",
+      "session.moved",
       "session.status",
       "session.idle",
       "session.execution.succeeded",

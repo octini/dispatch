@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   setupDispatchPlugin,
+  type HostSessionEvent,
+  type HostSessionInfo,
   type ToolExecuteEvent,
 } from "../v2/plugin.js";
 import { MemoryGrantRegistry } from "../v2/task-registry.js";
@@ -26,6 +28,10 @@ interface Harness {
 async function harness(): Promise<Harness> {
   const lines: string[] = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
+  const hosts: Array<(event: HostSessionEvent) => void | Promise<void>> = [];
+  const sessions = new Map<string, HostSessionInfo>([
+    ["ses-1", { sessionID: "ses-1", directory: ROOT, projectDirectory: ROOT }],
+  ]);
   // Deterministic posture evidence: an absent fixture base, so the setup
   // assertion never depends on the machine's ~/.config state (F12-WC-01).
   const absentBase = join(mkdtempSync(join(tmpdir(), "dispatch-slice2-")), "magic-context");
@@ -37,6 +43,12 @@ async function harness(): Promise<Harness> {
       onToolExecuteBefore(listener): void {
         tools.push(listener);
       },
+      onHostEvent(_types, listener): void {
+        hosts.push(listener);
+      },
+      getSession(query: { readonly sessionID: string }): HostSessionInfo | undefined {
+        return sessions.get(query.sessionID);
+      },
       appendDecisionLog(line: string): void {
         lines.push(line);
       },
@@ -45,6 +57,7 @@ async function harness(): Promise<Harness> {
     ROOT,
     { magicConfig: { configBase: absentBase } },
   );
+  await hosts[0]?.({ type: "session.created", data: { sessionID: "ses-1" } });
   const tool = tools[0] as (event: ToolExecuteEvent) => void;
   const parsed = (): Array<{ kind: string; data: Record<string, unknown> }> =>
     lines.map((l) => JSON.parse(l) as { kind: string; data: Record<string, unknown> });
@@ -56,7 +69,7 @@ async function harness(): Promise<Harness> {
 }
 
 function call(tool: (e: ToolExecuteEvent) => void, input: Record<string, unknown>): void {
-  tool({ tool: "test-tool", input });
+  tool({ tool: "test-tool", input, sessionID: "ses-1" });
 }
 
 describe("Phase-4 BINDING slice2 memory/context: admission + recall + posture + gates", () => {

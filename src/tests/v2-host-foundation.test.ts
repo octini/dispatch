@@ -188,6 +188,7 @@ describe("Phase-2 GATE-ERROR WIRING: fail-closed, never throwing", () => {
           listeners.push(listener);
         },
         onToolExecuteBefore(): void {},
+        getSession: async () => ({ sessionID: "ses_test", directory: ROOT, projectDirectory: ROOT }),
         appendDecisionLog(): void {},
       },
       throwing,

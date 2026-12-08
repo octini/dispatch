@@ -210,3 +210,13 @@ rollback).
 - Config: copy the step-1 `~/opencode-v1-*.bak-20261207` dirs back.
 - Caveat, short-test rollback only: V2 `session_v2` tables do not re-import
   into V1 — rolling back after real V2 usage strands V2 session state.
+
+## Exit gate: config smoke check (mandatory before cutover close)
+
+After any cutover that writes plugin or config files into the target opencode root, the cutover is NOT complete until:
+
+1. **Fresh load is clean.** Run a short headless opencode invocation from the target root (any trivial prompt). The load must produce zero LoadError lines in the output or host log — a plugin pin that fails schema load logs a LoadError twice per host load, and the evidence is visible during the session that wrote it.
+2. **The plugin arrays agree.** Compare the plugin entries of the root's opencode.json against its opencode.jsonc. Every entry in the .json must be a live, loadable pin; the .jsonc carries the active @latest copies. A versioned pin that shadows or duplicates an active .jsonc entry is a dead pin — remove it before close.
+3. **Fail loudly.** Any LoadError or dead pin blocks the cutover close. Fix the config first; never close a cutover with a known-bad load.
+
+Precedent: dispatch-84k existed only because the dispatch-e0y cutover wrote a dead magic-context versioned pin whose LoadError was already logging twice per host load during the session that closed the cutover — no exit-gate step looked. This section is that step.

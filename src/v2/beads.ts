@@ -225,6 +225,11 @@ export class BeadOperationLedger {
     return { recorded: true, reason: "BEADS-OP-RECORDED" };
   }
 
+  /** Live read for duplicate reconcile (F4-BI-06): undefined = no record. */
+  read(operationId: string): OperationEvidence | "uncertain" | undefined {
+    return this.operations.get(operationId);
+  }
+
   confirm(operationId: string, evidence: OperationEvidence): ReconcileVerdict {
     if (!this.operations.has(operationId)) {
       return { retry: "parked", reason: "BEADS-NO-RECORD" };

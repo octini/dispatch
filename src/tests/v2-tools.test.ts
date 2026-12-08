@@ -1,4 +1,4 @@
-// dispatch-xym: the eleven callable Dispatch tools under the `dispatch`
+// dispatch-xym: the seventeen callable Dispatch tools under the `dispatch`
 // namespace, backed by the existing kernels. Handlers return content;
 // domain refusals never throw. Pi-era src/ is untouched.
 import { describe, it } from "node:test";
@@ -109,7 +109,7 @@ function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefin
 }
 
 describe("dispatch-xym TOOLS: registration surface", () => {
-  it("registers exactly eleven tools under the dispatch namespace", () => {
+  it("registers exactly seventeen tools under the dispatch namespace", () => {
     const { defs, ids } = registered();
     assert.deepEqual([...DISPATCH_TOOL_NAMES], [
       "delegate",
@@ -117,6 +117,12 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "complete",
       "approve",
       "bead",
+      "beads_show",
+      "beads_list",
+      "beads_ready",
+      "beads_blocked",
+      "beads_search",
+      "beads_memories",
       "review",
       "sdd",
       "memory",
@@ -124,7 +130,7 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "skill",
       "vision",
     ]);
-    assert.equal(defs.length, 11);
+    assert.equal(defs.length, 17);
     for (const def of defs) {
       assert.deepEqual(def.options, { namespace: "dispatch", codemode: false });
     }
@@ -134,6 +140,12 @@ describe("dispatch-xym TOOLS: registration surface", () => {
       "dispatch_complete",
       "dispatch_approve",
       "dispatch_bead",
+      "dispatch_beads_show",
+      "dispatch_beads_list",
+      "dispatch_beads_ready",
+      "dispatch_beads_blocked",
+      "dispatch_beads_search",
+      "dispatch_beads_memories",
       "dispatch_review",
       "dispatch_sdd",
       "dispatch_memory",
@@ -193,7 +205,7 @@ describe("dispatch-xym TOOLS: caller authority", () => {
     assert.equal(approveOut["approved"], true);
     const beadOut = JSON.parse(
       (await byName(defs, "bead").execute(
-        { mutation: "create", tracker: "reachable", operationId: "op-1" },
+        { mutation: "create", tracker: "reachable", operationId: "op-1", title: "test-title" },
         CTX,
       )).content,
     ) as Record<string, unknown>;
@@ -836,6 +848,7 @@ describe("dispatch-xym TOOLS: bead", () => {
         issueKind: "planning",
         tracker: "reachable",
         operationId: "op-1",
+        title: "test-title",
       },
       CTX,
     );
@@ -854,7 +867,7 @@ describe("dispatch-xym TOOLS: bead", () => {
     const defs: DispatchToolDefinition[] = [];
     registerDispatchTools({ add: (d) => void defs.push(d) }, { beads });
     const out = await byName(defs, "bead").execute(
-      { mutation: "close", seat: "writer", tracker: "reachable", operationId: "op-1" },
+      { mutation: "close", seat: "writer", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
       CTX,
     );
     assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "BEADS-MUTATION-OK");
@@ -981,5 +994,643 @@ describe("dispatch-90x TOOLS: delegate omissions optional", () => {
     const payload = JSON.parse(out.content) as Record<string, unknown>;
     assert.equal(payload["registered"], true);
     assert.deepEqual(delegation.getIntent("del-1")?.envelope.omissions, []);
+  });
+});
+
+describe("dispatch-b3h-fic TOOLS: bead execution contract", () => {
+  type FakeRunner = {
+    run(args: readonly string[], cwd: string): { ok: boolean; out: string };
+  };
+  type FakeLocks = {
+    tryAcquire(id: string, nowMs?: number, ttlMs?: number): boolean;
+    release(id: string): void;
+  };
+  function fakeRunner(
+    handlers: Record<string, (args: string[]) => { ok: boolean; out: string }>,
+  ): { calls: string[][]; runner: FakeRunner } {
+    const calls: string[][] = [];
+    return {
+      calls,
+      runner: {
+        run(args: readonly string[], _cwd: string): { ok: boolean; out: string } {
+          void _cwd;
+          const list = [...args];
+          calls.push(list);
+          const handler = handlers[list[0] ?? ""];
+          if (handler !== undefined) return handler(list);
+          return { ok: false, out: "" };
+        },
+      },
+    };
+  }
+  function fakeLocks(held = false): {
+    released: string[];
+    seenTtls: (number | undefined)[];
+    locks: FakeLocks;
+  } {
+    const released: string[] = [];
+    const seenTtls: (number | undefined)[] = [];
+    return {
+      released,
+      seenTtls,
+      locks: {
+        tryAcquire: (_id: string, _nowMs?: number, ttlMs?: number) => {
+          seenTtls.push(ttlMs);
+          return !held;
+        },
+        release: (id: string) => void released.push(id),
+      },
+    };
+  }
+  const SHOW_OPEN = JSON.stringify([
+    { id: "test-issue", title: "t", status: "open", priority: 1, assignee: null, created_at: 0, dependencies: [] },
+  ]);
+  const SHOW_CLOSED = JSON.stringify([
+    { id: "test-issue", title: "t", status: "closed", priority: 1, assignee: null, created_at: 0, dependencies: [] },
+  ]);
+  function defsWithRuntime(
+    beads: BeadOperationLedger,
+    runner: FakeRunner,
+    locks: FakeLocks,
+  ): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { beads, beadsRuntime: { runner, cwd: "/work", locks } });
+    return defs;
+  }
+  function executionOf(payload: Record<string, unknown>): Record<string, unknown> {
+    return payload["execution"] as Record<string, unknown>;
+  }
+  it("close happy path confirms confirmed-success with bounded output", async () => {
+    const beads = new BeadOperationLedger();
+    const fake = fakeRunner({
+      show: () => ({ ok: true, out: SHOW_OPEN }),
+      close: () => ({ ok: true, out: "closed test-issue" }),
+    });
+    const locks = fakeLocks();
+    const defs = defsWithRuntime(beads, fake.runner, locks.locks);
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["allowed"], true);
+    const execution = executionOf(payload);
+    assert.equal(execution["ran"], true);
+    assert.equal(execution["issueId"], "test-issue");
+    assert.equal(execution["confirm"], "BEADS-RECONCILED-NO-REPLAY");
+    assert.deepEqual(beads.snapshot().operations, { "op-1": "confirmed-success" });
+    assert.deepEqual(locks.released, ["test-issue"]);
+    assert.ok(locks.seenTtls.includes(30000), "the close execution path passes ttlMs === 30000");
+    assert.deepEqual(
+      fake.calls.find((c) => c[0] === "close"),
+      ["close", "test-issue", "--json"],
+    );
+  });
+  it("already-closed store refuses and confirms confirmed-nonexecution", async () => {
+    const beads = new BeadOperationLedger();
+    const fake = fakeRunner({
+      show: () => ({ ok: true, out: SHOW_CLOSED }),
+      close: () => ({ ok: true, out: "closed" }),
+    });
+    const defs = defsWithRuntime(beads, fake.runner, fakeLocks().locks);
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
+      CTX,
+    );
+    const execution = executionOf(JSON.parse(out.content) as Record<string, unknown>);
+    assert.match(String(execution["output"]), /refuse/);
+    assert.match(String(execution["output"]), /already closed/);
+    assert.equal(execution["confirm"], "BEADS-MAY-RETRY");
+    assert.deepEqual(beads.snapshot().operations, { "op-1": "confirmed-nonexecution" });
+    assert.equal(
+      fake.calls.some((c) => c[0] === "close"),
+      false,
+      "no bd mutation runs after a refuse verdict",
+    );
+  });
+  it("held lock parks and confirms nonexecution (bd definitively did not run)", async () => {
+    const beads = new BeadOperationLedger();
+    const fake = fakeRunner({ show: () => ({ ok: true, out: SHOW_OPEN }) });
+    const defs = defsWithRuntime(beads, fake.runner, fakeLocks(true).locks);
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
+      CTX,
+    );
+    const execution = executionOf(JSON.parse(out.content) as Record<string, unknown>);
+    assert.equal(execution["ran"], false);
+    assert.match(String(execution["detail"]), /per-issue lock on test-issue held/);
+    assert.equal(execution["confirm"], "BEADS-MAY-RETRY");
+    assert.deepEqual(beads.snapshot().operations, { "op-1": "confirmed-nonexecution" });
+  });
+  it("runtime unbound keeps authorize-and-begin with execution.ran false", async () => {
+    const beads = new BeadOperationLedger();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { beads });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["allowed"], true);
+    assert.deepEqual(payload["execution"], {
+      ran: false,
+      reason: "BEADS-RUNTIME-UNBOUND",
+      issueId: "test-issue",
+    });
+    assert.deepEqual(beads.snapshot().operations, { "op-1": "uncertain" });
+  });
+  it("bd close failure confirms ambiguous with the parked boundary", async () => {
+    const beads = new BeadOperationLedger();
+    const fake = fakeRunner({
+      show: () => ({ ok: true, out: SHOW_OPEN }),
+      close: () => ({ ok: false, out: "boom" }),
+    });
+    const defs = defsWithRuntime(beads, fake.runner, fakeLocks().locks);
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-1", issueId: "test-issue" },
+      CTX,
+    );
+    const execution = executionOf(JSON.parse(out.content) as Record<string, unknown>);
+    assert.match(String(execution["output"]), /error: beads_close on test-issue failed/);
+    assert.equal(execution["ran"], true);
+    assert.equal(execution["outcome"], "failed");
+    assert.equal(execution["confirm"], "BEADS-PARK-AMBIGUOUS");
+    assert.deepEqual(beads.snapshot().operations, { "op-1": "ambiguous" });
+  });
+});
+
+describe("dispatch-b3h-fic FIX: duplicate reconcile + status-closed update gate", () => {
+  type FakeRunner = {
+    run(args: readonly string[], cwd: string): { ok: boolean; out: string };
+  };
+  type FakeLocks = {
+    tryAcquire(id: string, nowMs?: number, ttlMs?: number): boolean;
+    release(id: string): void;
+  };
+  const SHOW_OPEN = JSON.stringify([
+    { id: "test-issue", title: "t", status: "open", priority: 1, assignee: null, created_at: 0, dependencies: [] },
+  ]);
+  function defsWith(
+    beads: BeadOperationLedger,
+    runner: FakeRunner,
+    locks: FakeLocks,
+  ): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { beads, beadsRuntime: { runner, cwd: "/work", locks } });
+    return defs;
+  }
+  function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefinition {
+    const found = defs.find((d) => d.name === name);
+    assert.ok(found !== undefined);
+    return found;
+  }
+  it("duplicate operationId reconciles prior success without re-executing", async () => {
+    const beads = new BeadOperationLedger();
+    let closeCalls = 0;
+    const runner: FakeRunner = {
+      run(args) {
+        const list = [...args];
+        if (list[0] === "show") return { ok: true, out: SHOW_OPEN };
+        if (list[0] === "close") {
+          closeCalls += 1;
+          return { ok: true, out: "closed test-issue" };
+        }
+        return { ok: false, out: "" };
+      },
+    };
+    const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+    const defs = defsWith(beads, runner, locks);
+    const first = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          { mutation: "close", tracker: "reachable", operationId: "op-dup", issueId: "test-issue" },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal((first["execution"] as Record<string, unknown>)["confirm"], "BEADS-RECONCILED-NO-REPLAY");
+    const second = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          { mutation: "close", tracker: "reachable", operationId: "op-dup", issueId: "test-issue" },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    const execution = second["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], false);
+    assert.equal(execution["reason"], "BEADS-OP-DUPLICATE");
+    assert.equal(execution["reconcile"], "BEADS-RECONCILED-NO-REPLAY");
+    assert.equal(closeCalls, 1);
+  });
+  it("duplicate prior confirmed-nonexecution retries allowed under a NEW operationId", async () => {
+    const beads = new BeadOperationLedger();
+    beads.begin("op-dup-retry");
+    beads.confirm("op-dup-retry", "confirmed-nonexecution");
+    let closeCalls = 0;
+    const runner: FakeRunner = {
+      run(args) {
+        const list = [...args];
+        if (list[0] === "show") return { ok: true, out: SHOW_OPEN };
+        if (list[0] === "close") {
+          closeCalls += 1;
+          return { ok: true, out: "closed test-issue" };
+        }
+        return { ok: false, out: "" };
+      },
+    };
+    const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+    const defs = defsWith(beads, runner, locks);
+    const out = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          { mutation: "close", tracker: "reachable", operationId: "op-dup-retry", issueId: "test-issue" },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    const execution = out["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], false);
+    assert.equal(execution["reason"], "BEADS-OP-DUPLICATE");
+    assert.equal(execution["retry"], "allowed");
+    assert.equal(execution["reconcile"], "BEADS-MAY-RETRY");
+    assert.match(String(execution["guidance"]), /NEW operationId/);
+    assert.match(String(execution["guidance"]), /reconciling live state/);
+    assert.equal(closeCalls, 0, "no re-execution on duplicate reconcile");
+  });
+  it("duplicate prior confirmed-success create parks the id with no title-as-identity recovery", async () => {
+    const beads = new BeadOperationLedger();
+    beads.begin("op-dup-create");
+    beads.confirm("op-dup-create", "confirmed-success");
+    let createCalls = 0;
+    const runner: FakeRunner = {
+      run(args) {
+        const list = [...args];
+        if (list[0] === "create") {
+          createCalls += 1;
+          return { ok: true, out: "created bd-9" };
+        }
+        return { ok: false, out: "" };
+      },
+    };
+    const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+    const defs = defsWith(beads, runner, locks);
+    const out = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          { mutation: "create", tracker: "reachable", operationId: "op-dup-create", title: "my-title" },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    const execution = out["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], false);
+    assert.equal(execution["reason"], "BEADS-OP-DUPLICATE");
+    assert.equal(execution["issueId"], "pending:my-title");
+    assert.equal(execution["issueIdRetained"], false);
+    assert.equal(execution["recorded"], "confirmed-success");
+    assert.equal(execution["retry"], "never");
+    assert.equal(createCalls, 0, "no re-execution on duplicate create");
+    assert.doesNotMatch(String(execution["guidance"]), /list or search by title/);
+    assert.doesNotMatch(String(execution["guidance"]), /search .*title/i);
+    assert.match(String(execution["guidance"]), /ask the user/);
+  });
+  it("duplicate prior ambiguous and uncertain park without re-executing", async () => {
+    for (const prior of ["ambiguous", "uncertain"] as const) {
+      const beads = new BeadOperationLedger();
+      beads.begin("op-dup-park");
+      if (prior !== "uncertain") beads.confirm("op-dup-park", prior);
+      let closeCalls = 0;
+      const runner: FakeRunner = {
+        run(args) {
+          const list = [...args];
+          if (list[0] === "show") return { ok: true, out: SHOW_OPEN };
+          if (list[0] === "close") {
+            closeCalls += 1;
+            return { ok: true, out: "closed test-issue" };
+          }
+          return { ok: false, out: "" };
+        },
+      };
+      const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+      const defs = defsWith(beads, runner, locks);
+      const out = JSON.parse(
+        (
+          await byName(defs, "bead").execute(
+            { mutation: "close", tracker: "reachable", operationId: "op-dup-park", issueId: "test-issue" },
+            CTX,
+          )
+        ).content,
+      ) as Record<string, unknown>;
+      const execution = out["execution"] as Record<string, unknown>;
+      assert.equal(execution["ran"], false, `no run for prior ${prior}`);
+      assert.equal(execution["retry"], "parked", `prior ${prior} parks`);
+      assert.equal(execution["reconcile"], "BEADS-PARK-AMBIGUOUS", `prior ${prior} wording`);
+      assert.equal(closeCalls, 0, `no re-execution for prior ${prior}`);
+    }
+  });
+  it("status-closed update runs the same completion gate as close", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run(args) {
+        const list = [...args];
+        if (list[0] === "show") return { ok: true, out: SHOW_OPEN };
+        return { ok: true, out: "updated" };
+      },
+    };
+    const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+    const defs = defsWith(beads, runner, locks);
+    const blocked = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          {
+            mutation: "update",
+            tracker: "reachable",
+            operationId: "op-up-1",
+            issueId: "test-issue",
+            status: "closed",
+            openBlockers: ["gate-1"],
+          },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal(blocked["allowed"], false);
+    assert.equal(blocked["reason"], "BEADS-COMPLETION-BLOCKED");
+    const clean = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          {
+            mutation: "update",
+            tracker: "reachable",
+            operationId: "op-up-2",
+            issueId: "test-issue",
+            status: "closed",
+          },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    assert.equal(clean["allowed"], true);
+  });
+  it("status-closed gate is case/whitespace-insensitive", async () => {
+    const variants = ["CLOSED", " Closed "];
+    for (let i = 0; i < variants.length; i += 1) {
+      const status = variants[i] as string;
+      const beads = new BeadOperationLedger();
+      const runner: FakeRunner = {
+        run(args) {
+          const list = [...args];
+          if (list[0] === "show") return { ok: true, out: SHOW_OPEN };
+          return { ok: true, out: "updated" };
+        },
+      };
+      const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+      const defs = defsWith(beads, runner, locks);
+      const blocked = JSON.parse(
+        (
+          await byName(defs, "bead").execute(
+            {
+              mutation: "update",
+              tracker: "reachable",
+              operationId: `op-up-var-${i}`,
+              issueId: "test-issue",
+              status,
+              openBlockers: ["gate-1"],
+            },
+            CTX,
+          )
+        ).content,
+      ) as Record<string, unknown>;
+      assert.equal(blocked["allowed"], false, `variant ${JSON.stringify(status)} refuses`);
+      assert.equal(blocked["reason"], "BEADS-COMPLETION-BLOCKED", `variant ${JSON.stringify(status)} same gate`);
+    }
+  });
+  it("create with unparseable output falls back to pending:<title>", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run() {
+        return { ok: true, out: "not-json-output" };
+      },
+    };
+    const locks: FakeLocks = { tryAcquire: () => true, release: () => undefined };
+    const defs = defsWith(beads, runner, locks);
+    const out = JSON.parse(
+      (
+        await byName(defs, "bead").execute(
+          { mutation: "create", tracker: "reachable", operationId: "op-create-fallback", title: "my-title" },
+          CTX,
+        )
+      ).content,
+    ) as Record<string, unknown>;
+    const execution = out["execution"] as Record<string, unknown>;
+    assert.equal(execution["issueId"], "pending:my-title");
+  });
+});
+
+describe("dispatch-b3h-fic NOTE14: V1 parity coverage (a)-(g),(i),(j)", () => {
+  type FakeRunner = {
+    run(args: readonly string[], cwd: string): { ok: boolean; out: string };
+  };
+  type FakeLocks = {
+    tryAcquire(id: string, nowMs?: number, ttlMs?: number): boolean;
+    release(id: string): void;
+  };
+  const OPEN = JSON.stringify([
+    { id: "bd-1", title: "t", status: "open", priority: 1, assignee: null, created_at: 0, dependencies: [] },
+  ]);
+  const OPEN_WITH_OWNER = JSON.stringify([
+    { id: "bd-1", title: "t", status: "open", priority: 1, assignee: null, owner: "human-other", created_at: 0, dependencies: [] },
+  ]);
+  const CLOSED = JSON.stringify([
+    { id: "bd-1", title: "t", status: "closed", priority: 1, assignee: null, created_at: 0, dependencies: [] },
+  ]);
+  function defsWith(
+    beads: BeadOperationLedger,
+    runner: FakeRunner,
+    locks: FakeLocks,
+    sdd?: SddRegistry,
+  ): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, {
+      beads,
+      ...(sdd === undefined ? {} : { sdd }),
+      beadsRuntime: { runner, cwd: "/work", locks },
+    });
+    return defs;
+  }
+  function byName(defs: DispatchToolDefinition[], name: string): DispatchToolDefinition {
+    const found = defs.find((d) => d.name === name);
+    assert.ok(found !== undefined);
+    return found;
+  }
+  // (a) claim with a human owner on the live issue proceeds as unowned (runOwner null).
+  it("(a) claim ignores the human owner field and proceeds", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: (args) => ([...args][0] === "show" ? { ok: true, out: OPEN_WITH_OWNER } : { ok: true, out: "claimed" }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "claim", tracker: "reachable", operationId: "op-claim-owner", issueId: "bd-1" },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["allowed"], true);
+    const execution = payload["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], true);
+    assert.equal(execution["outcome"], "applied");
+    assert.match(String(execution["output"]), /ok: beads_claim on bd-1 proceeded \(unowned assignment claimed against live state/);
+  });
+  // (c) dep happy path with both ids; cycles-tail unavailable wording when the check fails.
+  it("(c) dep happy path validates both ids and discloses cycle-check failure", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: (args) => {
+        const list = [...args];
+        if (list[0] === "show") return { ok: true, out: OPEN };
+        if (list[0] === "dep" && list[1] === "cycles") return { ok: false, out: "nope" };
+        if (list[0] === "dep") return { ok: true, out: "edge added" };
+        return { ok: false, out: "" };
+      },
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const missing = JSON.parse(
+      (await byName(defs, "bead").execute({ mutation: "dep", tracker: "reachable", operationId: "op-dep-miss", blockedId: "bd-1" }, CTX)).content,
+    ) as Record<string, unknown>;
+    assert.equal(missing["allowed"], false);
+    assert.equal(missing["reason"], "BEADS-BAD-REQUEST");
+    const out = await byName(defs, "bead").execute(
+      { mutation: "dep", tracker: "reachable", operationId: "op-dep-ok", issueId: "bd-1", blockedId: "bd-1", blockerId: "bd-0" },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    const execution = payload["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], true);
+    assert.match(String(execution["output"]), /cycle check unavailable/);
+  });
+  // (d) reopen refusal without a valid approval uses the V1 wording.
+  it("(d) reopen refuses closed-only/approval wording with ran:false", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: (args) => ([...args][0] === "show" ? { ok: true, out: CLOSED } : { ok: true, out: "" }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "reopen", tracker: "reachable", operationId: "op-reopen", issueId: "bd-1" },
+      CTX,
+    );
+    const execution = (JSON.parse(out.content) as Record<string, unknown>)["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], false);
+    assert.match(String(execution["output"]), /missing or revoked approval blocks reopen resume/);
+    assert.equal(execution["confirm"], "BEADS-MAY-RETRY");
+  });
+  // (e) update happy path execution with the V1 tool name and verdict reason.
+  it("(e) update happy path carries beads_update and the living-spec verdict", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: (args) => ([...args][0] === "show" ? { ok: true, out: OPEN } : { ok: true, out: "updated bd-1" }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "update", tracker: "reachable", operationId: "op-upd", issueId: "bd-1", title: "new" },
+      CTX,
+    );
+    const execution = (JSON.parse(out.content) as Record<string, unknown>)["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], true);
+    assert.equal(execution["outcome"], "applied");
+    assert.match(String(execution["output"]), /ok: beads_update on bd-1 proceeded \(typed living-spec edit against live state/);
+    assert.equal(execution["verdictReason"], "typed living-spec edit against live state (F4-BI-09)");
+  });
+  // (f) status-closed update WITH a covering acceptance proceeds.
+  it("(f) status-closed update with covering acceptance proceeds", async () => {
+    const beads = new BeadOperationLedger();
+    const sdd = new SddRegistry();
+    sdd.recordAcceptance({
+      id: "acc-task",
+      scope: "task",
+      residualRisks: ["r"],
+      exceptions: ["gate-1"],
+      acceptedBy: { kind: "user-direct" },
+      recordedAt: new Date().toISOString(),
+    });
+    const runner: FakeRunner = {
+      run: (args) => ([...args][0] === "show" ? { ok: true, out: OPEN } : { ok: true, out: "updated" }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined }, sdd);
+    const out = await byName(defs, "bead").execute(
+      {
+        mutation: "update",
+        tracker: "reachable",
+        operationId: "op-up-closed-acc",
+        issueId: "bd-1",
+        status: "closed",
+        openBlockers: ["gate-1"],
+        acceptanceId: "acc-task",
+      },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["allowed"], true);
+    const execution = payload["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], true);
+    assert.equal(execution["outcome"], "applied");
+  });
+  // (g) create happy path: the real bd id flows through with the V1 body.
+  it("(g) create happy path reports the real id with the V1 body", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: () => ({ ok: true, out: JSON.stringify({ id: "bd-99", title: "my-title" }) }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "create", tracker: "reachable", operationId: "op-create-ok", title: "my-title" },
+      CTX,
+    );
+    const execution = (JSON.parse(out.content) as Record<string, unknown>)["execution"] as Record<string, unknown>;
+    assert.equal(execution["issueId"], "bd-99");
+    assert.equal(execution["outcome"], "applied");
+    assert.match(String(execution["output"]), /ok: beads_create proceeded \(pre-approval creation/);
+    assert.match(String(execution["output"]), /bd-99/);
+  });
+  // (i) ran semantics: verify-refuse parks without running bd.
+  it("(i) verify-refuse parks with ran:false and keeps the ledger nonexecuted", async () => {
+    const beads = new BeadOperationLedger();
+    let closeCalls = 0;
+    const runner: FakeRunner = {
+      run: (args) => {
+        const list = [...args];
+        if (list[0] === "show") return { ok: true, out: CLOSED };
+        if (list[0] === "close") closeCalls += 1;
+        return { ok: true, out: "" };
+      },
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-ran-refuse", issueId: "bd-1" },
+      CTX,
+    );
+    const execution = (JSON.parse(out.content) as Record<string, unknown>)["execution"] as Record<string, unknown>;
+    assert.equal(execution["ran"], false);
+    assert.equal(closeCalls, 0);
+    assert.equal(execution["confirm"], "BEADS-MAY-RETRY");
+  });
+  // (j) success format with the beads_close tool name and the close verdict reason.
+  it("(j) close success uses beads_close and the F4-BI-08 verdict reason", async () => {
+    const beads = new BeadOperationLedger();
+    const runner: FakeRunner = {
+      run: (args) => ([...args][0] === "show" ? { ok: true, out: OPEN } : { ok: true, out: "closed bd-1" }),
+    };
+    const defs = defsWith(beads, runner, { tryAcquire: () => true, release: () => undefined });
+    const out = await byName(defs, "bead").execute(
+      { mutation: "close", tracker: "reachable", operationId: "op-close-fmt", issueId: "bd-1" },
+      CTX,
+    );
+    const execution = (JSON.parse(out.content) as Record<string, unknown>)["execution"] as Record<string, unknown>;
+    assert.match(
+      String(execution["output"]),
+      /ok: beads_close on bd-1 proceeded \(close recorded; close declares no verified completion \(F4-BI-08\)\): /,
+    );
+    assert.equal(execution["verdictReason"], "close recorded; close declares no verified completion (F4-BI-08)");
   });
 });

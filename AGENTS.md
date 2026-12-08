@@ -125,3 +125,28 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/SYNC_CONCEPTS.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+<!-- TGO: thin always-on advice layer. Advisory only; never load-bearing. -->
+- Be concise: action-first, numbered steps, restate state, no preamble/closers.
+- Drive with prose, not slash commands.
+- Record work in beads (`bd`); do not use markdown TODO lists.
+- IMPORTANT: Prefer retrieval-led reasoning over pre-training-led reasoning. When in doubt, go look it up (read the repo, websearch, docs) rather than answering from memory.
+<!-- END TGO advice layer -->
+
+<!-- DISPATCH-BEADS-BEGIN -->
+# Beads workflow advice (managed by the dispatch bootstrap step 3; separate markers from the plugin block)
+
+> Track project work in beads (`bd`): file issues before coding, claim before editing.
+
+Useful reads: `bd ready` for unblocked work, `bd show <id>` for detail, `bd close <id>` when done. Never invent issue state; read it with `bd`.
+<!-- DISPATCH-BEADS-END -->
+
+<!-- DISPATCH-PLUGIN-BEGIN -->
+# Dispatch plugin layer (managed by the dispatch bootstrap; content outside this block is never touched)
+
+> Dispatch seats act in scoped roles. Retrieve before asserting outside facts. Disclose gaps aloud. Never act past authority.
+
+Provenance: dispatch 0.0.0 2026-12-08. Seat prompt core, permission gate, and budgeted prompt assembly ship with the plugin.
+
+Pointers: plugin docs live under docs/features/ in the dispatch package (agent-roles, permissions, bootstrap-init, writing-style, retrieval-discipline).
+<!-- DISPATCH-PLUGIN-END -->

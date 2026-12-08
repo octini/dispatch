@@ -30,6 +30,13 @@ export interface AuthorityQuery {
    * relative wanted fails closed (G3-NO-APPROVAL). Legacy relative-stored
    * records never match. */
   readonly projectDirectory?: string | undefined;
+  /** Fail-closed session-base requirement (dispatch-2gy design D): when
+   * true the caller MUST supply an absolute projectDirectory (the
+   * per-session scope base seeded from session.created/session.moved);
+   * a missing base denies G3-SCOPE-BLOCK WITHOUT consuming any approval
+   * (unknown/pending state never allows). Absent/false keeps the legacy
+   * workspaceRoot fallback for non-session callers. */
+  readonly requireSessionBase?: boolean;
 }
 
 export interface AuthorityDecision {
@@ -219,7 +226,7 @@ const SHELL_READONLY_HEADS: Readonly<Record<string, { readonly subcommands?: rea
   wc: {},
   rg: {},
   grep: {},
-  bd: { subcommands: ["show", "list", "ready", "search"] },
+  bd: { subcommands: ["show", "list", "ready", "search", "blocked", "memories"] }, // completes the read-only bd surface (bd blocked was denied G3-SHELL-DENY-UNCLASSIFIABLE live 2026-12-08; beads dispatch-74m(a))
 };
 
 /** Safe `-` flags per allowlist head: anything else starting with `-` denies as option injection. */
@@ -882,11 +889,13 @@ function shellPolicyForAgent(agent: string): SeatShellPolicy | undefined {
 }
 
 /**
- * Path-level scope check (RUN6A §2): a resource resolving outside the
- * workspace denies, except /dev/null. Relative resources resolve against
- * the workspace root, so `../` escapes deny; command strings (spaces)
- * resolve inside and never trip this gate — shell workdir scope stays in
- * the before-hook, not this pure function.
+ * Path-level scope check (RUN6A §2, dispatch-2gy design D): a resource
+ * resolving outside the caller's ACTIVE scope base denies, except
+ * /dev/null. The second argument is the caller's active scope base (the
+ * per-session base when known), not necessarily the setup workspace root.
+ * Relative resources resolve against that base, so `../` escapes deny;
+ * command strings (spaces) resolve inside and never trip this gate —
+ * shell workdir scope stays in the before-hook, not this pure function.
  */
 export function isOutOfScope(resource: string, workspaceRoot: string): boolean {
   if (resource === "/dev/null") return false;
@@ -1059,11 +1068,18 @@ export function evaluateAuthority(
   if (!GATED_ACTIONS.includes(action)) {
     return { effect: "allow", reason: "G3-PASS-NON-GATED" };
   }
+  // Single-base per event (the same base the host relativizes against):
+  // projectDirectory when it is an absolute path, else the workspaceRoot
+  // fallback (fail-closed when session info is absent).
+  const scopeBase =
+    typeof query.projectDirectory === "string" && path.isAbsolute(query.projectDirectory)
+      ? query.projectDirectory
+      : workspaceRoot;
   // Defense-in-depth pre-filter (dispatch-npj Part 1): raw delivered
-  // resources resolve against the workspace root. Relative deliveries must
+  // resources resolve against the single scope base. Relative deliveries must
   // also pass the resolved-absolute scope check below; both bind.
   for (const resource of query.resources) {
-    if (isOutOfScope(normalizeResourcePath(resource), workspaceRoot)) {
+    if (isOutOfScope(normalizeResourcePath(resource), scopeBase)) {
       return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
     }
   }
@@ -1072,7 +1088,20 @@ export function evaluateAuthority(
       return { effect: "deny", reason: "G3-PROTECTED-FLOOR" };
     }
   }
-  // Single-base resolution (revision round 3, HIGH-1): the host delivers
+  // dispatch-2gy design D fail-closed base requirement: when the caller
+  // requires a per-session base, an absent base denies G3-SCOPE-BLOCK
+  // WITHOUT consuming any approval (unknown/pending state never allows).
+  if (query.requireSessionBase === true) {
+    if (
+      typeof query.projectDirectory !== "string" ||
+      query.projectDirectory.length === 0 ||
+      !path.isAbsolute(query.projectDirectory)
+    ) {
+      return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
+    }
+  }
+  // Single-base resolution (revision round 3, HIGH-1; dispatch-2gy design D
+  // keeps the known-P behavior unchanged): the host delivers
   // edit resources relative to the evaluating session's session location
   // directory (`info.location.directory` — the host working-directory base,
   // distinct from `info.location.project.directory`), so resolve relative
@@ -1103,20 +1132,22 @@ export function evaluateAuthority(
       return { effect: "deny", reason: "G3-NO-APPROVAL" };
     }
   }
-  // Scope + floor on the resolved absolute form (dispatch-npj Part 1).
-  // Interaction (documented semantics): the workspace-root resolution check
-  // above stays as defense in depth AND the resolved-absolute check below
-  // governs the match path — relative deliveries must pass BOTH. The
-  // resolved absolute (resolve(session location directory, delivered) for
-  // relative deliveries; as-is for absolute deliveries) must pass the scope
-  // check before the approval match consumes it. This closes the false-allow
-  // when P sits outside WS (raw WS-resolution passes inside WS while the
-  // P-resolution lands on an out-of-WS approval). The retained WS check
-  // keeps the false-deny direction fail-closed: a `../`-form target whose
-  // WS-resolution escapes WS still denies G3-SCOPE-BLOCK even when the
-  // P-resolution would keep it inside WS (over-deny is the safe direction).
+  // Scope + floor on the resolved absolute form (dispatch-npj Part 1;
+  // dispatch-2gy design D: known-P behavior unchanged, and the base-required
+  // deny above consumes no approval). Interaction (documented semantics):
+  // the workspace-root resolution check above stays as defense in depth AND
+  // the resolved-absolute check below governs the match path — relative
+  // deliveries must pass BOTH. The resolved absolute (resolve(session
+  // location directory, delivered) for relative deliveries; as-is for
+  // absolute deliveries) must pass the scope check before the approval match
+  // consumes it. This closes the false-allow when P sits outside WS (raw
+  // WS-resolution passes inside WS while the P-resolution lands on an
+  // out-of-WS approval). The retained WS check keeps the false-deny
+  // direction fail-closed: a `../`-form target whose WS-resolution escapes
+  // WS still denies G3-SCOPE-BLOCK even when the P-resolution would keep it
+  // inside WS (over-deny is the safe direction).
   for (const resource of resolved) {
-    if (isOutOfScope(resource, workspaceRoot)) {
+    if (isOutOfScope(resource, scopeBase)) {
       return { effect: "deny", reason: "G3-SCOPE-BLOCK" };
     }
   }

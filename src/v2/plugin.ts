@@ -14,6 +14,7 @@
 // module is dependency-free and hosts no behavior beyond wiring the
 // registries below. Pi-era src/ is untouched; the port is additive.
 
+import path from "node:path";
 import {
   evaluateAuthority,
   isOutOfScope,
@@ -194,6 +195,7 @@ import {
   dispatchToolId,
   parseDelegationToken,
   registerDispatchTools,
+  type BeadsRuntimeBindings,
   type DispatchToolEditor,
   type DispatchToolServices,
   type SkillToolOptions,
@@ -236,6 +238,7 @@ export interface DispatchHostContext {
   onPermissionEvaluate(
     listener: (event: PermissionEvaluateEvent) => void | Promise<void>,
   ): Promise<void> | void;
+  // dispatch-2gy design D: execute.before stays SYNCHRONOUS — the listener must NOT be async (the adapter wrapper drops the returned promise — fail-open risk). onPermissionEvaluate remains the async gate.
   onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): Promise<void> | void;
   appendDecisionLog(line: string): void;
   /** Host tool registration (`ctx.tool.transform`): receives a callback
@@ -330,6 +333,12 @@ function scrubShellEnv(event: ShellCreateEvent): string[] {
 }
 
 /**
+ * dispatch-74m(b): "directory" (the session.move parameter) is DELIBERATELY
+ * not a resource key, so session relocation is never scope-blocked (the
+ * designed relocation flow). The keys below cover workspace paths plus shell
+ * commands (commands resolve inside per isOutOfScope — the shell policy owns
+ * them). Removing or adding "directory" must be a conscious, recorded decision.
+ *
  * Candidate resource strings carried by a tool input: workspace paths plus
  * shell commands (command strings resolve inside the workspace per
  * `isOutOfScope`, so they never trip the scope throw — the shell policy
@@ -378,7 +387,7 @@ async function decidePermission(
   registry: GrantRegistry,
   workspaceRoot: string,
   getSession?: DispatchHostContext["getSession"],
-): Promise<AuthorityDecision> {
+): Promise<{ decision: AuthorityDecision; projectDirectory: string | undefined }> {
   let projectDirectory: string | undefined;
   if (typeof getSession === "function" && typeof event.sessionID === "string") {
     try {
@@ -401,8 +410,10 @@ async function decidePermission(
     action: event.action,
     resources: event.resources,
     ...(projectDirectory !== undefined ? { projectDirectory } : {}),
+    requireSessionBase: true,
   };
-  return evaluateAuthority(query, registry, workspaceRoot);
+  const decision = evaluateAuthority(query, registry, workspaceRoot);
+  return { decision, projectDirectory };
 }
 
 /**
@@ -565,6 +576,15 @@ export interface DispatchServiceBindings {
    * (dispatch-u2c Stage B, item 3). Absent/empty skips the hook
    * registration with disclosure; the adapter binds the standing value. */
   readonly reinjection?: ReinjectionBinding | undefined;
+  /** Live `bd` runtime for the beads reads + `dispatch_bead` execution
+   * (dispatch-b3h + dispatch-fic): runner, cwd, and per-issue locks.
+   * The adapter binds it; absent the reads refuse and `dispatch_bead`
+   * keeps only its authorize-and-begin behavior with `execution: { ran: false, reason, issueId }`
+   * — the input contract (issueId/title/etc.) applies in both modes;
+   * unbound skips execution only, no broader compatibility claim
+   * (same input-contract caveat as tools.ts: the contract holds in
+   * both modes). */
+  readonly beadsRuntime?: BeadsRuntimeBindings | undefined;
 }
 
 /**
@@ -1365,6 +1385,7 @@ const DISPATCH_SUBAGENT_TOOL = "subagent";
  * 2.3.0 types only: `session.error` is V1 and is not subscribed). */
 const DISPATCH_HOST_EVENT_TYPES: readonly string[] = [
   "session.created",
+  "session.moved",
   "session.status",
   "session.idle",
   "session.execution.succeeded",
@@ -2242,6 +2263,7 @@ function dispatchToolServices(services: DispatchServiceBindings | undefined): Di
     beads: services?.beads,
     council: services?.council,
     sdd: services?.sdd,
+    beadsRuntime: services?.beadsRuntime,
     modelPreset: resolveModelPreset(services?.modelPreset),
     backupNotices: services?.backupNotices ?? new MemoryBackupNoticeLog(),
     vision: services?.vision,
@@ -2534,6 +2556,65 @@ export async function setupDispatchPlugin(
     log("host.capability.missing", { capability: "registerTools" });
   }
 
+  // dispatch-2gy design D: per-session scope-base cache (fail-closed).
+  // The permission gate seeds/refreshes the entry from getSession; the
+  // sync before-hook reads it only (never awaits). Unknown/pending denies.
+  const sessionScopeBases = new Map<string, { base: string; agent?: string }>();
+
+  function sessionBaseFromInfo(info: unknown): string | undefined {
+    if (info === null || typeof info !== "object") return undefined;
+    const mapped = (info as HostSessionInfo).projectDirectory;
+    if (typeof mapped === "string" && mapped.length > 0 && path.isAbsolute(mapped)) {
+      return mapped;
+    }
+    const location = (info as unknown as { location?: unknown }).location;
+    if (typeof location === "object" && location !== null) {
+      const dir = (location as { directory?: unknown }).directory;
+      if (typeof dir === "string" && dir.length > 0 && path.isAbsolute(dir)) {
+        return dir;
+      }
+    }
+    return undefined;
+  }
+
+  function isSessionMoveTool(tool: unknown): boolean {
+    return tool === "session_move" || tool === "opencode_session_move" || tool === "session.move";
+  }
+
+  async function refreshSessionScopeBase(
+    targetCtx: DispatchHostContext,
+    sessionID: string,
+    targetLog: (kind: string, data: Record<string, unknown>) => void,
+    eventAgent?: string,
+  ): Promise<void> {
+    if (typeof targetCtx.getSession !== "function") return;
+    try {
+      const info = await targetCtx.getSession({ sessionID });
+      const base = sessionBaseFromInfo(info);
+      const infoAgent =
+        info !== null &&
+        typeof info === "object" &&
+        typeof (info as HostSessionInfo).agent === "string"
+          ? (info as HostSessionInfo).agent
+          : undefined;
+      // The created event carries data.agent — seed it when getSession info
+      // lacks one. Closes the nested-move edge where a specialist's nested
+      // call carries neither event.agent on the move nor agent in the
+      // getSession info.
+      const agent = infoAgent ?? (typeof eventAgent === "string" && eventAgent.length > 0 ? eventAgent : undefined);
+      if (base !== undefined) {
+        sessionScopeBases.set(sessionID, agent !== undefined ? { base, agent } : { base });
+        targetLog("scope.base.set", { sessionID });
+      } else {
+        sessionScopeBases.delete(sessionID);
+        targetLog("scope.base.cleared", { sessionID, reason: "base-unknown" });
+      }
+    } catch {
+      sessionScopeBases.delete(sessionID);
+      targetLog("scope.base.cleared", { sessionID, reason: "lookup-failed" });
+    }
+  }
+
   await ctx.onShellCreateBefore((event) => {
     try {
       const removed = scrubShellEnv(event);
@@ -2546,7 +2627,23 @@ export async function setupDispatchPlugin(
 
   await ctx.onPermissionEvaluate(async (event) => {
     try {
-      const decision = await decidePermission(event, registry, workspaceRoot, ctx.getSession);
+      const { decision, projectDirectory } = await decidePermission(
+        event,
+        registry,
+        workspaceRoot,
+        ctx.getSession,
+      );
+      if (
+        typeof projectDirectory === "string" &&
+        projectDirectory.length > 0 &&
+        path.isAbsolute(projectDirectory)
+      ) {
+        sessionScopeBases.set(event.sessionID, { base: projectDirectory, agent: event.agent });
+        log("scope.base.set", { sessionID: event.sessionID });
+      } else {
+        sessionScopeBases.delete(event.sessionID);
+        log("scope.base.cleared", { sessionID: event.sessionID, reason: "base-unknown" });
+      }
       event.effect = decision.effect;
       if (decision.reason !== undefined) event.message = decision.reason;
       log("permission.evaluate", {
@@ -2560,9 +2657,45 @@ export async function setupDispatchPlugin(
     }
   });
 
+  // dispatch-2gy design D: SYNC listener (never async — the adapter wrapper
+  // drops the returned promise, so an async scope lookup would fail open).
+  // Reads the cached per-session base only; unknown/pending denies
+  // fail-closed (F2-PE-12). A session-move tool clears the entry first so
+  // any tool in the relocation window sees unknown and denies.
   await ctx.onToolExecuteBefore((event) => {
+    if (isSessionMoveTool(event.tool)) {
+      const callerAgent =
+        typeof event.agent === "string"
+          ? event.agent
+          : typeof event.sessionID === "string"
+            ? sessionScopeBases.get(event.sessionID)?.agent
+            : undefined;
+      if (
+        typeof callerAgent === "string" &&
+        isDispatchSeat(callerAgent) &&
+        callerAgent !== "dispatcher"
+      ) {
+        log("tool.execute.before.deny", {
+          tool: event.tool,
+          reason: "DISPATCH-CALLER-DENIED",
+          agent: callerAgent,
+        });
+        throw new Error(
+          `DISPATCH-CALLER-DENIED: tool "${event.tool}" is dispatcher-only`,
+        );
+      }
+      if (typeof event.sessionID === "string") {
+        sessionScopeBases.delete(event.sessionID);
+        log("scope.base.cleared", { sessionID: event.sessionID, reason: "session-move" });
+      }
+    }
+    const scopeBase = event.sessionID === undefined ? undefined : sessionScopeBases.get(event.sessionID)?.base;
     for (const resource of toolExecuteResources(event.input)) {
-      if (isOutOfScope(resource, workspaceRoot)) {
+      if (scopeBase === undefined) {
+        log("tool.execute.before.deny", { tool: event.tool, reason: "G3-SCOPE-BASE-UNKNOWN" });
+        throw new Error(`G3-SCOPE-BLOCK: tool "${event.tool}" blocked (out-of-scope input)`);
+      }
+      if (isOutOfScope(resource, scopeBase)) {
         log("tool.execute.before.deny", { tool: event.tool, reason: "G3-SCOPE-BLOCK" });
         throw new Error(`G3-SCOPE-BLOCK: tool "${event.tool}" blocked (out-of-scope input)`);
       }
@@ -2800,6 +2933,11 @@ export async function setupDispatchPlugin(
   if (typeof ctx.onToolExecuteAfter === "function") {
     await ctx.onToolExecuteAfter((event) => {
       try {
+        // dispatch-2gy design D backup refresh: a session move re-resolves
+        // the base (pending/unknown denies while unresolved — fail-closed).
+        if (isSessionMoveTool(event.tool) && typeof event.sessionID === "string") {
+          void refreshSessionScopeBase(ctx, event.sessionID, log);
+        }
         if (event.tool === DISPATCH_SUBAGENT_TOOL) {
           linkSubagentResult(event, bound?.delegation, log);
         }
@@ -2875,8 +3013,21 @@ export async function setupDispatchPlugin(
   }
 
   if (typeof ctx.onHostEvent === "function") {
-    await ctx.onHostEvent([...DISPATCH_HOST_EVENT_TYPES], (event) => {
-      void handleHostSessionEvent(event, bound, ctx, log);
+    await ctx.onHostEvent([...DISPATCH_HOST_EVENT_TYPES], async (event) => {
+      if (event.type === "session.moved") {
+        const movedSessionID = stringData(event.data ?? {}, "sessionID", "sessionId");
+        if (movedSessionID !== undefined) {
+          await refreshSessionScopeBase(ctx, movedSessionID, log);
+        }
+        return;
+      }
+      if (event.type === "session.created") {
+        const movedSessionID = stringData(event.data ?? {}, "sessionID", "sessionId");
+        if (movedSessionID !== undefined) {
+          await refreshSessionScopeBase(ctx, movedSessionID, log, stringData(event.data ?? {}, "agent"));
+        }
+      }
+      await handleHostSessionEvent(event, bound, ctx, log);
     });
     log("host.events.registered", { types: DISPATCH_HOST_EVENT_TYPES });
   } else {

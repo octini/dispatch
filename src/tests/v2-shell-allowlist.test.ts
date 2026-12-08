@@ -14,6 +14,7 @@ import { MemoryGrantRegistry } from "../v2/task-registry.js";
 import {
   setupDispatchPlugin,
   type DispatchHostContext,
+  type HostSessionEvent,
   type ShellCreateEvent,
   type PermissionEvaluateEvent,
   type ToolExecuteEvent,
@@ -81,6 +82,10 @@ describe("Q38 ALLOW: Seeker file reads, search, and bd reads", () => {
     "bd list",
     "bd ready",
     "bd search allowlist",
+    "bd blocked --json",
+    "bd memories",
+    "bd memories allowlist",
+    "bd show dispatch-e0y --json",
   ]) {
     it(`allows ${command}`, () => assertAllows("seeker", command));
   }
@@ -194,16 +199,30 @@ describe("Q38 SEAT SPLIT: expert, dispatcher, writer, unknown agents", () => {
 /** Fake host capturing the listeners setupDispatchPlugin registers. */
 function fakeHost(): DispatchHostContext & {
   toolListeners: Array<(event: ToolExecuteEvent) => void>;
+  hostListeners: Array<{
+    types: readonly string[];
+    listener: (event: HostSessionEvent) => void | Promise<void>;
+  }>;
   logLines: string[];
 } {
   const host = {
     toolListeners: [] as Array<(event: ToolExecuteEvent) => void>,
+    hostListeners: [] as Array<{
+      types: readonly string[];
+      listener: (event: HostSessionEvent) => void | Promise<void>;
+    }>,
     logLines: [] as string[],
     appVersion: "test",
     onShellCreateBefore(_listener: (event: ShellCreateEvent) => void): void {},
     onPermissionEvaluate(_listener: (event: PermissionEvaluateEvent) => void): void {},
     onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): void {
       host.toolListeners.push(listener);
+    },
+    onHostEvent(
+      types: readonly string[],
+      listener: (event: HostSessionEvent) => void | Promise<void>,
+    ): void {
+      host.hostListeners.push({ types: [...types], listener });
     },
     appendDecisionLog(line: string): void {
       host.logLines.push(line);
@@ -215,11 +234,13 @@ function fakeHost(): DispatchHostContext & {
 describe("ITEM C: tool.execute.before scope-throw blocks denied tool calls", () => {
   it("out-of-scope tool input throws G3-SCOPE-BLOCK (the tool is blocked)", async () => {
     const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_test", directory: ROOT, projectDirectory: ROOT });
     await setupDispatchPlugin(host, new MemoryGrantRegistry(), ROOT);
     assert.equal(host.toolListeners.length, 1);
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_test" } });
     const listener = host.toolListeners[0] as (event: ToolExecuteEvent) => void;
     assert.throws(
-      () => listener({ tool: "write", input: { path: OUTSIDE } }),
+      () => listener({ tool: "write", input: { path: OUTSIDE }, sessionID: "ses_test" }),
       /G3-SCOPE-BLOCK/,
     );
     assert.match(host.logLines.join("\n"), /tool\.execute\.before\.deny/);
@@ -227,9 +248,13 @@ describe("ITEM C: tool.execute.before scope-throw blocks denied tool calls", () 
 
   it("in-scope tool input passes through without throwing", async () => {
     const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_test", directory: ROOT, projectDirectory: ROOT });
     await setupDispatchPlugin(host, new MemoryGrantRegistry(), ROOT);
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_test" } });
     const listener = host.toolListeners[0] as (event: ToolExecuteEvent) => void;
-    assert.doesNotThrow(() => listener({ tool: "write", input: { path: "hello.txt" } }));
+    assert.doesNotThrow(() =>
+      listener({ tool: "write", input: { path: "hello.txt" }, sessionID: "ses_test" }),
+    );
     assert.match(host.logLines.join("\n"), /tool\.execute\.before\.seen/);
   });
 });

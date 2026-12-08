@@ -33,6 +33,7 @@
 // before gated (edit/write/patch) decisions, so an approval persisted by any
 // isolate is visible to every isolate. Values still never logged.
 import { Plugin } from "@opencode/plugin"
+import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -69,6 +70,8 @@ function adapterAnchor() {
     beads: new BeadOperationLedger(),
     council: new CouncilRegistry(),
     sdd: new SddRegistry(),
+    runner: createBeadsRunner(),
+    locks: createBeadsIssueLocks(),
     restoredOnce: false,
     persistCount: 0,
     persistActive: false,
@@ -92,6 +95,8 @@ const sharedBeads = anchored.beads
 const sharedCouncil = anchored.council
 const sharedSdd = anchored.sdd
 const sharedServices = anchored.services
+const sharedRunner = anchored.runner
+const sharedLocks = anchored.locks
 // dispatch-sk9 Stage C: previous-epoch setup health (the REAL BQ8 signal).
 // Initial healthy (no failure observed); the setup wrapper below flips it.
 let priorSetupFailed = false
@@ -137,6 +142,130 @@ function mergeGrantsFromSnapshot(fileGrants) {
   }
   sharedGrants.restore({ version: 1, records: [...mem.values()] })
   return added
+}
+
+// dispatch-b3h-fic: V1 executor mirrors. The runner/locks live here because
+// dist/v2 is dependency-free by design and the V1 executor modules (pi-beads,
+// src/beads/index) are not in the deployed closure — the adapter bridge is the
+// chosen home (one-home tension recorded: the kernel defines the contract,
+// the bridge owns the live binding so dist stays closed).
+function beadsBoundOutput(text) {
+  return text.length > 8000 ? `${text.slice(0, 8000)}…[truncated]` : text
+}
+
+// V1 realBdRunner mirror (pi-beads.ts:67-77): spawnSync("bd", args, { cwd,
+// encoding: "utf-8", timeout: 15000 }); ok + out composed exactly as V1.
+function createBeadsRunner() {
+  return {
+    run(args, cwd) {
+      try {
+        const r = spawnSync("bd", [...args], { cwd, encoding: "utf-8", timeout: 15000 })
+        const out = `${String(r.stdout ?? "")}${r.stderr !== null && r.stderr !== undefined && String(r.stderr).length > 0 ? `\n${String(r.stderr)}` : ""}`
+        return { ok: r.status === 0, out: beadsBoundOutput(out.trim()) }
+      } catch {
+        return { ok: false, out: "" }
+      }
+    },
+  }
+}
+
+// V1 cwd mirror (pi-beads.ts ctx.cwd): every V1 runner call threads the
+// live session root. The V2 tool context carries only sessionID, so the
+// adapter resolves the per-session single base via the session lookup —
+// workspaceRoot is only the last-resort fallback (the binding keeps cwd:
+// workspaceRoot; the tool side falls back to it when this resolves
+// undefined).
+// __BEADS_CWD_FOR_BEGIN__
+function beadsLocationBaseFrom(location) {
+  if (typeof location === "string" && location.length > 0) return location
+  if (location !== null && typeof location === "object" && !Array.isArray(location)) {
+    const base = location.directory ?? location.path ?? location.location
+    if (typeof base === "string" && base.length > 0) return base
+  }
+  return undefined
+}
+function beadsResolveLocationDir(location, subpath) {
+  const base = beadsLocationBaseFrom(location)
+  if (base === undefined || !path.isAbsolute(base)) return undefined
+  try {
+    const sub = typeof subpath === "string" && subpath.length > 0 ? subpath : undefined
+    if (sub !== undefined && path.isAbsolute(sub)) return sub
+    const combined = sub === undefined ? base : path.resolve(base, sub)
+    return path.isAbsolute(combined) ? combined : undefined
+  } catch {
+    return undefined
+  }
+}
+// Per-session cwd resolver: resolves the calling session's directory via
+// the already-wired session lookup, exactly as the adapter's own getSession
+// mapping does (info.directory ?? info.path, then
+// resolveLocationDir(info.location, info.subpath), then the info.info
+// fallback). Returns the resolved absolute directory, or undefined on any
+// failure (unknown session, missing lookup, unresolvable location); the
+// tool side falls back to the bound cwd there. Exported for tests (same
+// pattern as the exported mergeDelegationSnapshots).
+export function createBeadsCwdFor(ctx) {
+  return async (sessionID) => {
+    try {
+      if (typeof sessionID !== "string" || sessionID.length === 0) return undefined
+      if (ctx === null || ctx === undefined || typeof ctx.session?.get !== "function") return undefined
+      const info = await ctx.session.get({ sessionID })
+      if (info === undefined || info === null) return undefined
+      // Defensive: the host should return absolute session directories — a
+      // non-absolute info.directory/info.path falls through to the
+      // location/subpath resolution and the info.info fallback, then undefined.
+      const rawDirectory = info.directory ?? info.path
+      let directory =
+        typeof rawDirectory === "string" && rawDirectory.length > 0 && path.isAbsolute(rawDirectory)
+          ? rawDirectory
+          : beadsResolveLocationDir(info.location, info.subpath)
+      if (directory === undefined && info.info !== null && typeof info.info === "object" && !Array.isArray(info.info)) {
+        directory = beadsResolveLocationDir(info.info.location, info.info.subpath ?? info.subpath)
+      }
+      return typeof directory === "string" && directory.length > 0 ? directory : undefined
+    } catch {
+      return undefined
+    }
+  }
+}
+// __BEADS_CWD_FOR_END__
+
+// V1 createIssueLocks mirror (src/beads/index.ts:248-278), anchored
+// per-process on the adapter anchor: coordination-only, best-effort across
+// processes, same class as the registries. TTL VALUE = 30000ms (LOCK_TTL_MS,
+// PINNED 30s user-worded 2026-09-28). LOCK_DOMAIN_RECORD: cross-process
+// authority is the bd tracker's own atomic claim semantics (verify-first,
+// claim-if-unowned host-tool semantics); this in-process lock never claims
+// cross-process authority and never substitutes for a live re-read.
+function createBeadsIssueLocks() {
+  const heldAt = new Map()
+  return {
+    tryAcquire(id, nowMs = Date.now(), ttlMs) {
+      const at = heldAt.get(id)
+      if (at !== undefined) {
+        if (ttlMs !== undefined && nowMs - at >= ttlMs) {
+          heldAt.set(id, nowMs)
+          return true
+        }
+        return false
+      }
+      heldAt.set(id, nowMs)
+      return true
+    },
+    release(id) {
+      heldAt.delete(id)
+    },
+    held(id) {
+      return heldAt.has(id)
+    },
+    releaseIfExpired(id, nowMs, ttlMs) {
+      const at = heldAt.get(id)
+      if (at === undefined) return false
+      if (nowMs - at < ttlMs) return false
+      heldAt.delete(id)
+      return true
+    },
+  }
 }
 
 function sessionRank(s) {
@@ -723,6 +852,12 @@ export default Plugin.define({
     const services = {
       ...sharedServices,
       updateRoot: PILOT_ROOT,
+      beadsRuntime: {
+        runner: sharedRunner,
+        cwd: workspaceRoot,
+        cwdFor: createBeadsCwdFor(ctx),
+        locks: sharedLocks,
+      },
       updateHealthy: () => !priorSetupFailed,
       ...(retrievalBindings === undefined ? {} : { retrieval: retrievalBindings }),
       ...(agplReviewSigned === undefined ? {} : { agplReviewSigned }),

@@ -26,6 +26,7 @@ import {
 import {
   authorizeCompletionDeclaration,
   authorizeMutation,
+  reconcileUncertain,
   type BeadOperationLedger,
   type MutationRequest,
 } from "./beads.js";
@@ -141,6 +142,10 @@ import {
   loadSkillBody,
   type LoadedSkillBody,
 } from "../prompt.js";
+import { tools as dispatcherBeadsToolset } from "../seats/dispatcher.js";
+import { tools as writerBeadsToolset } from "../seats/writer.js";
+import { tools as seekerBeadsToolset } from "../seats/seeker.js";
+import { tools as expertBeadsToolset } from "../seats/expert.js";
 
 /** Tool namespace: every registered tool executes as `dispatch_<name>`. */
 export const DISPATCH_TOOL_NAMESPACE = "dispatch" as const;
@@ -151,6 +156,12 @@ export const DISPATCH_TOOL_NAMES = [
   "complete",
   "approve",
   "bead",
+  "beads_show",
+  "beads_list",
+  "beads_ready",
+  "beads_blocked",
+  "beads_search",
+  "beads_memories",
   "review",
   "sdd",
   "memory",
@@ -198,6 +209,32 @@ export interface DispatchToolDefinition {
 /** Minimal structural editor: the `editor` in `transform((editor) => …)`. */
 export interface DispatchToolEditor {
   add(def: DispatchToolDefinition): void | Promise<void>;
+}
+
+/** Live `bd` runtime backing the beads read tools and the `dispatch_bead`
+ * execution contract (dispatch-b3h + dispatch-fic). The runner and locks
+ * live in the adapter (dist/v2 is dependency-free by design; the V1 executor
+ * modules are not in the deployed closure) and are threaded through
+ * DispatchToolServices. Absent every read refuses BEADS-RUNTIME-UNBOUND and
+ * `dispatch_bead` keeps its authorize-and-begin behavior with
+ * `execution: { ran: false }` — the input contract (issueId/title/etc.)
+ * applies in both modes; unbound skips execution only, no broader
+ * compatibility claim. */
+export interface BeadsRuntimeBindings {
+  readonly runner: {
+    run(args: readonly string[], cwd: string): { ok: boolean; out: string };
+  };
+  readonly cwd: string;
+  /** Per-session cwd resolver (adapter-threaded): V1 threads ctx.cwd
+   * through every runner call; V2 resolves via cwdFor(sessionID) with cwd
+   * fallback so a relocated session never runs against a stale root.
+   * Async-capable: the adapter resolves the session directory via
+   * session.get (a promise); an unresolvable session falls back to cwd. */
+  readonly cwdFor?: ((sessionID: string) => Promise<string | undefined> | string | undefined) | undefined;
+  readonly locks: {
+    tryAcquire(id: string, nowMs?: number, ttlMs?: number): boolean;
+    release(id: string): void;
+  };
 }
 
 /** Kernels backing the tools. All optional so registration always yields
@@ -254,6 +291,8 @@ export interface DispatchToolServices {
    * vision.pin derivation). Absent the tool refuses + parks every
    * consult (fail-closed: no known eyes). */
   readonly visionConsultGate?: VisionConsultGate | undefined;
+  /** Live `bd` runtime for the beads reads + `dispatch_bead` execution. */
+  readonly beadsRuntime?: BeadsRuntimeBindings | undefined;
 }
 
 /** Minimal structural after-hook event for tool results. */
@@ -1109,17 +1148,400 @@ function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefin
   };
 }
 
+// --- Beads read tools + dispatch_bead execution contract (dispatch-b3h + dispatch-fic) ---
+//
+// Parity with the V1 executor modules (pi-beads.ts buildBeadsTools /
+// executeBeadRead / executeBeadMutation and src/beads/index.ts verifyMutation):
+// the six reads mirror the V1 readExecute builders (same tool names, same bd
+// args, same seat-toolset authority); dispatch_bead executes through the V1
+// verify-then-mutate chain after its gates and confirms the ledger.
+// Pi-era src/ is untouched; the mirrors below are private to this module
+// (NOT imported from the V1 modules, which are not in the deployed closure).
+
+/** V1 mirror (pi-beads.ts:57): bounded tool-result surface. */
+const BEADS_OUTPUT_BOUND = 8000 as const;
+
+/** V1 mirror (src/beads/index.ts:231): per-issue lock crash-release TTL = 30s (PINNED). */
+const BEADS_LOCK_TTL_MS = 30_000 as const;
+
+function beadsBound(text: string): string {
+  return text.length > BEADS_OUTPUT_BOUND ? `${text.slice(0, BEADS_OUTPUT_BOUND)}\u2026[truncated]` : text;
+}
+
+/** Seat toolsets for the beads read authority (FIND-1 single-source: the seat configs). */
+const BEADS_SEAT_TOOLSETS: Record<SeatId, ReadonlyArray<{ readonly name: string }>> = {
+  dispatcher: dispatcherBeadsToolset,
+  writer: writerBeadsToolset,
+  seeker: seekerBeadsToolset,
+  expert: expertBeadsToolset,
+};
+
+function beadsReadAuthority(agent: unknown, tool: string): { allowed: boolean; reason: string } {
+  if (!isSeatId(agent)) {
+    return { allowed: false, reason: "DISPATCH-CALLER-DENIED" };
+  }
+  if (!BEADS_SEAT_TOOLSETS[agent].some((t) => t.name === tool)) {
+    return { allowed: false, reason: `${agent} holds no ${tool} read: outside its seat toolset (FIND-1)` };
+  }
+  return { allowed: true, reason: `${agent} scoped read (F4-BI-07)` };
+}
+
+function beadsStrParam(p: Record<string, unknown>, key: string): string | undefined {
+  const v = p[key];
+  return typeof v === "string" && v.length > 0 ? v : undefined;
+}
+
+function beadsNumParam(p: Record<string, unknown>, key: string): number | undefined {
+  const v = p[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
+function beadsReadTool(
+  runtime: BeadsRuntimeBindings | undefined,
+  name: DispatchToolName,
+  description: string,
+  input: Record<string, unknown>,
+  bdArgsOf: (p: Record<string, unknown>) => { args: string[]; limit?: number | undefined },
+): DispatchToolDefinition {
+  return {
+    name,
+    description,
+    input,
+    options: { namespace: "dispatch", codemode: false },
+    execute: async (params, context) => {
+      const authority = beadsReadAuthority(context.agent, name);
+      if (!authority.allowed) {
+        return result({ refused: true, reason: authority.reason, tool: name });
+      }
+      if (runtime === undefined) {
+        return result({ ok: false, tool: name, reason: "BEADS-RUNTIME-UNBOUND" });
+      }
+      const { args, limit } = bdArgsOf(params);
+      const cwd = await beadsCwdFor(runtime, context.sessionID);
+      const r = runtime.runner.run(args, cwd);
+      // V1 executeBeadRead mirror (pi-beads.ts:203-216) exact: failure uses
+      // the manual-refresh suffix (never the no-blind-replay suffix); empty
+      // ok output is an explicit never-blank error; the limit branch returns
+      // bare JSON (V1 parity), not the plain branch's return shape.
+      if (!r.ok) {
+        return result({
+          ok: false,
+          tool: name,
+          output: `error: tracker read failed for ${name}: ${r.out === "" ? "bd returned no output" : r.out} (manual refresh stays available independent of the retry cap)`,
+        });
+      }
+      if (limit !== undefined) {
+        const items = beadsParseIssues(r.out);
+        if (items.length > limit) {
+          return result({ ok: true, tool: name, output: beadsBound(JSON.stringify(items.slice(0, limit))) });
+        }
+      }
+      if (r.out === "") {
+        return result({
+          ok: false,
+          tool: name,
+          output: `error: tracker read for ${name} returned empty output (never blank)`,
+        });
+      }
+      return result({
+        ok: true,
+        tool: name,
+        output: beadsBound(r.out),
+      });
+    },
+  };
+}
+
+/** The six read defs (V1 buildBeadsTools readExecute builders mirrored exactly). */
+function beadsReadTools(runtime: BeadsRuntimeBindings | undefined): DispatchToolDefinition[] {
+  return [
+    beadsReadTool(runtime, "beads_show", "Show one beads issue with live detail (typed read; seat-config grants apply).", { type: "object", required: ["id"], properties: { id: { type: "string" } } }, (p) => ({ args: ["show", String(p["id"]), "--json"] })),
+    beadsReadTool(runtime, "beads_list", "List beads issues in this project (typed read; seat-config grants apply).", { type: "object", properties: { status: { type: "string" }, assignee: { type: "string" }, limit: { type: "number" }, all: { type: "boolean" } } }, (p) => {
+      const args = ["list", "--json"];
+      if (p["all"] === true) args.push("--all");
+      const status = beadsStrParam(p, "status");
+      if (status !== undefined) args.push("-s", status);
+      const assignee = beadsStrParam(p, "assignee");
+      if (assignee !== undefined) args.push("-a", assignee);
+      const limit = beadsNumParam(p, "limit");
+      if (limit !== undefined) args.push("-n", String(Math.floor(limit)));
+      return { args };
+    }),
+    beadsReadTool(runtime, "beads_ready", "Show ready work in bd native ready order (typed read; seat-config grants apply).", { type: "object", properties: { limit: { type: "number" } } }, (p) => ({ args: ["ready", "--json"], limit: beadsNumParam(p, "limit") })),
+    beadsReadTool(runtime, "beads_blocked", "Show blocked beads issues (typed read; seat-config grants apply).", { type: "object", properties: {} }, () => ({ args: ["blocked", "--json"] })),
+    beadsReadTool(runtime, "beads_search", "Search beads issues by text (typed read; seat-config grants apply).", { type: "object", required: ["query"], properties: { query: { type: "string" } } }, (p) => ({ args: ["search", String(p["query"]), "--json"] })),
+    beadsReadTool(runtime, "beads_memories", "List or search persistent beads memories (typed read; seat-config grants apply).", { type: "object", properties: { query: { type: "string" } } }, (p) => {
+      const query = beadsStrParam(p, "query");
+      return { args: query === undefined ? ["memories", "--json"] : ["memories", query, "--json"] };
+    }),
+  ];
+}
+
+// --- Live-verify mirrors (pi-beads.ts bdVerifyStore + toLiveState + parseBdIssue) ---
+
+interface BeadsMirrorIssue {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly priority: string | null;
+  readonly assignee: string | null;
+  readonly createdAt: number;
+  readonly deps: string[];
+}
+
+function beadsMirrorStr(v: unknown): string | null {
+  return typeof v === "string" && v.length > 0 ? v : null;
+}
+
+function beadsMirrorNum(v: unknown): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  const n = Date.parse(String(v ?? ""));
+  return Number.isNaN(n) ? 0 : n;
+}
+
+/** V1 parseBdIssue mirror (pi-beads.ts:103-131) exact: no owner field. */
+function beadsParseIssue(item: unknown): BeadsMirrorIssue | null {
+  if (typeof item !== "object" || item === null) return null;
+  const r = item as Record<string, unknown>;
+  const id = beadsMirrorStr(r["id"]);
+  if (id === null) return null;
+  const prio = r["priority"];
+  const deps: string[] = [];
+  const rawDeps = r["dependencies"];
+  if (Array.isArray(rawDeps)) {
+    for (const d of rawDeps) {
+      if (typeof d === "object" && d !== null) {
+        const on =
+          beadsMirrorStr((d as Record<string, unknown>)["depends_on_id"]) ??
+          beadsMirrorStr((d as Record<string, unknown>)["depends_on"]);
+        if (on !== null) deps.push(on);
+      } else if (typeof d === "string") {
+        deps.push(d);
+      }
+    }
+  }
+  return {
+    id,
+    title: beadsMirrorStr(r["title"]) ?? id,
+    status: beadsMirrorStr(r["status"]) ?? "open",
+    priority: typeof prio === "number" ? String(prio) : (beadsMirrorStr(prio) ?? null),
+    assignee: beadsMirrorStr(r["assignee"]),
+    createdAt: beadsMirrorNum(r["created_at"]),
+    deps,
+  };
+}
+
+/** V1 parseBdIssues mirror (pi-beads.ts:133-148): array, single object, or garbage (→ []). */
+function beadsParseIssues(text: string): BeadsMirrorIssue[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return [];
+  }
+  const items = Array.isArray(parsed) ? parsed : [parsed];
+  const out: BeadsMirrorIssue[] = [];
+  for (const item of items) {
+    const b = beadsParseIssue(item);
+    if (b !== null) out.push(b);
+  }
+  return out;
+}
+
+interface BeadsMirrorLiveState {
+  readonly id: string;
+  readonly status: "open" | "in_progress" | "blocked" | "closed";
+  readonly assignee: string | null;
+  readonly runOwner: string | null;
+  readonly approvalValid: boolean;
+}
+
+interface BeadsMirrorStore {
+  readonly reachable: boolean;
+  readLive(id: string): BeadsMirrorLiveState | null;
+}
+
+/** V1 toLiveState mirror (pi-beads.ts:158-173) exact: bd exposes no
+ * run-owner and no approval field, disclosed here rather than invented:
+ * runOwner stays null (claim-if-unowned proceeds; a live other-run owner
+ * can only arrive via a future bd field) and approvalValid stays false
+ * (reopen without a covering approval refuses closed — F4-BI-03
+ * fail-closed). */
+function beadsToLiveState(b: BeadsMirrorIssue): BeadsMirrorLiveState {
+  return {
+    id: b.id,
+    status:
+      b.status === "closed"
+        ? "closed"
+        : b.status === "blocked"
+          ? "blocked"
+          : b.status === "in_progress"
+            ? "in_progress"
+            : "open",
+    assignee: b.assignee,
+    runOwner: null,
+    approvalValid: false,
+  };
+}
+
+/** V1 bdVerifyStore mirror (pi-beads.ts:175-186): transport failure reads as
+ * unreachable (refuse), not unknown. */
+function beadsVerifyStore(
+  runner: BeadsRuntimeBindings["runner"],
+  cwd: string,
+  issueId: string,
+): { store: BeadsMirrorStore; transportError: string | null } {
+  const r = runner.run(["show", issueId, "--json"], cwd);
+  if (!r.ok) {
+    const store: BeadsMirrorStore = { reachable: false, readLive: () => null };
+    return { store, transportError: r.out === "" ? "bd show failed with no output" : r.out };
+  }
+  const found = beadsParseIssues(r.out).find((b) => b.id === issueId) ?? beadsParseIssues(r.out)[0] ?? null;
+  const live = found === null ? null : beadsToLiveState(found);
+  const store: BeadsMirrorStore = {
+    reachable: true,
+    readLive: (id) => (live !== null && id === issueId ? live : null),
+  };
+  return { store, transportError: null };
+}
+
+// --- verifyMutation mirror (src/beads/index.ts:121-195, semantics + reasons verbatim; NOT imported) ---
+
+type BeadsMirrorDecision = "proceed" | "refuse" | "park";
+
+interface BeadsMirrorVerdict {
+  readonly decision: BeadsMirrorDecision;
+  readonly reason: string;
+}
+
+interface BeadsMirrorRequest {
+  readonly kind: "create" | "update" | "claim" | "close" | "reopen" | "dep";
+  readonly issueId: string;
+  readonly runId: string;
+  readonly createsCycle?: boolean;
+  readonly ownershipClear?: boolean;
+  readonly evidenceChecked?: boolean;
+}
+
+function beadsVerifyMutation(store: BeadsMirrorStore, req: BeadsMirrorRequest): BeadsMirrorVerdict {
+  if (!store.reachable) {
+    return {
+      decision: "refuse",
+      reason: "tracker unreachable: live validation required (F4-BI-09); the outage path governs (F4-BI-05)",
+    };
+  }
+  if (req.kind === "create") {
+    return {
+      decision: "proceed",
+      reason: "pre-approval creation allowed; creation never authorizes execution (F4-BI-01)",
+    };
+  }
+  const live = store.readLive(req.issueId);
+  if (live === null) {
+    return { decision: "park", reason: "live state unknown: reconcile before retry, never blind replay (F4-BI-06)" };
+  }
+  switch (req.kind) {
+    case "claim":
+      if (live.runOwner !== null && live.runOwner !== req.runId) {
+        return {
+          decision: "park",
+          reason: "possible other-run owner: park-and-ask before any transfer (F4-BI-04)",
+        };
+      }
+      if (live.runOwner === req.runId) {
+        return { decision: "proceed", reason: "verified same-run recovery per session policy (F4-BI-04)" };
+      }
+      return { decision: "proceed", reason: "unowned assignment claimed against live state (F4-BI-09)" };
+    case "update":
+      return { decision: "proceed", reason: "typed living-spec edit against live state (F4-BI-09)" };
+    case "close":
+      if (live.status === "closed") {
+        return { decision: "refuse", reason: "already closed; manual closed never reads as verified completion (F4-BI-08)" };
+      }
+      return { decision: "proceed", reason: "close recorded; close declares no verified completion (F4-BI-08)" };
+    case "reopen":
+      if (live.status !== "closed") {
+        return {
+          decision: "refuse",
+          reason: `reopen refused: ${req.issueId} is ${live.status}, not closed — reopen applies to closed issues only (F4-BI-03 closed-only)`,
+        };
+      }
+      if (!live.approvalValid) {
+        return {
+          decision: "refuse",
+          reason: "missing or revoked approval blocks reopen resume (F4-BI-03); reopening neither grants new permission nor revives revoked approval",
+        };
+      }
+      if (req.ownershipClear === true && req.evidenceChecked === true) {
+        return { decision: "proceed", reason: "resume under valid covering approval recorded and disclosed (F4-BI-03)" };
+      }
+      return { decision: "park", reason: "live ownership and evidence checks required before resume (F4-BI-03)" };
+    case "dep":
+      if (req.createsCycle === true) {
+        return { decision: "park", reason: "dependency cycle parks affected scheduling; independent work proceeds (F4-BI-11)" };
+      }
+      return { decision: "proceed", reason: "dependency edge validated before scheduling (F4-BI-11)" };
+  }
+}
+
+/** V1 depCycleTail mirror (pi-beads.ts:270-277). */
+function beadsDepCycleTail(runner: BeadsRuntimeBindings["runner"], cwd: string): string {
+  const r = runner.run(["dep", "cycles", "--json"], cwd);
+  if (!r.ok) return " | cycle check unavailable (bd dep cycles failed; disclosed)";
+  const t = r.out.trim();
+  if (t === "" || t === "[]" || t === "{}" || t === "null") return " | cycle check: none";
+  return ` | cycle check: ${beadsBound(t)}`;
+}
+
+/** V1 cwd mirror: every V1 runner call threads ctx.cwd (live session
+ * root). The V2 context carries only sessionID, so the adapter threads
+ * cwdFor(sessionID) with cwd fallback — a relocated session never runs
+ * against a stale root. The resolver is async-capable (session.get is a
+ * promise); a rejected or empty resolution falls back to the bound cwd. */
+async function beadsCwdFor(runtime: BeadsRuntimeBindings, sessionID: string | undefined): Promise<string> {
+  const fn = runtime.cwdFor;
+  if (typeof fn === "function") {
+    try {
+      const resolved = await fn(sessionID as string);
+      if (typeof resolved === "string" && resolved.length > 0) return resolved;
+    } catch {
+      /* fallback to the bound cwd below */
+    }
+  }
+  return runtime.cwd;
+}
+
+/** V1 runIdForSession mirror (pi-beads.ts:190-193): V1 tags
+ * `pi-session:<sessionFile ?? cwd>`; the V2 tool context carries the parent
+ * session id directly, so the mirror tags `dispatch-session:<sessionID ?? cwd>`. */
+function beadsRunIdForSession(sessionID: string | undefined, cwd: string): string {
+  return `dispatch-session:${sessionID ?? cwd}`;
+}
+
 const BEAD_MUTATIONS = ["create", "claim", "close", "update", "dep", "reopen"] as const;
+
+/** V1 typed tool-name map (pi-beads.ts buildBeadsTools): the mutation kind
+ * never appears in user-facing strings — the V1 `beads_*` tool name does. */
+const BEAD_TOOL_NAMES: Record<MutationRequest["mutation"], string> = {
+  create: "beads_create",
+  update: "beads_update",
+  claim: "beads_claim",
+  close: "beads_close",
+  reopen: "beads_reopen",
+  dep: "beads_dep",
+};
 
 function beadTool(
   beads: BeadOperationLedger | undefined,
   sdd: SddRegistry | undefined,
+  runtime?: BeadsRuntimeBindings | undefined,
 ): DispatchToolDefinition {
   return {
     name: "bead",
     description:
       "Authorize a typed Beads lifecycle mutation and begin the operation. " +
-      "A close is a completion declaration (F3-SD-10): it carries the completion evidence " +
+      "Inputs: issueId/title/description/priority/assignee/status/reason/blockedId/blockerId/deps/operationId plus the completion evidence where applicable; execution runs the V1 verify-then-mutate chain and confirms the ledger (confirm verdictReason carried). " +
+      "A close — and an update with status closed — is a completion declaration (F3-SD-10): it carries the completion evidence " +
       "(requiredChecksPassed/coveringReviewHeld/approvalValid/manualCloseOnly, all defaulting clean) " +
       "plus openBlockers (the open acceptance gates) and an optional acceptanceId naming a recorded " +
       "AcceptanceRecord. Open blockers with no covering acceptance REFUSE the close; a covering " +
@@ -1137,6 +1559,16 @@ function beadTool(
         approvalHeld: { type: "boolean" },
         tracker: { type: "string", enum: ["reachable", "outage"] },
         operationId: { type: "string" },
+        issueId: { type: "string" },
+        title: { type: "string" },
+        description: { type: "string" },
+        priority: { type: "string" },
+        assignee: { type: "string" },
+        status: { type: "string" },
+        reason: { type: "string" },
+        blockedId: { type: "string" },
+        blockerId: { type: "string" },
+        deps: { type: "string" },
         requiredChecksPassed: { type: "boolean" },
         coveringReviewHeld: { type: "boolean" },
         approvalValid: { type: "boolean" },
@@ -1146,7 +1578,7 @@ function beadTool(
       },
     },
     options: { namespace: "dispatch", codemode: false },
-    execute: (input, context) => {
+    execute: async (input, context) => {
       const denied = callerRefused(context);
       if (denied !== undefined) return denied;
       const mutation = input["mutation"];
@@ -1172,11 +1604,19 @@ function beadTool(
       };
       const verdict = authorizeMutation(request);
       if (!verdict.allowed) return result({ ...verdict });
-      // Round 1 F1: a close is a completion declaration — the gate runs
-      // BEFORE the operation begins. Evidence defaults clean (absent =
-      // no gates declared); open blockers need the covering acceptance.
+      // Round 1 F1 + concern 6: a close AND a status-closed update are
+      // completion declarations — the SAME gate runs BEFORE the operation
+      // begins. Evidence defaults clean (absent = no gates declared);
+      // open blockers need the covering acceptance.
       let completion: { allowed: boolean; reason: string } | undefined;
-      if (mutation === "close") {
+      const isCompletionDeclaration =
+        mutation === "close" ||
+        (mutation === "update" &&
+          typeof input["status"] === "string" &&
+          // Defensive normalization (bd case acceptance unverifiable from
+          // here — never observed, so case/whitespace variants count).
+          String(input["status"]).trim().toLowerCase() === "closed");
+      if (isCompletionDeclaration) {
         // Round 2 GAP 2: malformed declaration shapes refuse — a non-array
         // openBlockers, foreign elements, non-boolean evidence fields, or
         // a non-string acceptanceId never collapse to a clean default.
@@ -1217,6 +1657,88 @@ function beadTool(
           return result({ ...completion, mutation: { ...verdict } });
         }
       }
+      // Execution-contract input validation (dispatch-b3h-fic): malformed
+      // types (non-string where a string is expected) refuse, mirroring the
+      // Round-2-GAP-2 strictness in the close branch above.
+      const beadMutation = mutation as MutationRequest["mutation"];
+      let badField = false;
+      const optString = (key: string): string | undefined => {
+        const v = input[key];
+        if (v === undefined) return undefined;
+        if (typeof v !== "string") {
+          badField = true;
+          return undefined;
+        }
+        return v;
+      };
+      const issueId = optString("issueId");
+      const title = optString("title");
+      const description = optString("description");
+      const priority = optString("priority");
+      const assignee = optString("assignee");
+      const status = optString("status");
+      const reason = optString("reason");
+      const blockedId = optString("blockedId");
+      const blockerId = optString("blockerId");
+      const deps = optString("deps");
+      const nonEmpty = (v: string | undefined): v is string => v !== undefined && v.length > 0;
+      if (badField) return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+      if (beadMutation !== "create" && !nonEmpty(issueId)) {
+        return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+      }
+      if (beadMutation === "create" && !nonEmpty(title)) {
+        return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+      }
+      if (
+        beadMutation === "update" &&
+        ![title, description, priority, assignee, status].some(nonEmpty)
+      ) {
+        return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+      }
+      if (beadMutation === "dep" && (!nonEmpty(blockedId) || !nonEmpty(blockerId))) {
+        return result({ allowed: false, reason: "BEADS-BAD-REQUEST" });
+      }
+      // bd args mirror the V1 mutationExecute builders (pi-beads.ts:299-325) exactly.
+      // V1 mirror: dep verifies/locks the blocked edge (its issueId IS blockedId).
+      const targetId =
+        beadMutation === "dep" ? (blockedId as string) : beadMutation === "create" ? "" : (issueId as string);
+      let bdArgs: string[];
+      switch (beadMutation) {
+        case "create": {
+          bdArgs = ["create", title as string, "--json"];
+          if (nonEmpty(description)) bdArgs.push("-d", description);
+          if (nonEmpty(priority)) bdArgs.push("-p", priority);
+          if (nonEmpty(assignee)) bdArgs.push("-a", assignee);
+          if (nonEmpty(deps)) bdArgs.push("--deps", deps);
+          break;
+        }
+        case "update": {
+          bdArgs = ["update", targetId, "--json"];
+          if (nonEmpty(title)) bdArgs.push("--title", title);
+          if (nonEmpty(description)) bdArgs.push("-d", description);
+          if (nonEmpty(priority)) bdArgs.push("-p", priority);
+          if (nonEmpty(assignee)) bdArgs.push("-a", assignee);
+          if (nonEmpty(status)) bdArgs.push("-s", status);
+          break;
+        }
+        case "claim": {
+          bdArgs = ["update", targetId, "--claim", "--json"];
+          break;
+        }
+        case "close": {
+          bdArgs = ["close", targetId, "--json"];
+          if (nonEmpty(reason)) bdArgs.push("--reason", reason);
+          break;
+        }
+        case "reopen": {
+          bdArgs = ["reopen", targetId, "--json"];
+          break;
+        }
+        case "dep": {
+          bdArgs = ["dep", "add", blockedId as string, blockerId as string, "--json"];
+          break;
+        }
+      }
       const operationId = input["operationId"];
       if (typeof operationId !== "string" || operationId.length === 0) {
         return result({ ...verdict, operation: { recorded: false, reason: "BEADS-NO-OPERATION-ID" } });
@@ -1225,11 +1747,218 @@ function beadTool(
         return result({ ...verdict, operation: { recorded: false, reason: "BEADS-LEDGER-UNBOUND" } });
       }
       const operation = beads.begin(operationId);
-      return result({
+      const base = {
         ...verdict,
         ...(completion === undefined ? {} : { completion: { ...completion } }),
         operation: { operationId, ...operation },
-      });
+      };
+      if (!operation.recorded) {
+        // F4-BI-06 duplicate reconcile: nothing is re-executed; reconcile
+        // the prior ledger evidence (uncertain/no-record reads as
+        // ambiguous → parked, never a blind replay). A prior
+        // confirmed-nonexecution may retry only under a NEW operationId
+        // after reconciling live state — the old id is spent evidence
+        // (begin refuses duplicates), never a bare replay.
+        // DISPATCHER DECISION (duplicate-create id contract): the ledger
+        // stays payload-free (F4-BI-05 memory-only journal) — even on
+        // duplicate-create with prior confirmed-success the issueId stays
+        // pending:<title> (the crash window is between confirm and the
+        // caller consuming the result). Recovery is a park/ask for a
+        // human with live bd reads; title alone is never identity.
+        const prior = beads.read(operationId);
+        const priorEvidence = prior === undefined || prior === "uncertain" ? "ambiguous" : prior;
+        const reconciled = reconcileUncertain(priorEvidence);
+        const dupIssueId =
+          beadMutation === "create"
+            ? `pending:${typeof input["title"] === "string" ? (input["title"] as string) : ""}`
+            : beadMutation === "dep"
+              ? (typeof input["blockedId"] === "string" ? (input["blockedId"] as string) : targetId)
+              : targetId;
+        return result({
+          ...base,
+          execution: {
+            ran: false,
+            reason: "BEADS-OP-DUPLICATE",
+            issueId: dupIssueId,
+            reconcile: reconciled.reason,
+            retry: reconciled.retry,
+            ...(prior === "confirmed-nonexecution"
+              ? {
+                  guidance:
+                    "retry requires a NEW operationId after reconciling live state (the old id is spent evidence; begin refuses duplicates)",
+                }
+              : {}),
+            ...(prior === "confirmed-success" && beadMutation === "create"
+              ? {
+                  recorded: "confirmed-success",
+                  issueIdRetained: false,
+                  guidance:
+                    "the prior create is recorded as succeeded but its result id was not retained by the evidence ledger; recovery is manual — reconcile via live bd reads (list around the operation time, exact title+description candidates confirmed with bd show) or accept the create as done and proceed without the id; ask the user when uncertain",
+                }
+              : {}),
+          },
+        });
+      }
+      // Unbound mode records authorization while the record stays
+      // "uncertain" BY DESIGN: execution may happen externally (the
+      // documented writer-execution pattern) or later. Confirming
+      // nonexecution here would lie — bd may still run out of band — so
+      // the ledger keeps the uncertain begin, never a false confirm.
+      if (runtime === undefined) {
+        const unboundIssueId =
+          beadMutation === "create"
+            ? `pending:${typeof input["title"] === "string" ? (input["title"] as string) : ""}`
+            : beadMutation === "dep"
+              ? (typeof input["blockedId"] === "string" ? (input["blockedId"] as string) : targetId)
+              : targetId;
+        return result({
+          ...base,
+          execution: { ran: false, reason: "BEADS-RUNTIME-UNBOUND", issueId: unboundIssueId },
+        });
+      }
+      const cwd = await beadsCwdFor(runtime, context.sessionID);
+      const runId = beadsRunIdForSession(context.sessionID, cwd);
+      if (beadMutation === "create") {
+        // V1: creation verifies nothing live — no issue exists yet to read or
+        // lock (F4-BI-01: pre-approval creation allowed; creation never
+        // authorizes execution).
+        const created = runtime.runner.run(bdArgs, cwd);
+        if (!created.ok) {
+          // Ambiguous boundary (F4-BI-06): a post-attempt bd failure may
+          // have mutated before failing — park, never allow a blind retry.
+          const confirmed = beads.confirm(operationId, "ambiguous");
+          const createFailTool = BEAD_TOOL_NAMES[beadMutation];
+          // V1 pi-beads.ts:428: the pending id IS the title until bd returns
+          // the real id in the output body.
+          const pendingId = `pending:${title as string}`;
+          return result({
+            ...base,
+            execution: {
+              ran: true,
+              outcome: "failed",
+              issueId: pendingId,
+              output: `error: ${createFailTool} failed: ${beadsBound(created.out === "" ? "bd returned no output" : created.out)} (no blind replay — reconcile live state first, F4-BI-06)`,
+              confirm: confirmed.reason,
+            },
+          });
+        }
+        const confirmed = beads.confirm(operationId, "confirmed-success");
+        const createTool = BEAD_TOOL_NAMES[beadMutation];
+        const createBody = created.out === "" ? "ok (bd returned no output)" : created.out;
+        // bd create --json returns the created issue object (or array)
+        // with an id field — the real id flows through, falling back to
+        // pending:<title> only when parsing fails.
+        let createdIssueId: string | undefined;
+        try {
+          const parsedCreate: unknown = JSON.parse(created.out);
+          const firstCreate: unknown = Array.isArray(parsedCreate) ? parsedCreate[0] : parsedCreate;
+          const createdField: unknown =
+            typeof firstCreate === "object" && firstCreate !== null
+              ? (firstCreate as Record<string, unknown>)["id"]
+              : undefined;
+          if (typeof createdField === "string" && createdField.length > 0) createdIssueId = createdField;
+        } catch {
+          /* fallback to pending below */
+        }
+        const pendingOkId = createdIssueId ?? `pending:${title as string}`;
+        return result({
+          ...base,
+          execution: {
+            ran: true,
+            outcome: "applied",
+            issueId: pendingOkId,
+            output: `ok: ${createTool} proceeded (pre-approval creation; creation never authorizes execution): ${beadsBound(createBody)}`,
+            confirm: confirmed.reason,
+            verdictReason: "pre-approval creation; creation never authorizes execution",
+          },
+        });
+      }
+      // V1 executeBeadMutation mirror (pi-beads.ts:229-268): per-issue lock
+      // (V1 LOCK_TTL_MS crash-release, src/beads/index.ts:231 PINNED 30s),
+      // then live verify, then the bd mutation. The lock always releases.
+      if (!runtime.locks.tryAcquire(targetId, Date.now(), BEADS_LOCK_TTL_MS)) {
+        // Lock-park: the held lock means bd definitively did not run, so
+        // confirm nonexecution before returning the park content (the
+        // confirm rides the payload, never silent).
+        const lockConfirmed = beads.confirm(operationId, "confirmed-nonexecution");
+        const lockOutput = `park: per-issue lock on ${targetId} held by another verifier; re-parked with disclosure — re-verify before retry (F4-BI-09)`;
+        return result({
+          ...base,
+          execution: {
+            ran: false,
+            reason: "park",
+            issueId: targetId,
+            output: lockOutput,
+            detail: lockOutput,
+            confirm: lockConfirmed.reason,
+          },
+        });
+      }
+      try {
+        const { store, transportError } = beadsVerifyStore(runtime.runner, cwd, targetId);
+        if (transportError !== null) {
+          const confirmed = beads.confirm(operationId, "confirmed-nonexecution");
+          const transportTool = BEAD_TOOL_NAMES[beadMutation];
+          return result({
+            ...base,
+            execution: {
+              ran: false,
+              reason: "refuse",
+              issueId: targetId,
+              output: `refuse: tracker unreachable for ${transportTool} on ${targetId}: ${transportError} (F4-BI-09; the outage path governs)`,
+              confirm: confirmed.reason,
+            },
+          });
+        }
+        const mirrorVerdict = beadsVerifyMutation(store, { kind: beadMutation, issueId: targetId, runId });
+        if (mirrorVerdict.decision !== "proceed") {
+          const confirmed = beads.confirm(operationId, "confirmed-nonexecution");
+          return result({
+            ...base,
+            execution: {
+              ran: false,
+              reason: mirrorVerdict.decision,
+              issueId: targetId,
+              output: `${mirrorVerdict.decision}: ${mirrorVerdict.reason}`,
+              confirm: confirmed.reason,
+              verdictReason: mirrorVerdict.reason,
+            },
+          });
+        }
+        const r = runtime.runner.run(bdArgs, cwd);
+        if (!r.ok) {
+          const confirmed = beads.confirm(operationId, "ambiguous");
+          const failTool = BEAD_TOOL_NAMES[beadMutation];
+          return result({
+            ...base,
+            execution: {
+              ran: true,
+              outcome: "failed",
+              issueId: targetId,
+              output: `error: ${failTool} on ${targetId} failed: ${beadsBound(r.out === "" ? "bd returned no output" : r.out)} (no blind replay — reconcile live state first, F4-BI-06)`,
+              confirm: confirmed.reason,
+            },
+          });
+        }
+        let tail = "";
+        if (beadMutation === "dep") tail = beadsDepCycleTail(runtime.runner, cwd);
+        const confirmed = beads.confirm(operationId, "confirmed-success");
+        const successTool = BEAD_TOOL_NAMES[beadMutation];
+        const successBody = r.out === "" ? "ok (bd returned no output)" : r.out;
+        return result({
+          ...base,
+          execution: {
+            ran: true,
+            outcome: "applied",
+            issueId: targetId,
+            output: `ok: ${successTool} on ${targetId} proceeded (${mirrorVerdict.reason}): ${beadsBound(successBody)}${tail}`,
+            confirm: confirmed.reason,
+            verdictReason: mirrorVerdict.reason,
+          },
+        });
+      } finally {
+        runtime.locks.release(targetId);
+      }
     },
   };
 }
@@ -2985,7 +3714,8 @@ export function registerDispatchTools(
     statusTool(services?.delegation),
     completeTool(services?.delegation),
     approveTool(services?.grants),
-    beadTool(services?.beads, services?.sdd),
+    beadTool(services?.beads, services?.sdd, services?.beadsRuntime),
+    ...beadsReadTools(services?.beadsRuntime),
     reviewTool(services?.council),
     sddTool(services?.sdd),
     memoryTool({

@@ -14,6 +14,7 @@ import { CLAIM_DETECTOR_VERSION } from "../v2/claims-detector.js";
 import type {
   DispatchHostContext,
   DispatchPluginDefinition,
+  HostSessionEvent,
   PermissionEvaluateEvent,
   ShellCreateEvent,
   ToolExecuteEvent,
@@ -33,6 +34,7 @@ interface Fixture {
   shell: (event: ShellCreateEvent) => void;
   permission: (event: PermissionEvaluateEvent) => void;
   tool: (event: ToolExecuteEvent) => void;
+  host: (event: HostSessionEvent) => void | Promise<void>;
   kinds: () => string[];
 }
 
@@ -42,6 +44,7 @@ async function fixture(): Promise<Fixture> {
   const shells: Array<(event: ShellCreateEvent) => void> = [];
   const permissions: Array<(event: PermissionEvaluateEvent) => void | Promise<void>> = [];
   const tools: Array<(event: ToolExecuteEvent) => void> = [];
+  const hosts: Array<(event: HostSessionEvent) => void | Promise<void>> = [];
   let captured: DispatchPluginDefinition | undefined;
   plugin.defineDispatchPlugin(
     (definition: DispatchPluginDefinition) => {
@@ -70,6 +73,10 @@ async function fixture(): Promise<Fixture> {
     onToolExecuteBefore(listener): void {
       tools.push(listener);
     },
+    onHostEvent(_types, listener): void {
+      hosts.push(listener);
+    },
+    getSession: async () => ({ sessionID: "ses_test", directory: ROOT, projectDirectory: ROOT }),
     appendDecisionLog(line: string): void {
       lines.push(line);
     },
@@ -83,6 +90,7 @@ async function fixture(): Promise<Fixture> {
     shell: shells[0] as (event: ShellCreateEvent) => void,
     permission: permissions[0] as (event: PermissionEvaluateEvent) => void | Promise<void>,
     tool: tools[0] as (event: ToolExecuteEvent) => void,
+    host: hosts[0] as (event: HostSessionEvent) => void | Promise<void>,
     kinds: () => parsed().map((p) => p.kind),
   };
 }
@@ -274,7 +282,7 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
     }
   });
 
-  it("registers the ten dispatch tools when the host supports registration", async () => {
+  it("registers the seventeen dispatch tools when the host supports registration", async () => {
     const plugin = await import("../v2/plugin.js");
     const lines: string[] = [];
     const defs: DispatchToolDefinition[] = [];
@@ -313,13 +321,14 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
         lines.push(line);
       },
     });
-    assert.equal(defs.length, 11);
+    assert.equal(defs.length, 17);
     assert.deepEqual(
       defs.map((d) => d.name),
-      ["delegate", "status", "complete", "approve", "bead", "review", "sdd", "memory", "retrieve", "skill", "vision"],
+      ["delegate", "status", "complete", "approve", "bead", "beads_show", "beads_list", "beads_ready", "beads_blocked", "beads_search", "beads_memories", "review", "sdd", "memory", "retrieve", "skill", "vision"],
     );
     assert.deepEqual(hostTypes[0], [
       "session.created",
+      "session.moved",
       "session.status",
       "session.idle",
       "session.execution.succeeded",
@@ -335,8 +344,9 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
 
   it("out-of-scope input still throws fail-closed through the entry path", async () => {
     const f = await fixture();
+    await f.host({ type: "session.created", data: { sessionID: "ses_test" } });
     assert.throws(
-      () => f.tool({ tool: "fixture-tool", input: { path: "/etc/passwd" } }),
+      () => f.tool({ tool: "fixture-tool", input: { path: "/etc/passwd" }, sessionID: "ses_test" }),
       /G3-SCOPE-BLOCK/,
     );
   });

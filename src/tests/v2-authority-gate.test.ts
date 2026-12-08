@@ -18,6 +18,7 @@ import { MemoryGrantRegistry } from "../v2/task-registry.js";
 import {
   setupDispatchPlugin,
   type DispatchHostContext,
+  type HostSessionEvent,
   type PermissionEvaluateEvent,
   type ShellCreateEvent,
   type ToolExecuteEvent,
@@ -46,12 +47,20 @@ function fakeHost(): DispatchHostContext & {
   shellListeners: Array<(event: ShellCreateEvent) => void>;
   permissionListeners: Array<(event: PermissionEvaluateEvent) => void | Promise<void>>;
   toolListeners: Array<(event: ToolExecuteEvent) => void>;
+  hostListeners: Array<{
+    types: readonly string[];
+    listener: (event: HostSessionEvent) => void | Promise<void>;
+  }>;
   logLines: string[];
 } {
   const host = {
     shellListeners: [] as Array<(event: ShellCreateEvent) => void>,
     permissionListeners: [] as Array<(event: PermissionEvaluateEvent) => void | Promise<void>>,
     toolListeners: [] as Array<(event: ToolExecuteEvent) => void>,
+    hostListeners: [] as Array<{
+      types: readonly string[];
+      listener: (event: HostSessionEvent) => void | Promise<void>;
+    }>,
     logLines: [] as string[],
     appVersion: "test",
     onShellCreateBefore(listener: (event: ShellCreateEvent) => void): void {
@@ -64,6 +73,12 @@ function fakeHost(): DispatchHostContext & {
     },
     onToolExecuteBefore(listener: (event: ToolExecuteEvent) => void): void {
       host.toolListeners.push(listener);
+    },
+    onHostEvent(
+      types: readonly string[],
+      listener: (event: HostSessionEvent) => void | Promise<void>,
+    ): void {
+      host.hostListeners.push({ types: [...types], listener });
     },
     appendDecisionLog(line: string): void {
       host.logLines.push(line);
@@ -658,6 +673,28 @@ describe("dispatch-90x APPROVAL MATCH: single project base (revision round 3)", 
     assert.equal(event.message, "G3-PROTECTED-FLOOR");
   });
 
+  it("permission.evaluate without a session base denies scope-block without consuming the approval (requireSessionBase)", async () => {
+    // No getSession + non-protected WS path + live approval: the
+    // per-session base requirement denies G3-SCOPE-BLOCK and leaves the
+    // record live (no approval consumption on the base-required deny).
+    const target = `${WS}/allowed-scope.txt`;
+    const host = fakeHost();
+    const registry = registryWith([target]);
+    await setupDispatchPlugin(host, registry, WS);
+    const event: PermissionEvaluateEvent = {
+      sessionID: "ses_test",
+      agent: "writer",
+      action: "edit",
+      resources: [target],
+      effect: undefined,
+      message: undefined,
+    };
+    await host.permissionListeners[0]?.(event);
+    assert.equal(event.effect, "deny");
+    assert.equal(event.message, "G3-SCOPE-BLOCK");
+    assert.notEqual(registry.findLiveApproval("edit", [target]), undefined);
+  });
+
   it("permission.evaluate wiring passes the session location directory from getSession end to end", async () => {
     const host = fakeHost();
     host.getSession = async () => ({ sessionID: "ses_test", directory: P, projectDirectory: P });
@@ -692,17 +729,15 @@ describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)"
     return registry;
   }
 
-  it("npj-a false-allow closed: out-of-WS approval, P outside WS, relative delivery denies on scope", () => {
-    // P sits outside WS: raw WS-resolution of "file.txt" lands inside WS
-    // (pre-filter passes), but the P-resolution lands on the out-of-WS
-    // approval. Pre-npj the approval match would consume it (false-allow);
-    // the resolved-absolute scope check denies first and leaves the record live.
+  it("npj-a threat denied: P outside WS, approval outside P, ../ delivery denies on scope", () => {
+    // P sits outside WS and the approval sits outside P: the per-base
+    // pre-filter denies before the match path and leaves the record live.
     const OUT_WS = "/work";
     const OUT_P = "/outside/session";
-    const OUT_ABS = `${OUT_P}/file.txt`;
+    const OUT_ABS = "/outside/other/file.txt";
     const registry = registryWith([OUT_ABS]);
     const d = evaluateAuthority(
-      query({ resources: ["file.txt"], projectDirectory: OUT_P }),
+      query({ resources: ["../other/file.txt"], projectDirectory: OUT_P }),
       registry,
       OUT_WS,
     );
@@ -711,11 +746,26 @@ describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)"
     assert.notEqual(registry.findLiveApproval("edit", [OUT_ABS]), undefined);
   });
 
-  it("npj-b false-deny direction documented: WS-escaping ../ denies even when P keeps it inside", () => {
-    // In-WS target whose WS-resolution escapes WS but whose P-resolution
-    // stays inside: the retained WS pre-filter denies before the match path.
-    // resolve(WS, "../file.txt") escapes; resolve(P, "../file.txt") lands on
-    // the live approval — verdict stays DENY G3-SCOPE-BLOCK (fail-closed).
+  it("npj-a positive: P outside WS, approval inside P, direct delivery allows (relocation case)", () => {
+    // The relocation case: P outside WS with the approval inside P — the
+    // direct delivery resolves inside the per-session base and allows.
+    const OUT_WS = "/work";
+    const OUT_P = "/outside/session";
+    const OUT_ABS = `${OUT_P}/file.txt`;
+    const d = evaluateAuthority(
+      query({ resources: ["file.txt"], projectDirectory: OUT_P }),
+      registryWith([OUT_ABS]),
+      OUT_WS,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
+  });
+
+  it("npj-b per-base pre-filter deny: ../ escapes the active base", () => {
+    // The ../file.txt target resolves outside P, so the per-base pre-filter
+    // denies before the match path (the retained WS pre-filter rationale is
+    // stale). resolve(P, "../file.txt") lands outside P — verdict stays
+    // DENY G3-SCOPE-BLOCK (fail-closed).
     const WS2 = "/work";
     const P2 = "/work/a/b";
     const ABS2 = "/work/a/file.txt";
@@ -738,6 +788,216 @@ describe("dispatch-npj PART 1: scope on the resolved absolute (match-path gate)"
     );
     assert.equal(d.effect, "allow");
     assert.equal(d.reason, "G3-APPROVED");
+  });
+});
+
+describe("dispatch-relocated-base: per-event scope base follows the session", () => {
+  // projectDirectory (the session location.directory base) differs from the
+  // setup-time workspaceRoot: the scope gate must bind the per-event base.
+  const WS = path.join(os.tmpdir(), "dispatch-fixture-ws");
+  const P = path.join(os.tmpdir(), "dispatch-fixture-relocated");
+
+  it("resource inside projectDirectory but outside workspaceRoot passes scope to the approval match", () => {
+    // No live approval for the target, so the verdict must reach the
+    // approval match (G3-NO-APPROVAL), not the scope gate (G3-SCOPE-BLOCK)
+    // — the intended behavior change.
+    const target = `${P}/notes/relocated.txt`;
+    const d = evaluateAuthority(
+      query({ resources: [target], projectDirectory: P }),
+      new MemoryGrantRegistry(),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+
+  it("resource outside BOTH denies G3-SCOPE-BLOCK", () => {
+    const d = evaluateAuthority(
+      query({ resources: ["/elsewhere/outside.txt"], projectDirectory: P }),
+      new MemoryGrantRegistry(),
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-SCOPE-BLOCK");
+  });
+
+  it("projectDirectory absent keeps the old workspaceRoot behavior", () => {
+    // P sits outside WS (os.tmpdir siblings), so without a per-event base
+    // the setup root still scopes the relocated path out.
+    const target = `${P}/notes/relocated.txt`;
+    const d = evaluateAuthority(query({ resources: [target] }), new MemoryGrantRegistry(), WS);
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-SCOPE-BLOCK");
+  });
+
+  it("requireSessionBase without a base denies scope-block without consuming the approval", () => {
+    // No base + WS path + live approval: the per-session base requirement
+    // denies G3-SCOPE-BLOCK and leaves the record live (no consumption).
+    const target = `${WS}/notes/in-ws.txt`;
+    const registry = new MemoryGrantRegistry();
+    registry.issue("edit", [target], "dispatcher");
+    const d = evaluateAuthority(
+      query({ resources: [target], requireSessionBase: true }),
+      registry,
+      WS,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-SCOPE-BLOCK");
+    assert.notEqual(registry.findLiveApproval("edit", [target]), undefined);
+  });
+
+  it("tool.execute.before hook reads the seeded per-session base synchronously", async () => {
+    // Seeded via session.created; the listener is sync, so assert.throws
+    // (not rejects) catches an async regression.
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_relocated", directory: P, projectDirectory: P });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    assert.equal(host.toolListeners.length, 1);
+    assert.equal(host.hostListeners.length, 1);
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_relocated" } });
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    // In-scope under the relocated base: no throw.
+    assert.doesNotThrow(() =>
+      tool({
+        tool: "read",
+        input: { path: `${P}/notes/relocated.txt` },
+        sessionID: "ses_relocated",
+      }),
+    );
+    // Outside the seeded base: sync throw G3-SCOPE-BLOCK.
+    assert.throws(
+      () =>
+        tool({
+          tool: "read",
+          input: { path: "/elsewhere/outside.txt" },
+          sessionID: "ses_relocated",
+        }),
+      /G3-SCOPE-BLOCK/,
+    );
+  });
+
+  it("tool.execute.before hook denies unknown sessions including WS paths (fail-closed)", async () => {
+    // No seed for ses_unknown: even a WS path denies on the unknown base.
+    const host = fakeHost();
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    assert.equal(host.toolListeners.length, 1);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    assert.throws(
+      () =>
+        tool({
+          tool: "read",
+          input: { path: `${WS}/notes/in-ws.txt` },
+          sessionID: "ses_unknown",
+        }),
+      /G3-SCOPE-BLOCK/,
+    );
+    assert.match(host.logLines.join("\n"), /G3-SCOPE-BASE-UNKNOWN/);
+  });
+
+  it("session move clears the base and session.moved reseeds it", async () => {
+    // Seed WS, move to P, then reseed via session.moved: old base denies
+    // before the refresh, new base passes after it.
+    const host = fakeHost();
+    let currentBase: string = WS;
+    host.getSession = async () => ({ sessionID: "ses_move", directory: currentBase, projectDirectory: currentBase });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move" } });
+    assert.doesNotThrow(() =>
+      tool({ tool: "read", input: { path: `${WS}/notes/in-ws.txt` }, sessionID: "ses_move" }),
+    );
+    // The move tool itself carries no scope resources, so it never throws.
+    assert.doesNotThrow(() =>
+      tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move" }),
+    );
+    // Window before the refresh: old-base tool sees unknown and denies.
+    assert.throws(
+      () => tool({ tool: "read", input: { path: `${WS}/notes/in-ws.txt` }, sessionID: "ses_move" }),
+      /G3-SCOPE-BLOCK/,
+    );
+    currentBase = P;
+    await host.hostListeners[0]?.listener({ type: "session.moved", data: { sessionID: "ses_move" } });
+    assert.doesNotThrow(() =>
+      tool({ tool: "read", input: { path: `${P}/notes/relocated.txt` }, sessionID: "ses_move" }),
+    );
+    assert.throws(
+      () => tool({ tool: "read", input: { path: `${WS}/notes/in-ws.txt` }, sessionID: "ses_move" }),
+      /G3-SCOPE-BLOCK/,
+    );
+  });
+
+  it("session move denied for seeker callers", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_move_deny", directory: WS, projectDirectory: WS, agent: "seeker" });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move_deny" } });
+    assert.throws(
+      () =>
+        tool({
+          tool: "opencode_session_move",
+          input: { directory: P },
+          sessionID: "ses_move_deny",
+          agent: "seeker",
+        }),
+      /DISPATCH-CALLER-DENIED/,
+    );
+  });
+
+  it("session move allowed for dispatcher callers", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_move_allow", directory: WS, projectDirectory: WS, agent: "dispatcher" });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move_allow" } });
+    assert.doesNotThrow(() =>
+      tool({
+        tool: "opencode_session_move",
+        input: { directory: P },
+        sessionID: "ses_move_allow",
+        agent: "dispatcher",
+      }),
+    );
+  });
+
+  it("session move allowed for non-seat callers", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_move_nonseat", directory: WS, projectDirectory: WS });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move_nonseat" } });
+    assert.doesNotThrow(() =>
+      tool({
+        tool: "opencode_session_move",
+        input: { directory: P },
+        sessionID: "ses_move_nonseat",
+        agent: "user-primary",
+      }),
+    );
+    assert.throws(
+      () => tool({ tool: "read", input: { path: `${WS}/notes/in-ws.txt` }, sessionID: "ses_move_nonseat" }),
+      /G3-SCOPE-BLOCK/,
+    );
+    assert.doesNotThrow(() =>
+      tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move_absent" }),
+    );
+  });
+
+  it("session move denied for cached seeker agent when event agent absent", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_move_cached", directory: WS, projectDirectory: WS, agent: "seeker" });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move_cached" } });
+    assert.throws(
+      () =>
+        tool({
+          tool: "opencode_session_move",
+          input: { directory: P },
+          sessionID: "ses_move_cached",
+        }),
+      /DISPATCH-CALLER-DENIED/,
+    );
   });
 });
 
