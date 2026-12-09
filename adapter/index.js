@@ -133,11 +133,16 @@ function mergeGrantsFromSnapshot(fileGrants) {
         consumedAt: typeof f.consumedAt === "string" ? f.consumedAt : undefined,
         revokedAt: typeof f.revokedAt === "string" ? f.revokedAt : undefined,
         ...(typeof f.issuedSessionID === "string" ? { issuedSessionID: f.issuedSessionID } : {}),
+        ...(typeof f.consumedBySessionID === "string" ? { consumedBySessionID: f.consumedBySessionID } : {}),
+        ...(typeof f.revokedBySessionID === "string" ? { revokedBySessionID: f.revokedBySessionID } : {}),
       })
       added += 1
     } else {
       if (m.consumedAt === undefined && typeof f.consumedAt === "string") m.consumedAt = f.consumedAt
       if (m.revokedAt === undefined && typeof f.revokedAt === "string") m.revokedAt = f.revokedAt
+      if (m.consumedBySessionID === undefined && typeof f.consumedBySessionID === "string") m.consumedBySessionID = f.consumedBySessionID
+      if (m.revokedBySessionID === undefined && typeof f.revokedBySessionID === "string") m.revokedBySessionID = f.revokedBySessionID
+      if (m.issuedSessionID === undefined && typeof f.issuedSessionID === "string") m.issuedSessionID = f.issuedSessionID
     }
   }
   sharedGrants.restore({ version: 1, records: [...mem.values()] })
@@ -1024,6 +1029,14 @@ export default Plugin.define({
                   const toolName = String(def?.name ?? "unknown")
                   def.execute = async (input, context) => {
                     try {
+                      if (toolName === "approve") {
+                        // the classification boundary for the revoke path
+                        try {
+                          syncFromFile(log, "tool:approve-presync")
+                        } catch {
+                          /* presync must never block the tool */
+                        }
+                      }
                       return await original(input, context)
                     } finally {
                       persistState(`tool:${toolName}`)

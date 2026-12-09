@@ -37,6 +37,12 @@ export interface AuthorityQuery {
    * (unknown/pending state never allows). Absent/false keeps the legacy
    * workspaceRoot fallback for non-session callers. */
   readonly requireSessionBase?: boolean;
+  /** Session lineage (dispatch-4yr chain-scoping): the evaluating session
+   * plus its ancestors via getSession parentID (built by the plugin;
+   * direct callers pass it explicitly). Present → dispatcher-issued
+   * records match only when the issuer sits in this set; absent keeps
+   * today's match-all. */
+  readonly sessionLineage?: readonly string[] | undefined;
 }
 
 export interface AuthorityDecision {
@@ -1177,9 +1183,13 @@ export function evaluateAuthority(
       return { effect: "deny", reason: "G3-PROTECTED-FLOOR" };
     }
   }
-  const approval = registry.findLiveApproval(action, resolved);
+  const approval = registry.findLiveApproval(
+    action,
+    resolved,
+    query.sessionLineage !== undefined ? { allowedSessionIDs: query.sessionLineage } : undefined,
+  );
   if (approval !== undefined) {
-    registry.consumeApproval(approval.approvalId);
+    registry.consumeApproval(approval.approvalId, query.sessionID);
     return { effect: "allow", reason: "G3-APPROVED" };
   }
   return { effect: "deny", reason: "G3-NO-APPROVAL" };

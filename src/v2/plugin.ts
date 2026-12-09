@@ -343,6 +343,8 @@ function scrubShellEnv(event: ShellCreateEvent): string[] {
  * shell commands (command strings resolve inside the workspace per
  * `isOutOfScope`, so they never trip the scope throw — the shell policy
  * in `permission.evaluate` owns them). Only string values are read.
+ *
+ * The exclusion is safe because session relocation is governed by the explicit move gate (caller authority, identity-less callers deny) rather than the resource loop. The safety claim depends on isSessionMoveTool covering every relocation tool name; a host rename or addition of a move tool silently loses the gate, so the list is part of the contract.
  */
 const TOOL_RESOURCE_KEYS: readonly string[] = [
   "path",
@@ -371,6 +373,35 @@ function toolExecuteResources(input: Record<string, unknown>): string[] {
   return out;
 }
 
+/** Session lineage (dispatch-4yr chain-scoping): the evaluating session
+ * plus its ancestors via getSession parentID, nearest first. Max depth 8
+ * with a cycle guard; ANY failure (unbound getSession, throw, empty id)
+ * returns [sessionID] so the gate fail-closes against dispatcher-issued
+ * records from other trees. */
+async function sessionLineage(
+  getSession: DispatchHostContext["getSession"],
+  sessionID: string,
+): Promise<readonly string[]> {
+  if (typeof getSession !== "function" || sessionID.length === 0) return [sessionID];
+  const lineage: string[] = [sessionID];
+  const seen = new Set<string>([sessionID]);
+  let current = sessionID;
+  try {
+    for (let depth = 0; depth < 8; depth++) {
+      const info = await getSession({ sessionID: current });
+      const parent =
+        info !== undefined && info !== null ? (info as HostSessionInfo).parentID : undefined;
+      if (typeof parent !== "string" || parent.length === 0 || seen.has(parent)) break;
+      seen.add(parent);
+      lineage.push(parent);
+      current = parent;
+    }
+  } catch {
+    return [sessionID];
+  }
+  return lineage;
+}
+
 /** Async capability (dispatch-90x revision): the host permission hook
  * supports `Promise<void>` listeners (Hooks<PermissionHooks> =
  * `(input) => Promise<void> | void`, so the host awaits the verdict).
@@ -382,6 +413,7 @@ function toolExecuteResources(input: Record<string, unknown>): string[] {
  * `info.location.directory`; `directory` stays the session cwd). Fail
  * closed when absent/unresolvable — the gate denies relative wanted
  * without a session location directory base. */
+
 async function decidePermission(
   event: PermissionEvaluateEvent,
   registry: GrantRegistry,
@@ -404,6 +436,7 @@ async function decidePermission(
       projectDirectory = undefined;
     }
   }
+  const lineage = await sessionLineage(getSession, event.sessionID);
   const query: AuthorityQuery = {
     sessionID: event.sessionID,
     agent: event.agent,
@@ -411,6 +444,7 @@ async function decidePermission(
     resources: event.resources,
     ...(projectDirectory !== undefined ? { projectDirectory } : {}),
     requireSessionBase: true,
+    sessionLineage: lineage,
   };
   const decision = evaluateAuthority(query, registry, workspaceRoot);
   return { decision, projectDirectory };
@@ -2663,17 +2697,48 @@ export async function setupDispatchPlugin(
   // fail-closed (F2-PE-12). A session-move tool clears the entry first so
   // any tool in the relocation window sees unknown and denies.
   await ctx.onToolExecuteBefore((event) => {
+    // Code Mode deny (dispatch-4yr, user-approved 2026-12-09): the RUN8C
+    // evidence (nested calls skip permission.evaluate; fetch inside Code Mode
+    // is invisible to any gate — obfuscation defeats code scanning) proved no
+    // gate sees inside Code Mode, so all four Dispatch seats lose it: an
+    // execute call from an absent/empty agent or any Dispatch seat throws
+    // EXECUTE-DENIED. A named non-seat primary agent keeps Code Mode.
+    if (
+      event.tool === "execute" &&
+      (typeof event.agent !== "string" ||
+        event.agent.trim().length === 0 ||
+        isDispatchSeat(event.agent.trim()))
+    ) {
+      log("tool.execute.before.deny", {
+        tool: event.tool,
+        reason: "EXECUTE-DENIED",
+        agent: typeof event.agent === "string" ? event.agent : typeof event.agent,
+      });
+      throw new Error(
+        `EXECUTE-DENIED: Code Mode "execute" is unavailable to Dispatch seats and identity-less callers (dispatch-4yr RUN8C; user-approved 2026-12-09)`,
+      );
+    }
     if (isSessionMoveTool(event.tool)) {
-      const callerAgent =
-        typeof event.agent === "string"
+      // Move gate (identity-less callers deny): the nested-call edge (a
+      // nested move whose event and session info both lack an agent passed
+      // both gates — the seeker probe evidence) proved an absent agent must
+      // deny. The gate rejects undefined/empty and non-dispatcher seats; a
+      // named non-seat agent string passes. The dispatcher's own moves carry
+      // the agent field (live-verified). Open identity-model question
+      // non-seat caller — the gate checks the string, not its provenance.
+      // dispatch-4yr: the resolved agent trims — a whitespace-only string
+      // denies with the identity-less arm below (fail-closed).
+      const resolvedAgent =
+        typeof event.agent === "string" && event.agent.length > 0
           ? event.agent
           : typeof event.sessionID === "string"
             ? sessionScopeBases.get(event.sessionID)?.agent
             : undefined;
+      const callerAgent = typeof resolvedAgent === "string" ? resolvedAgent.trim() : undefined;
       if (
-        typeof callerAgent === "string" &&
-        isDispatchSeat(callerAgent) &&
-        callerAgent !== "dispatcher"
+        callerAgent === undefined ||
+        callerAgent.length === 0 ||
+        (isDispatchSeat(callerAgent) && callerAgent !== "dispatcher")
       ) {
         log("tool.execute.before.deny", {
           tool: event.tool,
@@ -2719,16 +2784,19 @@ export async function setupDispatchPlugin(
     if (event.tool === DISPATCH_SUBAGENT_TOOL) {
       enforceSubagentIdentity(event, bound?.delegation, log);
     }
-    // Retrieval per-seat gate (F10-WR-03/10/04, Stage B + revision): the
+    // Retrieval per-seat gate (F10-WR-03/10/04, Stage B + dispatch-4yr revision): the
     // registry check gates entry (unregistered names pass as non-retrieval).
     // A registered tool whose op/lane fails to resolve parks fail-closed
-    // (G1/WR-12 — never a silent pass). Dispatcher/Expert calls ALLOW here:
-    // the list-only shaping on the dispatch_retrieve path ENFORCES the
-    // matrix in the tool's own execute; the native websearch/webfetch path
-    // CANNOT be mutated by the after-hook (void return — verified), so
-    // native-path shaping is guidance-level (the seeker guidance steers
-    // dispatcher/expert to dispatch_retrieve) and enforcement there is a
-    // FUTURE host-capability item (FIX 3/G3 — recorded, not silent).
+    // (G1/WR-12 — never a silent pass). Identity first (dispatch-4yr): a
+    // retrieval tool with an absent/empty agent throws RETRIEVAL-UNIDENTIFIED —
+    // non-seat agents pass ungated, Dispatch seats gate below.
+    // Dispatcher/Expert native fetch closes (dispatch-4yr, user-approved
+    // 2026-12-09): the list-only shaping on the dispatch_retrieve path ENFORCES
+    // the matrix in the tool's own execute, but the native websearch/webfetch
+    // path CANNOT be mutated by the after-hook (void return — verified), so
+    // dispatcher/expert fetch outside dispatch_retrieve throws
+    // RETRIEVAL-LIST-ONLY here (list-only native fetch gate). Seeker stays
+    // full; writer keeps the approved-only gate below.
     // BYOK tiers consume the two-gate here (FIX 4/G5): no live grant —
     // RETRIEVAL-NO-GRANT; grant without key — the call fails auth (the
     // failure records verbatim). Keyless lanes (native, donsetch adapter)
@@ -2743,45 +2811,67 @@ export async function setupDispatchPlugin(
     // session) falls through to (b)/(c) only: no envelope, no
     // per-delegation approval. Recorded semantics, never silent.
     // Every seat's calls pass the read-only gate.
-    if (isRetrievalTool(event.tool) && typeof event.agent === "string" && isDispatchSeat(event.agent)) {
-      const op = toolRetrievalOpFor(event.tool, event.input);
-      const tier = resolveAfterTier(event.tool, event.input);
-      if (op === null || tier === null) {
-        log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-PARKED" });
-        throw new Error(`RETRIEVAL-PARKED: retrieval call "${event.tool}" lane/op unresolvable — parked fail-closed (F10-WR-12)`);
+    if (isRetrievalTool(event.tool)) {
+      const rawAgent = typeof event.agent === "string" ? event.agent : undefined;
+      if (rawAgent === undefined || rawAgent.trim().length === 0) {
+        log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-UNIDENTIFIED" });
+        throw new Error(
+          `RETRIEVAL-UNIDENTIFIED: retrieval call "${event.tool}" carries no agent — refused fail-closed (dispatch-4yr)`,
+        );
       }
-      if (TIER_REGISTRY[tier]?.byok === true) {
-        const grants = bound?.retrieval?.grants ?? {};
-        const grant = grants[tier];
-        if (!isByokGrantLive(grant)) {
-          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-GRANT" });
-          throw new Error(`RETRIEVAL-NO-GRANT: BYOK tier "${tier}" has no live grant — the tier is disabled (F10-WR-04)`);
+      const seatAgent = rawAgent.trim();
+      if (!isDispatchSeat(seatAgent)) {
+        // Non-seat agents pass: the retrieval gate binds Dispatch seats only.
+      } else {
+        const op = toolRetrievalOpFor(event.tool, event.input);
+        const tier = resolveAfterTier(event.tool, event.input);
+        if (op === null || tier === null) {
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-PARKED" });
+          throw new Error(`RETRIEVAL-PARKED: retrieval call "${event.tool}" lane/op unresolvable — parked fail-closed (F10-WR-12)`);
+        }
+        if (TIER_REGISTRY[tier]?.byok === true) {
+          const grants = bound?.retrieval?.grants ?? {};
+          const grant = grants[tier];
+          if (!isByokGrantLive(grant)) {
+            log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-GRANT" });
+            throw new Error(`RETRIEVAL-NO-GRANT: BYOK tier "${tier}" has no live grant — the tier is disabled (F10-WR-04)`);
+          }
+          try {
+            assertByokCallAuth(tier, grant, bound?.retrieval?.keyPresence?.[tier] === true);
+          } catch (err) {
+            log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-KEY" });
+            throw err;
+          }
+        }
+        if (
+          (seatAgent === "dispatcher" || seatAgent === "expert") &&
+          event.tool !== "dispatch_retrieve" &&
+          (op === "fetch" || (op as string) === "crawl")
+        ) {
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-LIST-ONLY", agent: seatAgent });
+          throw new Error(
+            `RETRIEVAL-LIST-ONLY: retrieval call "${event.tool}" fetches outside dispatch_retrieve — ${seatAgent} native fetch is list-only; use dispatch_retrieve (dispatch-4yr; user-approved 2026-12-09)`,
+          );
+        }
+        if (seatAgent === "writer" && (op === "search" || op === "fetch")) {
+          try {
+            const envelopeApprovals =
+              bound?.delegation?.approvedLookupsForSession(event.sessionID, seatAgent) ?? [];
+            assertWriterRetrievalCall(event.tool, event.input, {
+              named: [...envelopeApprovals, ...(bound?.retrieval?.approvedLookups ?? [])],
+              allowlist: bound?.retrieval?.standingAllowlist ?? [],
+            });
+          } catch (err) {
+            log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-APPROVED" });
+            throw err;
+          }
         }
         try {
-          assertByokCallAuth(tier, grant, bound?.retrieval?.keyPresence?.[tier] === true);
+          assertRetrievalReadOnly(event.tool, event.input);
         } catch (err) {
-          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NO-KEY" });
+          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-READ-ONLY" });
           throw err;
         }
-      }
-      if (event.agent === "writer" && (op === "search" || op === "fetch")) {
-        try {
-          const envelopeApprovals =
-            bound?.delegation?.approvedLookupsForSession(event.sessionID, event.agent) ?? [];
-          assertWriterRetrievalCall(event.tool, event.input, {
-            named: [...envelopeApprovals, ...(bound?.retrieval?.approvedLookups ?? [])],
-            allowlist: bound?.retrieval?.standingAllowlist ?? [],
-          });
-        } catch (err) {
-          log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-APPROVED" });
-          throw err;
-        }
-      }
-      try {
-        assertRetrievalReadOnly(event.tool, event.input);
-      } catch (err) {
-        log("tool.execute.before.deny", { tool: event.tool, reason: "RETRIEVAL-NOT-READ-ONLY" });
-        throw err;
       }
     }
     routeServiceToolCall(event, bound, log);
@@ -2936,7 +3026,7 @@ export async function setupDispatchPlugin(
         // dispatch-2gy design D backup refresh: a session move re-resolves
         // the base (pending/unknown denies while unresolved — fail-closed).
         if (isSessionMoveTool(event.tool) && typeof event.sessionID === "string") {
-          void refreshSessionScopeBase(ctx, event.sessionID, log);
+          void refreshSessionScopeBase(ctx, event.sessionID, log, event.agent);
         }
         if (event.tool === DISPATCH_SUBAGENT_TOOL) {
           linkSubagentResult(event, bound?.delegation, log);
@@ -3017,7 +3107,7 @@ export async function setupDispatchPlugin(
       if (event.type === "session.moved") {
         const movedSessionID = stringData(event.data ?? {}, "sessionID", "sessionId");
         if (movedSessionID !== undefined) {
-          await refreshSessionScopeBase(ctx, movedSessionID, log);
+          await refreshSessionScopeBase(ctx, movedSessionID, log, stringData(event.data ?? {}, "agent"));
         }
         return;
       }

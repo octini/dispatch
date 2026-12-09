@@ -836,6 +836,246 @@ describe("dispatch-xym TOOLS: approve", () => {
   });
 });
 
+describe("dispatch-4yr TOOLS: approve revoke mode", () => {
+  function approveDefs(grants: MemoryGrantRegistry): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { grants });
+    return defs;
+  }
+  async function issueId(defs: DispatchToolDefinition[], resources: string[]): Promise<string> {
+    const out = await byName(defs, "approve").execute({ action: "edit", resources }, CTX);
+    const payload = JSON.parse(out.content) as {
+      approved: boolean;
+      record: { approvalId: string };
+    };
+    assert.equal(payload.approved, true);
+    return payload.record.approvalId;
+  }
+  type RevokePayload = {
+    mode: string;
+    revoked: string[];
+    alreadyConsumed: string[];
+    alreadyRevoked: string[];
+    expired: string[];
+    unknown: string[];
+  };
+  async function revokeViaTool(
+    defs: DispatchToolDefinition[],
+    ids: unknown,
+    ctx: DispatchToolExecuteContext = CTX,
+  ): Promise<RevokePayload> {
+    const out = await byName(defs, "approve").execute({ revokeIds: ids }, ctx);
+    return JSON.parse(out.content) as RevokePayload;
+  }
+  it("(a) revoking a live unconsumed id revokes it and hides it from findLiveApproval", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const id = await issueId(defs, ["/workspace/revoke-live.txt"]);
+    assert.notEqual(grants.findLiveApproval("edit", ["/workspace/revoke-live.txt"]), undefined);
+    const payload = await revokeViaTool(defs, [id]);
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, [id]);
+    assert.deepEqual(payload.alreadyConsumed, []);
+    assert.deepEqual(payload.alreadyRevoked, []);
+    assert.deepEqual(payload.expired, []);
+    assert.deepEqual(payload.unknown, []);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/revoke-live.txt"]), undefined);
+  });
+  it("(b) revoking an already-consumed id reports already-consumed with no state change", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const id = await issueId(defs, ["/workspace/revoke-spent.txt"]);
+    grants.consumeApproval(id);
+    const before = grants.snapshot().records.find((r) => r.approvalId === id);
+    assert.notEqual(before?.consumedAt, undefined);
+    assert.equal(before?.revokedAt, undefined);
+    const payload = await revokeViaTool(defs, [id]);
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, []);
+    assert.deepEqual(payload.alreadyConsumed, [id]);
+    assert.deepEqual(payload.alreadyRevoked, []);
+    assert.deepEqual(payload.expired, []);
+    assert.deepEqual(payload.unknown, []);
+    const after = grants.snapshot().records.find((r) => r.approvalId === id);
+    assert.notEqual(after?.consumedAt, undefined);
+    assert.equal(after?.revokedAt, undefined, "a consumed record is never marked revoked");
+  });
+  it("(c) revoking an unknown id reports unknown", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const payload = await revokeViaTool(defs, ["A999999"]);
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, []);
+    assert.deepEqual(payload.alreadyConsumed, []);
+    assert.deepEqual(payload.alreadyRevoked, []);
+    assert.deepEqual(payload.expired, []);
+    assert.deepEqual(payload.unknown, ["A999999"]);
+  });
+  it("(d) a mixed batch partitions every outcome", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const live = await issueId(defs, ["/workspace/revoke-mix-live.txt"]);
+    const spent = await issueId(defs, ["/workspace/revoke-mix-spent.txt"]);
+    grants.consumeApproval(spent);
+    const torn = await issueId(defs, ["/workspace/revoke-mix-torn.txt"]);
+    grants.revoke(torn);
+    const payload = await revokeViaTool(defs, [live, spent, torn, "A999999"]);
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, [live]);
+    assert.deepEqual(payload.alreadyConsumed, [spent]);
+    assert.deepEqual(payload.alreadyRevoked, [torn]);
+    assert.deepEqual(payload.expired, []);
+    assert.deepEqual(payload.unknown, ["A999999"]);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/revoke-mix-live.txt"]), undefined);
+  });
+  it("(e) the revoke path refuses for a non-dispatcher caller", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const id = await issueId(defs, ["/workspace/revoke-denied.txt"]);
+    const out = await byName(defs, "approve").execute({ revokeIds: [id] }, ctxFor("writer"));
+    assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "DISPATCH-CALLER-DENIED");
+    assert.notEqual(
+      grants.findLiveApproval("edit", ["/workspace/revoke-denied.txt"]),
+      undefined,
+      "a denied revoke changes nothing",
+    );
+  });
+  it("(f) an empty revokeIds array runs the issue path unchanged", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const out = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/revoke-empty.txt"], revokeIds: [] },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as { approved: boolean; record: { approvalId: string } };
+    assert.equal(payload.approved, true);
+    assert.ok(payload.record.approvalId.length > 0);
+    assert.notEqual(grants.findLiveApproval("edit", ["/workspace/revoke-empty.txt"]), undefined);
+  });
+  it("(g) revokes leave the approval-counter sequence untouched", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const first = await issueId(defs, ["/workspace/revoke-seq-1.txt"]);
+    const second = await issueId(defs, ["/workspace/revoke-seq-2.txt"]);
+    assert.equal(first, "A1");
+    assert.equal(second, "A2");
+    const revoked = await revokeViaTool(defs, [first]);
+    assert.equal(revoked.mode, "revoke");
+    assert.deepEqual(revoked.revoked, [first]);
+    assert.deepEqual(revoked.expired, []);
+    const third = await issueId(defs, ["/workspace/revoke-seq-3.txt"]);
+    assert.equal(third, "A3", "the counter keeps incrementing across revokes");
+  });
+  it("(h) non-array revokeIds refuses APPROVAL-BAD-REQUEST", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    for (const bad of ["A1", 42, { ids: ["A1"] }]) {
+      const out = await byName(defs, "approve").execute({ revokeIds: bad }, CTX);
+      assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "APPROVAL-BAD-REQUEST");
+    }
+  });
+  it("(i) non-string/empty entries refuse APPROVAL-BAD-REQUEST", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    for (const bad of [[123], [""], ["A1", 123], [["A1"]]]) {
+      const out = await byName(defs, "approve").execute({ revokeIds: bad }, CTX);
+      assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "APPROVAL-BAD-REQUEST");
+    }
+  });
+  it("(j) unbound grants + revokeIds refuses APPROVAL-UNBOUND", async () => {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, {});
+    const out = await byName(defs, "approve").execute({ revokeIds: ["A1"] }, CTX);
+    assert.equal((JSON.parse(out.content) as Record<string, unknown>)["reason"], "APPROVAL-UNBOUND");
+  });
+  it("(k) duplicate ids collapse to one bucket per id", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const live = await issueId(defs, ["/workspace/revoke-dup-live.txt"]);
+    const dupLive = JSON.parse(
+      (await byName(defs, "approve").execute({ revokeIds: [live, live] }, CTX)).content,
+    ) as Record<string, unknown>;
+    assert.equal(dupLive["mode"], "revoke");
+    assert.deepEqual(dupLive["revoked"], [live]);
+    assert.deepEqual(dupLive["alreadyConsumed"], []);
+    assert.deepEqual(dupLive["alreadyRevoked"], []);
+    assert.deepEqual(dupLive["expired"], []);
+    assert.deepEqual(dupLive["unknown"], []);
+    const dupUnknown = JSON.parse(
+      (await byName(defs, "approve").execute({ revokeIds: ["A999999", "A999999"] }, CTX)).content,
+    ) as Record<string, unknown>;
+    assert.equal(dupUnknown["mode"], "revoke");
+    assert.deepEqual(dupUnknown["unknown"], ["A999999"]);
+    assert.deepEqual(dupUnknown["revoked"], []);
+    assert.deepEqual(dupUnknown["alreadyConsumed"], []);
+    assert.deepEqual(dupUnknown["alreadyRevoked"], []);
+    assert.deepEqual(dupUnknown["expired"], []);
+  });
+  it("(l) expired-unconsumed id lands in the expired bucket with no state change", async () => {
+    const grants = new MemoryGrantRegistry();
+    const expiredRecord = grants.issue(
+      "edit",
+      ["/workspace/revoke-expired.txt"],
+      "dispatcher",
+      new Date(Date.now() - 1000).toISOString(),
+    );
+    const defs = approveDefs(grants);
+    const out = await byName(defs, "approve").execute({ revokeIds: [expiredRecord.approvalId] }, CTX);
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["mode"], "revoke");
+    assert.deepEqual(payload["expired"], [expiredRecord.approvalId]);
+    assert.deepEqual(payload["revoked"], []);
+    assert.deepEqual(payload["alreadyConsumed"], []);
+    assert.deepEqual(payload["alreadyRevoked"], []);
+    assert.deepEqual(payload["unknown"], []);
+    const after = grants.snapshot().records.find((r) => r.approvalId === expiredRecord.approvalId);
+    assert.equal(after?.revokedAt, undefined, "expired is a no-op: never marked revoked");
+    assert.equal(after?.consumedAt, undefined);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/revoke-expired.txt"]), undefined);
+  });
+  it("(m) revoke-only shape with NO action/resources is accepted", async () => {
+    // the anyOf schema admits the revoke-only shape at the host layer
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const id = await issueId(defs, ["/workspace/revoke-only.txt"]);
+    const out = await byName(defs, "approve").execute({ revokeIds: [id] }, CTX);
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["mode"], "revoke");
+    assert.deepEqual(payload["revoked"], [id]);
+    assert.deepEqual(payload["expired"], []);
+  });
+  it("(n) dual-mode precedence: action+resources with non-empty revokeIds runs the revoke path", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const live = await issueId(defs, ["/workspace/revoke-dual-live.txt"]);
+    const beforeCount = grants.snapshot().records.length;
+    const out = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/revoke-dual-new.txt"], revokeIds: [live] },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as RevokePayload;
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, [live]);
+    assert.deepEqual(payload.alreadyConsumed, []);
+    assert.deepEqual(payload.alreadyRevoked, []);
+    assert.deepEqual(payload.expired, []);
+    assert.deepEqual(payload.unknown, []);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/revoke-dual-live.txt"]), undefined);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/revoke-dual-new.txt"]), undefined, "nothing issued");
+    assert.equal(grants.snapshot().records.length, beforeCount, "counter unchanged: no new record issued");
+  });
+  it("(o) revoke stamps revokedBySessionID with the executing session", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const id = await issueId(defs, ["/workspace/revoke-attr.txt"]);
+    const payload = await revokeViaTool(defs, [id]);
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, [id]);
+    const after = grants.snapshot().records.find((r) => r.approvalId === id);
+    assert.equal(after?.revokedBySessionID, CTX.sessionID);
+  });
+});
+
 describe("dispatch-xym TOOLS: bead", () => {
   it("dispatcher create authorizes and begins the operation", async () => {
     const beads = new BeadOperationLedger();
@@ -1632,5 +1872,139 @@ describe("dispatch-b3h-fic NOTE14: V1 parity coverage (a)-(g),(i),(j)", () => {
       /ok: beads_close on bd-1 proceeded \(close recorded; close declares no verified completion \(F4-BI-08\)\): /,
     );
     assert.equal(execution["verdictReason"], "close recorded; close declares no verified completion (F4-BI-08)");
+  });
+});
+describe("dispatch-4yr TOOLS: approve list mode", () => {
+  function approveDefs(grants: MemoryGrantRegistry): DispatchToolDefinition[] {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { grants });
+    return defs;
+  }
+  type ListPayload = {
+    mode: string;
+    live: Array<{
+      id: string;
+      action: string;
+      resources: string[];
+      issuedAt: string;
+      expiresAt: string | undefined;
+      issuedSessionID: string | undefined;
+    }>;
+  };
+  async function listViaTool(
+    defs: DispatchToolDefinition[],
+    input: Record<string, unknown>,
+    ctx: DispatchToolExecuteContext = CTX,
+  ): Promise<Record<string, unknown>> {
+    const out = await byName(defs, "approve").execute(input, ctx);
+    return JSON.parse(out.content) as Record<string, unknown>;
+  }
+  it("list mode returns the live-only set with the per-record fields", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const liveOut = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/list-live.txt"] },
+      CTX,
+    );
+    const liveId = (JSON.parse(liveOut.content) as { record: { approvalId: string } }).record.approvalId;
+    const spentOut = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/list-spent.txt"] },
+      CTX,
+    );
+    const spentId = (JSON.parse(spentOut.content) as { record: { approvalId: string } }).record.approvalId;
+    grants.consumeApproval(spentId);
+    const tornOut = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/list-torn.txt"] },
+      CTX,
+    );
+    const tornId = (JSON.parse(tornOut.content) as { record: { approvalId: string } }).record.approvalId;
+    grants.revoke(tornId);
+    grants.issue("edit", ["/workspace/list-expired.txt"], "dispatcher", new Date(Date.now() - 1000).toISOString());
+    const payload = (await listViaTool(defs, { listLive: true })) as unknown as ListPayload;
+    assert.equal(payload.mode, "list");
+    assert.equal(payload.live.length, 1);
+    assert.equal(payload.live[0]?.id, liveId);
+    assert.equal(payload.live[0]?.action, "edit");
+    assert.deepEqual(payload.live[0]?.resources, ["/workspace/list-live.txt"]);
+    assert.ok((payload.live[0]?.issuedAt ?? "").length > 0);
+    assert.equal(payload.live[0]?.issuedSessionID, "parent-1");
+  });
+  it("list mode is dispatcher-only", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const payload = await listViaTool(defs, { listLive: true }, ctxFor("writer"));
+    assert.equal(payload["reason"], "DISPATCH-CALLER-DENIED");
+  });
+  it("list mode with revokeIds refuses APPROVAL-BAD-REQUEST", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const payload = await listViaTool(defs, { listLive: true, revokeIds: ["A999999"] });
+    assert.equal(payload["reason"], "APPROVAL-BAD-REQUEST");
+  });
+  it("list mode with action/resources refuses APPROVAL-BAD-REQUEST", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    for (const mixed of [
+      { listLive: true, action: "edit", resources: ["/workspace/list-mix.txt"] },
+      { listLive: true, action: "edit" },
+      { listLive: true, resources: ["/workspace/list-mix.txt"] },
+    ]) {
+      const payload = await listViaTool(defs, mixed);
+      assert.equal(payload["reason"], "APPROVAL-BAD-REQUEST");
+    }
+  });
+  it("list mode with unbound grants refuses APPROVAL-UNBOUND", async () => {
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, {});
+    const payload = await listViaTool(defs, { listLive: true });
+    assert.equal(payload["reason"], "APPROVAL-UNBOUND");
+  });
+  it("dual-mode precedence without listLive still runs the revoke path", async () => {
+    const grants = new MemoryGrantRegistry();
+    const defs = approveDefs(grants);
+    const liveOut = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/list-dual-live.txt"] },
+      CTX,
+    );
+    const liveId = (JSON.parse(liveOut.content) as { record: { approvalId: string } }).record.approvalId;
+    const beforeCount = grants.snapshot().records.length;
+    const out = await byName(defs, "approve").execute(
+      { action: "edit", resources: ["/workspace/list-dual-new.txt"], revokeIds: [liveId] },
+      CTX,
+    );
+    const payload = JSON.parse(out.content) as { mode: string; revoked: string[] };
+    assert.equal(payload.mode, "revoke");
+    assert.deepEqual(payload.revoked, [liveId]);
+    assert.equal(grants.findLiveApproval("edit", ["/workspace/list-dual-new.txt"]), undefined, "nothing issued");
+    assert.equal(grants.snapshot().records.length, beforeCount, "counter unchanged: no new record issued");
+  });
+});
+
+describe("dispatch-4yr TOOLS: delegate issuedAt host-stamp", () => {
+  it("a delegate call without issuedAt succeeds with a host-stamped ISO timestamp", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    const { issuedAt: _dropped, ...noStamp } = envelope();
+    assert.equal("issuedAt" in noStamp, false);
+    const before = Date.now();
+    const out = await byName(defs, "delegate").execute(noStamp, CTX);
+    const after = Date.now();
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    const stamped = delegation.getIntent("del-1")?.envelope.issuedAt ?? "";
+    assert.ok(stamped.length > 0, "host stamps an issuedAt");
+    const parsed = Date.parse(stamped);
+    assert.ok(!Number.isNaN(parsed), "the stamp is an ISO timestamp");
+    assert.ok(parsed >= before - 1000 && parsed <= after + 1000, "the stamp is host-now");
+  });
+  it("a caller-supplied issuedAt stays accepted as an explicit stamp", async () => {
+    const delegation = new DelegationRegistry();
+    const defs: DispatchToolDefinition[] = [];
+    registerDispatchTools({ add: (d) => void defs.push(d) }, { delegation });
+    const out = await byName(defs, "delegate").execute(envelope({ issuedAt: "2020-01-01T00:00:00.000Z" }), CTX);
+    const payload = JSON.parse(out.content) as Record<string, unknown>;
+    assert.equal(payload["registered"], true);
+    assert.equal(delegation.getIntent("del-1")?.envelope.issuedAt, "2020-01-01T00:00:00.000Z");
   });
 });

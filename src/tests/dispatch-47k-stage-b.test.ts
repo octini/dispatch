@@ -52,14 +52,14 @@ function signedRegister() {
   return signedStringsEntries(parseStringsRegister(readFileSync(STRINGS_MD, "utf8")));
 }
 
-describe("stage-b strings register: signed scope 312 across 16 (VH-11)", () => {
-  it("337 bullets minus the 22-bullet unsigned delta minus 3 retired = 312 signed", () => {
+describe("stage-b strings register: signed scope 315 across 16 (VH-11)", () => {
+  it("340 bullets minus the 22-bullet unsigned delta minus 3 retired = 315 signed", () => {
     const md = readFileSync(STRINGS_MD, "utf8");
     const all = parseStringsRegister(md);
-    assert.equal(all.length, 337);
+    assert.equal(all.length, 340);
     const signed = signedStringsEntries(all);
     assert.equal(signed.length, STRINGS_SIGNED_COUNT);
-    assert.equal(signed.length, 312);
+    assert.equal(signed.length, 315);
     assert.equal(signedSections(all).length, STRINGS_SIGNED_SECTIONS);
     assert.equal(signedSections(all).length, 16);
   });
@@ -74,13 +74,13 @@ describe("stage-b strings register: signed scope 312 across 16 (VH-11)", () => {
   });
 });
 
-describe("stage-b full-312 strings match against the real tree (VH-11)", () => {
-  it("312 match; zero misses — the strings leg strict-passes (dispatch-64y disclosure sweep)", () => {
+describe("stage-b full-315 strings match against the real tree (VH-11)", () => {
+  it("315 match; zero misses — the strings leg strict-passes (dispatch-64y disclosure sweep)", () => {
     const files = loadSources(join(REPO_ROOT, "src"), REPO_ROOT);
     assert.ok(files.size > 100);
     const r = checkStringsMatch(signedRegister(), files);
     const accounted = r.matched + r.inventory + r.normalized + r.codeOnly;
-    assert.equal(accounted, 312);
+    assert.equal(accounted, 315);
     assert.equal(r.mismatches.length, 0);
     assert.equal(r.pass, true);
   });
@@ -88,7 +88,7 @@ describe("stage-b full-312 strings match against the real tree (VH-11)", () => {
   it("fallback rungs stay narrow and reported: 3 inventory, 5 normalized, 2 code-only", () => {
     const files = loadSources(join(REPO_ROOT, "src"), REPO_ROOT);
     const r = checkStringsMatch(signedRegister(), files);
-    assert.equal(r.matched, 302);
+    assert.equal(r.matched, 305);
     assert.equal(r.inventory, 3);
     assert.equal(r.normalized, 5);
     assert.equal(r.codeOnly, 2);

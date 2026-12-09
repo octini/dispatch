@@ -313,13 +313,16 @@ describe("STAGE-B plugin before-hook: seeker full, writer approved-only, dispatc
     const full = await hook({ retrieval: { grants: { exa: { granted: true } }, keyPresence: { exa: true } } });
     assert.doesNotThrow(() => full({ tool: "tools.exa.web_search_exa", input: { query: "q" }, agent: "seeker" }));
   });
-  it("POST-shaped retrieval calls refuse NOT-READ-ONLY for every seat", async () => {
+  it("POST-shaped retrieval calls refuse per seat: list-only for dispatcher and expert, NOT-READ-ONLY for seeker and writer", async () => {
     const before = await hook();
-    // Gate order: the writer's approval check runs first, so an unapproved
-    // writer POST refuses NOT-APPROVED (still refused, never executed).
-    for (const seat of ["seeker", "dispatcher", "expert"] as const) {
-      assert.throws(() => before({ tool: "webfetch", input: { method: "POST" }, agent: seat }), /RETRIEVAL-NOT-READ-ONLY/);
+    // Gate order: the dispatch-4yr list-only ceiling denies dispatcher/expert
+    // native fetch before the read-only check fires; the writer's approval
+    // check still runs first, so an unapproved writer POST refuses
+    // NOT-APPROVED (still refused, never executed).
+    for (const seat of ["dispatcher", "expert"] as const) {
+      assert.throws(() => before({ tool: "webfetch", input: { method: "POST" }, agent: seat }), /RETRIEVAL-LIST-ONLY/);
     }
+    assert.throws(() => before({ tool: "webfetch", input: { method: "POST" }, agent: "seeker" }), /RETRIEVAL-NOT-READ-ONLY/);
     assert.throws(() => before({ tool: "webfetch", input: { method: "POST" }, agent: "writer" }), /RETRIEVAL-NOT-APPROVED/);
   });
 });

@@ -210,6 +210,9 @@ new strings is still pending (see `.tgo/dispatch-vis/progress.md`).
 - `retrieval chain exhausted on an acceptance-critical gap; affected branch stops with the gap disclosed (F10-WR-08)` — `src/v2/retrieval.ts:276`
 - `` `retrieval method "${method}" blocked: read-only retrieval (F10-WR-10)` `` (throw) — `src/v2/retrieval.ts:298`
 - Paid route emits no strings (code-only `off`/`explicitly-authorized`) — `src/v2/retrieval.ts:286-290`
+- `EXECUTE-DENIED` — `src/v2/plugin.ts:2713` (throw: Code Mode execute denied for Dispatch seats and identity-less callers — dispatch-4yr RUN8C, user-approved 2026-12-09)
+- `RETRIEVAL-UNIDENTIFIED` — `src/v2/plugin.ts:2817` (throw: retrieval call with an absent/empty agent refused fail-closed — dispatch-4yr)
+- `RETRIEVAL-LIST-ONLY` — `src/v2/plugin.ts:2851` (throw: dispatcher/expert fetch outside dispatch_retrieve is list-only — dispatch-4yr, user-approved 2026-12-09)
 
 ## SKILLS/STYLE (roster, budgets, core sandwich)
 

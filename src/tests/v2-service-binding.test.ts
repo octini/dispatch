@@ -893,3 +893,42 @@ describe("Phase-4 BINDING safety: scope throw still preempts routing", () => {
     assert.ok(kinds.includes("tool.execute.before.seen"));
   });
 });
+describe("dispatch-4yr BINDING: Code Mode execute deny + native list-only fetch", () => {
+  it("execute denies for a Dispatch seat and identity-less callers; the named primary passes", async () => {
+    const h = await harness();
+    assert.throws(
+      () => h.tool({ tool: "execute", input: {}, sessionID: "ses-1", agent: "writer" }),
+      /EXECUTE-DENIED/,
+    );
+    assert.throws(() => h.tool({ tool: "execute", input: {}, sessionID: "ses-1" }), /EXECUTE-DENIED/);
+    assert.doesNotThrow(() =>
+      h.tool({ tool: "execute", input: {}, sessionID: "ses-1", agent: "user-primary" }),
+    );
+  });
+  it("dispatcher/expert native webfetch is list-only at the hook; native search passes", async () => {
+    const h = await harness();
+    assert.throws(
+      () =>
+        h.tool({
+          tool: "webfetch",
+          input: { url: "https://example.com/native.txt" },
+          sessionID: "ses-1",
+          agent: "dispatcher",
+        }),
+      /RETRIEVAL-LIST-ONLY/,
+    );
+    assert.throws(
+      () =>
+        h.tool({
+          tool: "webfetch",
+          input: { url: "https://example.com/native.txt" },
+          sessionID: "ses-1",
+          agent: "expert",
+        }),
+      /RETRIEVAL-LIST-ONLY/,
+    );
+    assert.doesNotThrow(() =>
+      h.tool({ tool: "websearch", input: { query: "native search" }, sessionID: "ses-1", agent: "dispatcher" }),
+    );
+  });
+});

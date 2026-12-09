@@ -909,7 +909,7 @@ describe("dispatch-relocated-base: per-event scope base follows the session", ()
     );
     // The move tool itself carries no scope resources, so it never throws.
     assert.doesNotThrow(() =>
-      tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move" }),
+      tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move", agent: "dispatcher" }),
     );
     // Window before the refresh: old-base tool sees unknown and denies.
     assert.throws(
@@ -961,7 +961,7 @@ describe("dispatch-relocated-base: per-event scope base follows the session", ()
     );
   });
 
-  it("session move allowed for non-seat callers", async () => {
+  it("session move allows named non-seat callers and denies identity-less ones", async () => {
     const host = fakeHost();
     host.getSession = async () => ({ sessionID: "ses_move_nonseat", directory: WS, projectDirectory: WS });
     await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
@@ -979,8 +979,11 @@ describe("dispatch-relocated-base: per-event scope base follows the session", ()
       () => tool({ tool: "read", input: { path: `${WS}/notes/in-ws.txt` }, sessionID: "ses_move_nonseat" }),
       /G3-SCOPE-BLOCK/,
     );
-    assert.doesNotThrow(() =>
-      tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move_absent" }),
+    // Fail-closed flip: an absent-agent move on an unseeded session now
+    // throws DISPATCH-CALLER-DENIED (identity-less callers deny).
+    assert.throws(
+      () => tool({ tool: "opencode_session_move", input: { directory: P }, sessionID: "ses_move_absent" }),
+      /DISPATCH-CALLER-DENIED/,
     );
   });
 
@@ -996,6 +999,57 @@ describe("dispatch-relocated-base: per-event scope base follows the session", ()
           tool: "opencode_session_move",
           input: { directory: P },
           sessionID: "ses_move_cached",
+        }),
+      /DISPATCH-CALLER-DENIED/,
+    );
+  });
+
+  it("session.moved refresh threads the event agent into the cached base", async () => {
+    // Seeker via moved → cached → a later agent-less move denies via the cached agent.
+    const hostSeeker = fakeHost();
+    hostSeeker.getSession = async () => ({ sessionID: "ses_moved_seeker", directory: P, projectDirectory: P });
+    await setupDispatchPlugin(hostSeeker, new MemoryGrantRegistry(), WS);
+    const toolSeeker = hostSeeker.toolListeners[0] as (event: Parameters<typeof hostSeeker.toolListeners[number]>[0]) => void;
+    await hostSeeker.hostListeners[0]?.listener({ type: "session.moved", data: { sessionID: "ses_moved_seeker", agent: "seeker" } });
+    assert.throws(
+      () =>
+        toolSeeker({
+          tool: "opencode_session_move",
+          input: { directory: P },
+          sessionID: "ses_moved_seeker",
+        }),
+      /DISPATCH-CALLER-DENIED/,
+    );
+    // Dispatcher via moved → cached → a later agent-less move passes.
+    const hostDisp = fakeHost();
+    hostDisp.getSession = async () => ({ sessionID: "ses_moved_disp", directory: P, projectDirectory: P });
+    await setupDispatchPlugin(hostDisp, new MemoryGrantRegistry(), WS);
+    const toolDisp = hostDisp.toolListeners[0] as (event: Parameters<typeof hostDisp.toolListeners[number]>[0]) => void;
+    await hostDisp.hostListeners[0]?.listener({ type: "session.moved", data: { sessionID: "ses_moved_disp", agent: "dispatcher" } });
+    assert.doesNotThrow(() =>
+      toolDisp({
+        tool: "opencode_session_move",
+        input: { directory: P },
+        sessionID: "ses_moved_disp",
+      }),
+    );
+  });
+
+  it("session.created event agent seeds the cached agent (created-event-agent-only)", async () => {
+    // getSession info lacks an agent; the created event data carries agent
+    // "seeker" → the cache stores it → a later agent-less move denies via
+    // the cached agent (the created analogue of the moved-threading rows).
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_created_agent", directory: WS, projectDirectory: WS });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_created_agent", agent: "seeker" } });
+    assert.throws(
+      () =>
+        tool({
+          tool: "opencode_session_move",
+          input: { directory: P },
+          sessionID: "ses_created_agent",
         }),
       /DISPATCH-CALLER-DENIED/,
     );
@@ -1032,5 +1086,207 @@ describe("dispatch-24h CASE-INSENSITIVE: protected floor hits any case", () => {
   it("absolute floor matches final-segment AGENTS.md outside the root", () => {
     assert.equal(isProtectedResource("/elsewhere/AGENTS.md", ROOT), true);
     assert.equal(isProtectedResource("/elsewhere/agents.md", ROOT), true);
+  });
+});
+describe("dispatch-4yr HOOK: retrieval list-only + execute deny (user-approved 2026-12-09)", () => {
+  const WS = path.join(os.tmpdir(), "dispatch-fixture-ws");
+  async function hooked(): Promise<{
+    tool: (event: ToolExecuteEvent) => void;
+  }> {
+    const host = fakeHost();
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    return { tool };
+  }
+  it("dispatcher/expert native webfetch throws RETRIEVAL-LIST-ONLY", async () => {
+    const { tool } = await hooked();
+    for (const agent of ["dispatcher", "expert"]) {
+      assert.throws(
+        () => tool({ tool: "webfetch", input: { url: "https://example.com/native.txt" }, agent }),
+        /RETRIEVAL-LIST-ONLY/,
+      );
+    }
+  });
+  it("dispatcher native websearch still passes; dispatch_retrieve fetch passes the hook", async () => {
+    const { tool } = await hooked();
+    assert.doesNotThrow(() =>
+      tool({ tool: "websearch", input: { query: "native search" }, agent: "dispatcher" }),
+    );
+    assert.doesNotThrow(() =>
+      tool({ tool: "dispatch_retrieve", input: { lane: "fetch", url: "https://example.com/a.txt" }, agent: "dispatcher" }),
+    );
+    assert.doesNotThrow(() =>
+      tool({ tool: "websearch", input: { query: "expert search" }, agent: "expert" }),
+    );
+  });
+  it("seeker stays full and writer keeps the approved-only gate; non-seat agents pass", async () => {
+    const { tool } = await hooked();
+    assert.doesNotThrow(() =>
+      tool({ tool: "webfetch", input: { url: "https://example.com/seeker.txt" }, agent: "seeker" }),
+    );
+    assert.throws(
+      () => tool({ tool: "webfetch", input: { url: "https://example.com/writer.txt" }, agent: "writer" }),
+      /RETRIEVAL-NOT-APPROVED/,
+    );
+    assert.throws(
+      () => tool({ tool: "websearch", input: { query: "writer query" }, agent: "writer" }),
+      /RETRIEVAL-NOT-APPROVED/,
+    );
+    assert.doesNotThrow(() =>
+      tool({ tool: "webfetch", input: { url: "https://example.com/primary.txt" }, agent: "user-primary" }),
+    );
+  });
+  it("absent/empty-agent retrieval throws RETRIEVAL-UNIDENTIFIED", async () => {
+    const { tool } = await hooked();
+    assert.throws(
+      () => tool({ tool: "webfetch", input: { url: "https://example.com/no-agent.txt" } }),
+      /RETRIEVAL-UNIDENTIFIED/,
+    );
+    assert.throws(
+      () => tool({ tool: "webfetch", input: { url: "https://example.com/empty-agent.txt" }, agent: "" }),
+      /RETRIEVAL-UNIDENTIFIED/,
+    );
+    assert.throws(
+      () => tool({ tool: "websearch", input: { query: "no agent" }, agent: "   " }),
+      /RETRIEVAL-UNIDENTIFIED/,
+    );
+  });
+  it("execute denies for every seat and identity-less callers; a named non-seat caller passes", async () => {
+    const { tool } = await hooked();
+    for (const agent of ["dispatcher", "writer", "seeker", "expert"]) {
+      assert.throws(() => tool({ tool: "execute", input: {}, agent }), /EXECUTE-DENIED/);
+    }
+    assert.throws(() => tool({ tool: "execute", input: {} }), /EXECUTE-DENIED/);
+    assert.throws(() => tool({ tool: "execute", input: {}, agent: "" }), /EXECUTE-DENIED/);
+    assert.throws(() => tool({ tool: "execute", input: {}, agent: "   " }), /EXECUTE-DENIED/);
+    assert.doesNotThrow(() => tool({ tool: "execute", input: {}, agent: "user-primary" }));
+  });
+  it("move gate trims the resolved agent: whitespace-only denies with the identity-less arm", async () => {
+    const host = fakeHost();
+    host.getSession = async () => ({ sessionID: "ses_move_ws", directory: WS, projectDirectory: WS });
+    await setupDispatchPlugin(host, new MemoryGrantRegistry(), WS);
+    const tool = host.toolListeners[0] as (event: Parameters<typeof host.toolListeners[number]>[0]) => void;
+    await host.hostListeners[0]?.listener({ type: "session.created", data: { sessionID: "ses_move_ws" } });
+    assert.throws(
+      () =>
+        tool({
+          tool: "opencode_session_move",
+          input: { directory: WS },
+          sessionID: "ses_move_ws",
+          agent: "   ",
+        }),
+      /DISPATCH-CALLER-DENIED/,
+    );
+  });
+});
+
+describe("dispatch-4yr LINEAGE: session-tree binding for dispatcher-issued approvals", () => {
+  const TARGET = "/workspace/lineage/file.txt";
+  function issuedRegistry(issuedBy: "dispatcher" | "user", issuedSessionID?: string): MemoryGrantRegistry {
+    const registry = new MemoryGrantRegistry();
+    registry.issue("edit", [TARGET], issuedBy, undefined, issuedSessionID);
+    return registry;
+  }
+  it("(1) writer child consumes a dispatcher-issued approval via lineage", () => {
+    const registry = issuedRegistry("dispatcher", "ses-issuer");
+    const d = evaluateAuthority(
+      query({ sessionID: "ses-child", resources: [TARGET], sessionLineage: ["ses-child", "ses-issuer"] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
+  });
+  it("(2) an unrelated session denies", () => {
+    const registry = issuedRegistry("dispatcher", "ses-issuer");
+    const d = evaluateAuthority(
+      query({ sessionID: "ses-other", resources: [TARGET], sessionLineage: ["ses-other"] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+    assert.notEqual(registry.findLiveApproval("edit", [TARGET]), undefined);
+  });
+  it("(3) empty lineage with a dispatcher-issued record denies fail-closed", () => {
+    const registry = issuedRegistry("dispatcher", "ses-issuer");
+    const d = evaluateAuthority(
+      query({ sessionID: "ses-child", resources: [TARGET], sessionLineage: [] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "deny");
+    assert.equal(d.reason, "G3-NO-APPROVAL");
+  });
+  it("(4) legacy records without issuedSessionID match anywhere", () => {
+    const registry = issuedRegistry("dispatcher");
+    const d = evaluateAuthority(
+      query({ sessionID: "ses-other", resources: [TARGET], sessionLineage: ["ses-other"] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
+  });
+  it("(5) user-issued records stay global", () => {
+    const registry = issuedRegistry("user", "ses-someone");
+    const d = evaluateAuthority(
+      query({ sessionID: "ses-other", resources: [TARGET], sessionLineage: ["ses-other"] }),
+      registry,
+      ROOT,
+    );
+    assert.equal(d.effect, "allow");
+    assert.equal(d.reason, "G3-APPROVED");
+  });
+});
+describe("dispatch-4yr PERMISSION: lineage-bound approval through the permission listener", () => {
+  const WS = path.join(os.tmpdir(), "dispatch-fixture-lineage");
+  it("getSession parent walk binds the child to the issuer tree: stranger denies live, child allows", async () => {
+    const target = path.join(WS, "lineage-bound.txt");
+    const registry = new MemoryGrantRegistry();
+    const issued = registry.issue("edit", [target], "dispatcher", undefined, "ses_issuer");
+    const host = fakeHost();
+    host.getSession = async (query: { readonly sessionID: string }) => {
+      if (query.sessionID === "ses_child")
+        return { sessionID: query.sessionID, parentID: "ses_issuer", directory: WS, projectDirectory: WS };
+      if (query.sessionID === "ses_issuer")
+        return { sessionID: query.sessionID, directory: WS, projectDirectory: WS };
+      if (query.sessionID === "ses_stranger")
+        return { sessionID: query.sessionID, directory: WS, projectDirectory: WS };
+      return undefined;
+    };
+    await setupDispatchPlugin(host, registry, WS);
+    const permission = host.permissionListeners[0] as (
+      event: Parameters<typeof host.permissionListeners[number]>[0],
+    ) => Promise<void> | void;
+    const stranger: PermissionEvaluateEvent = {
+      sessionID: "ses_stranger",
+      agent: "writer",
+      action: "edit",
+      resources: [target],
+      effect: undefined,
+      message: undefined,
+    };
+    await permission(stranger);
+    assert.equal(stranger.effect, "deny");
+    assert.equal(stranger.message, "G3-NO-APPROVAL");
+    assert.notEqual(
+      registry.findLiveApproval("edit", [target]),
+      undefined,
+      "the unrelated denial consumes nothing: the record stays live",
+    );
+    const child: PermissionEvaluateEvent = {
+      sessionID: "ses_child",
+      agent: "writer",
+      action: "edit",
+      resources: [target],
+      effect: undefined,
+      message: undefined,
+    };
+    await permission(child);
+    assert.equal(child.effect, "allow");
+    assert.equal(child.message, "G3-APPROVED");
+    const stored = registry.snapshot().records.find((r) => r.approvalId === issued.approvalId);
+    assert.equal(stored?.consumedBySessionID, "ses_child", "the allow stamps the consuming session");
   });
 });

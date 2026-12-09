@@ -3,11 +3,11 @@
 // docs/v2-migration/STRINGS.md (the register) + PILOT-RUNBOOK.md sections 6/8
 // (full-312 coverage is pre-pilot gate work; RUN15A covered 8/8 sampled only).
 //
-// Signed scope: 312 entries across 16 categories — every `- ` bullet under a
+// Signed scope: 315 entries across 16 categories — every `- ` bullet under a
 // `## ` section EXCEPT the STEP4-AGENTS / CONFIG-INSTALL delta section (its
 // header marks those bullets pending user sign-off 2026-11-17: unsigned
 // deltas are not signed-off text) and RETIRED rows (dead strings the code no
-// longer emits). 337 bullets minus 22 delta minus 3 retired = 312. The REVIEW
+// longer emits). 340 bullets minus 22 delta minus 3 retired = 315. The REVIEW
 // POINTS section holds numbered items, never bullets. Count pinned by test.
 //
 // Match semantics (recorded): the primary mode is verbatim — every literal
@@ -36,7 +36,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 export const STRINGS_REGISTER_PATH = "docs/v2-migration/STRINGS.md";
-export const STRINGS_SIGNED_COUNT = 312;
+export const STRINGS_SIGNED_COUNT = 315;
 export const STRINGS_SIGNED_SECTIONS = 16;
 export const STRINGS_DELTA_SECTION_PREFIX = "STEP4-AGENTS";
 

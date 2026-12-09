@@ -408,7 +408,6 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     "artifacts",
     "specRevision",
     "returnContract",
-    "issuedAt",
   ],
   properties: {
     delegationId: { type: "string" },
@@ -427,6 +426,10 @@ const ENVELOPE_SCHEMA: Record<string, unknown> = {
     omissions: { type: "array", items: { type: "string" }, default: [] },
     specRevision: { type: "string" },
     returnContract: { type: "string" },
+    // dispatch-4yr: optional with a host-stamped default — absent input
+    // stamps new Date().toISOString() in execute below; a caller-supplied
+    // value stays accepted as an explicit stamp. NO default TTL anywhere
+    // (F2-PE-05 stands).
     issuedAt: { type: "string" },
     // dispatch-9hw live legs (F17-VL-04): the optional consult block —
     // image paths + ask from which the tool constructs the marked Seeker
@@ -738,6 +741,11 @@ function delegateTool(
       const denied = callerRefused(context);
       if (denied !== undefined) return denied;
       let envelope = delegationEnvelopeFromInput(input);
+      // dispatch-4yr: absent issuedAt host-stamps now; the caller-supplied
+      // value stays accepted as an explicit stamp.
+      if (envelope.issuedAt.length === 0) {
+        envelope = { ...envelope, issuedAt: new Date().toISOString() };
+      }
       const errors = validateEnvelope(envelope);
       if (errors.length > 0) {
         return result({ registered: false, reason: "DELEG-BAD-ENVELOPE", errors });
@@ -1094,20 +1102,99 @@ function completeTool(delegation: DelegationRegistry | undefined): DispatchToolD
 function approveTool(grants: MemoryGrantRegistry | undefined): DispatchToolDefinition {
   return {
     name: "approve",
-    description: "Issue a single-use path-bound approval through the Dispatch grant registry. Resources must be ABSOLUTE paths (normalized); relative paths are refused — the gate exact-matches against the evaluating session's session location directory, so only absolute stored paths can ever match.",
+    description: "Issue a single-use path-bound approval through the Dispatch grant registry. Resources must be ABSOLUTE paths (normalized); relative paths are refused — the gate exact-matches against the evaluating session's session location directory, so only absolute stored paths can ever match. The tool can also revoke live approvals by id (dispatcher-only; a consumed approval is never revoked, its record stands as spent evidence). When revokeIds is a non-empty array, action and resources are ignored and nothing is issued; otherwise the issue path requires action and resources. Classification reflects the registry state after the pre-execute sync; a record consumed in another isolate between the sync and this call is a vanishing window disclosed by the merge (both flags may land on convergent records — the liveness check denies either way). The revoke result reports five buckets: revoked, already-consumed, already-revoked, expired, and unknown.",
     input: {
       type: "object",
-      required: ["action", "resources"],
       properties: {
         action: { type: "string" },
         resources: { type: "array", items: { type: "string" } },
         issuedBy: { type: "string", enum: ["dispatcher", "user"] },
+        revokeIds: { type: "array", items: { type: "string" } },
+        // dispatch-4yr: list mode — live-only, dispatcher-only. NO default
+        // TTL anywhere (F2-PE-05 stands): absence of expiry reads as
+        // session-scoped, never invented.
+        listLive: { type: "boolean" },
       },
+      anyOf: [
+        {
+          required: ["revokeIds"],
+          properties: { revokeIds: { type: "array", items: { type: "string" }, minItems: 1 } },
+        },
+        { required: ["action", "resources"] },
+        { required: ["listLive"], properties: { listLive: { const: true } } },
+      ],
     },
     options: { namespace: "dispatch", codemode: false },
     execute: (input, context) => {
       const denied = callerRefused(context);
       if (denied !== undefined) return denied;
+      // List mode (dispatch-4yr): listLive===true returns the live-only set
+      // (dispatcher-only via callerRefused above). Mixed fields refuse
+      // (listLive with revokeIds, action, or resources is never a dual
+      // mode); unbound grants refuse. Handled BEFORE the revoke path; the
+      // dual-mode precedence below (revoke beats issue) is unchanged. NO
+      // default TTL anywhere (F2-PE-05 stands).
+      if (input["listLive"] === true) {
+        if (
+          input["revokeIds"] !== undefined ||
+          input["action"] !== undefined ||
+          input["resources"] !== undefined
+        ) {
+          return result({ approved: false, reason: "APPROVAL-BAD-REQUEST" });
+        }
+        if (grants === undefined) {
+          return result({ approved: false, reason: "APPROVAL-UNBOUND" });
+        }
+        const now = Date.now();
+        const live = grants
+          .listLive(now)
+          .map((r) => ({
+            id: r.approvalId,
+            action: r.action,
+            resources: [...r.resources],
+            issuedAt: r.issuedAt,
+            expiresAt: r.expiresAt,
+            issuedSessionID: r.issuedSessionID,
+          }));
+        return result({ mode: "list", live });
+      }
+      // Revoke mode (dispatch-4yr): a non-empty revokeIds array takes the
+      // REVOKE path (action/resources ignored — nothing is issued on this
+      // call). Classification is atomic via revokeIfLive (no snapshot-classify).
+      // A consumed record is never revoked: its record stands as spent
+      // evidence. Persistence rides the adapter's execute wrapper, which
+      // persists after every tool call, so no explicit persist lands here.
+      const revokeRaw = input["revokeIds"];
+      if (revokeRaw !== undefined) {
+        if (!Array.isArray(revokeRaw)) {
+          return result({ approved: false, reason: "APPROVAL-BAD-REQUEST" });
+        }
+        if (revokeRaw.length > 0) {
+          if (revokeRaw.some((id: unknown) => typeof id !== "string" || (id as string).length === 0)) {
+            return result({ approved: false, reason: "APPROVAL-BAD-REQUEST" });
+          }
+          if (grants === undefined) {
+            return result({ approved: false, reason: "APPROVAL-UNBOUND" });
+          }
+          // Duplicates collapse to the first classification; a duplicate of an
+          // id revoked by a PREVIOUS call classifies by current state
+          // (already-revoked), which is correct.
+          const revoked: string[] = [];
+          const alreadyConsumed: string[] = [];
+          const alreadyRevoked: string[] = [];
+          const expired: string[] = [];
+          const unknown: string[] = [];
+          for (const id of new Set(revokeRaw as string[])) {
+            const outcome = grants.revokeIfLive(id, context.sessionID);
+            if (outcome === "revoked") revoked.push(id);
+            else if (outcome === "already-consumed") alreadyConsumed.push(id);
+            else if (outcome === "already-revoked") alreadyRevoked.push(id);
+            else if (outcome === "expired") expired.push(id);
+            else unknown.push(id);
+          }
+          return result({ mode: "revoke", revoked, alreadyConsumed, alreadyRevoked, expired, unknown });
+        }
+      }
       const action = stringField(input, "action");
       const resources = stringArrayField(input, "resources");
       if (action.length === 0 || !Array.isArray(input["resources"])) {

@@ -351,3 +351,14 @@ describe("Phase-5 LOAD: one tool call reaches all nine services", () => {
     );
   });
 });
+describe("dispatch-4yr LOAD: Code Mode execute deny (user-approved 2026-12-09)", () => {
+  it("execute denies for every Dispatch seat and identity-less callers; a named non-seat caller passes", async () => {
+    const f = await fixture();
+    for (const agent of ["dispatcher", "writer", "seeker", "expert"]) {
+      assert.throws(() => f.tool({ tool: "execute", input: {}, agent }), /EXECUTE-DENIED/);
+    }
+    assert.throws(() => f.tool({ tool: "execute", input: {} }), /EXECUTE-DENIED/);
+    assert.throws(() => f.tool({ tool: "execute", input: {}, agent: "" }), /EXECUTE-DENIED/);
+    assert.doesNotThrow(() => f.tool({ tool: "execute", input: {}, agent: "user-primary" }));
+  });
+});

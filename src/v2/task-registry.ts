@@ -37,9 +37,17 @@ export interface ApprovalRecord {
   readonly expiresAt: string | undefined;
   readonly consumedAt: string | undefined;
   readonly revokedAt: string | undefined;
-  /** Issuing session (hygiene + chain-scoping fallback support).
+  /** Issuing session: the binding rule (dispatcher-issued records are
+   * consumable only within the issuer's session tree — the gate passes
+   * the evaluating session's lineage as the allowed set).
    * Optional for snapshot v1 compatibility; absent on pre-revision records. */
   readonly issuedSessionID?: string | undefined;
+  /** Consuming session (attribution hygiene). Set by consumeApproval;
+   * absent on pre-revision records. */
+  readonly consumedBySessionID?: string | undefined;
+  /** Revoking session (attribution hygiene). Set on the revokeIfLive revoked
+   * arm; absent on pre-revision records. */
+  readonly revokedBySessionID?: string | undefined;
 }
 
 export interface GrantStoreSnapshot {
@@ -48,13 +56,29 @@ export interface GrantStoreSnapshot {
 }
 
 export interface GrantRegistry {
-  findLiveApproval(action: string, resources: readonly string[]): ApprovalRecord | undefined;
-  consumeApproval(approvalId: string): void;
+  findLiveApproval(
+    action: string,
+    resources: readonly string[],
+    opts?: { allowedSessionIDs?: readonly string[] },
+  ): ApprovalRecord | undefined;
+  consumeApproval(approvalId: string, consumedBySessionID?: string): void;
+  /** Atomic store-level classify+revoke (dispatch-4yr fix 3a). Optional on
+   * the interface so minimal fakes stay valid; the concrete registry
+   * implements it. */
+  revokeIfLive?(
+    approvalId: string,
+    revokedBySessionID?: string,
+  ): "revoked" | "already-consumed" | "already-revoked" | "unknown" | "expired";
+  /** Live-only set (dispatch-4yr list mode). Optional on the interface so
+   * minimal fakes stay valid; the concrete registry implements it. */
+  listLive?(now?: number): ApprovalRecord[];
 }
 
 interface MutableApproval extends ApprovalRecord {
   consumedAt: string | undefined;
   revokedAt: string | undefined;
+  consumedBySessionID?: string | undefined;
+  revokedBySessionID?: string | undefined;
 }
 
 function isLive(record: MutableApproval, now: number): boolean {
@@ -116,6 +140,8 @@ export class MemoryGrantRegistry implements GrantRegistry {
       expiresAt,
       consumedAt: undefined,
       revokedAt: undefined,
+      consumedBySessionID: undefined,
+      revokedBySessionID: undefined,
       ...(issuedSessionID !== undefined ? { issuedSessionID } : {}),
     };
     this.records.set(record.approvalId, record);
@@ -127,12 +153,53 @@ export class MemoryGrantRegistry implements GrantRegistry {
     if (record !== undefined) record.revokedAt = new Date().toISOString();
   }
 
-  findLiveApproval(action: string, resources: readonly string[]): ApprovalRecord | undefined {
+  /** One atomic store-level classification+revoke for the approve revoke path
+   * (dispatch-4yr fix 3a): finds the record; consumed → already-consumed
+   * no-op; revoked → already-revoked no-op; expired per isLive's expiry check
+   * → "expired" no-op; live → revoke → "revoked"; missing → "unknown".
+   * The tool uses this INSTEAD of snapshot-classify. */
+  revokeIfLive(
+    approvalId: string,
+    revokedBySessionID?: string,
+  ): "revoked" | "already-consumed" | "already-revoked" | "unknown" | "expired" {
+    const record = this.records.get(approvalId);
+    if (record === undefined) return "unknown";
+    if (record.consumedAt !== undefined) return "already-consumed";
+    if (record.revokedAt !== undefined) return "already-revoked";
+    if (record.expiresAt !== undefined && Date.parse(record.expiresAt) <= Date.now()) return "expired";
+    record.revokedAt = new Date().toISOString();
+    if (revokedBySessionID !== undefined) record.revokedBySessionID = revokedBySessionID;
+    return "revoked";
+  }
+
+  findLiveApproval(
+    action: string,
+    resources: readonly string[],
+    opts?: { allowedSessionIDs?: readonly string[] },
+  ): ApprovalRecord | undefined {
     const now = Date.now();
+    const allowed = opts?.allowedSessionIDs;
     for (const record of this.records.values()) {
-      if (isLive(record, now) && covers(record, action, resources)) return record;
+      if (!isLive(record, now) || !covers(record, action, resources)) continue;
+      // dispatch-4yr chain-scoping: a dispatcher-issued record with an
+      // issuing session set is consumable only within the issuer's session
+      // tree (the gate passes the evaluating session's lineage). Legacy
+      // records (no issuedSessionID) and user-issued records match anywhere.
+      if (
+        record.issuedSessionID !== undefined &&
+        record.issuedBy === "dispatcher" &&
+        allowed !== undefined &&
+        !allowed.includes(record.issuedSessionID)
+      ) {
+        continue;
+      }
+      return record;
     }
     return undefined;
+  }
+
+  listLive(now: number = Date.now()): ApprovalRecord[] {
+    return [...this.records.values()].filter((record) => isLive(record, now));
   }
 
   snapshot(): GrantStoreSnapshot {
@@ -155,10 +222,11 @@ export class MemoryGrantRegistry implements GrantRegistry {
     this.counter = max;
   }
 
-  consumeApproval(approvalId: string): void {
+  consumeApproval(approvalId: string, consumedBySessionID?: string): void {
     const record = this.records.get(approvalId);
     if (record !== undefined && record.consumedAt === undefined) {
       record.consumedAt = new Date().toISOString();
+      if (consumedBySessionID !== undefined) record.consumedBySessionID = consumedBySessionID;
     }
   }
 }
