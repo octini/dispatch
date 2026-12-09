@@ -388,9 +388,10 @@ describe("dispatch-jse WRITER TEST-RUNNER ALLOWANCE: bounded bun/bunx forms", ()
     assertShellDenies("writer", "bunx", "G3-SHELL-DENY-INTERPRETER");
   });
 
-  it("writer denies other interpreter and runner heads", () => {
+  it("writer allows the exact npm gate form; surrounding interpreter heads still deny", () => {
     assertShellDenies("writer", "node src/index.js", "G3-SHELL-DENY-INTERPRETER");
-    assertShellDenies("writer", "npm test", "G3-SHELL-DENY-INTERPRETER");
+    // dispatch-rze: exact ["npm", "test"] allows (see v2-shell-allowlist.test.ts rze rows).
+    assertShellAllows("writer", "npm test");
     assertShellDenies("writer", "npx tsc --noEmit", "G3-SHELL-DENY-INTERPRETER");
     assertShellDenies("writer", "bash -c ls", "G3-SHELL-DENY-INTERPRETER");
     assertShellDenies("writer", "sh", "G3-SHELL-DENY-INTERPRETER");

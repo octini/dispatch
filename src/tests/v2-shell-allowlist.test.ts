@@ -181,9 +181,32 @@ describe("Q38 SEAT SPLIT: expert, dispatcher, writer, unknown agents", () => {
   });
 
   it("Writer broader shell allows beyond the read-only allowlist", () => {
-    // dispatch-jse: npm test is interpreter-denied; the beyond-allowlist leg is the bounded runner.
+    // dispatch-jse: npm test was interpreter-denied; dispatch-rze revises part
+    // of that decision — the exact gate form allows; the beyond-allowlist leg
+    // is the bounded runner plus the exact npm gate form.
     assertAllows("writer", "bun test");
     assertAllows("writer", "bunx tsc --noEmit");
+    assertAllows("writer", "npm test");
+  });
+
+  it("Writer exact npm gate form: every other package-runner form denies (dispatch-rze)", () => {
+    assertDenies("writer", "npm run test", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm test --watch", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm install", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm test extra", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "NPM test", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm TEST", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm ci", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm i", "G3-SHELL-DENY-INTERPRETER");
+    assertDenies("writer", "npm --version", "G3-SHELL-DENY-INTERPRETER");
+    // Compound path: ls alone allows, but paired with the gate form the
+    // seeker pairing denies (exercises the every-segment-must-pass rule).
+    assertDenies("seeker", "npm test && ls", "G3-SHELL-DENY-UNCLASSIFIABLE");
+    // still allows as today (no regression).
+    assertAllows("writer", "bun test");
+    assertAllows("writer", "bunx tsc --noEmit");
+    // writer-scoped: the gate form denies for the seeker.
+    assertDenies("seeker", "npm test", "G3-SHELL-DENY-UNCLASSIFIABLE");
   });
 
   it("Writer stays structurally bound (net tools, redirects)", () => {

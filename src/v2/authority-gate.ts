@@ -256,9 +256,11 @@ const SHELL_SAFE_DASH_LETTERS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Narrow writer test-runner allowance (pilot finding T2, dispatch-jse):
- * `bun test` with zero or more relative test paths, and
- * `bunx tsc --noEmit` exactly. Writer-only (`broader-shell`); all other
+ * Narrow writer test-runner allowance (pilot finding T2, dispatch-jse;
+ * dispatch-rze adds the exact `npm test` gate form):
+ * `bun test` with zero or more relative test paths,
+ * `bunx tsc --noEmit` exactly, and
+ * `npm test` exactly (["npm", "test"], nothing after). Writer-only (`broader-shell`); all other
  * seats keep full interpreter denies. Structural denies (traversal, option
  * injection, env prefix, PAGER/EDITOR/GIT) bind before/after this check.
  * Runner operands holding `~` or `$` deny (expansion escapes the
@@ -272,6 +274,21 @@ const SHELL_SAFE_DASH_LETTERS: Readonly<Record<string, string>> = {
  */
 function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | null | undefined {
   const head = shellHead(argv);
+  // beads dispatch-rze: writer verification duty includes the project gate
+  // (`npm test` = clean + build + closure gate + built suite); allow-side
+  // stays exact-full-head (t73/2qg philosophy — never expand allows): raw
+  // argv[0] literal "npm", exactly ["npm", "test"], nothing after. Every
+  // other package-runner form falls through to the extra-denied deny below
+  // (run with script name, install form, any flag, trailing operands/flags,
+  // case/prefix variants). Known over-deny (fail-closed, macOS
+  // case-insensitive): `NPM test` would execute the same binary on macOS
+  // but denies here — literal-case exact match, same as the runner's
+  // exact-lowercase operand rule. Returns null (allow) like the sanctioned
+  // runner forms — no new signed disclosure string (STRINGS.md: runner
+  // allows are allow-shaped null, surfaced as G3-SHELL-ALLOW).
+  if (argv[0] === "npm" && argv.length === 2 && argv[1] === "test") {
+    return null;
+  }
   if (head !== "bun" && head !== "bunx") return undefined;
   if (head === "bun") {
     if (argv[1] !== "test") {
@@ -332,7 +349,9 @@ function writerTestRunnerVerdict(argv: readonly string[]): AuthorityDecision | n
  * `nerdctl` (container escape tier), `launchctl` (service control),
  * `open` (macOS app launch — same tier as `osascript`); writer
  * package-runner tier `brew`/`gem`/`pip`/`pip3`/`cargo` (same rationale as
- * the listed `npm`/`npx`: install-and-execute, no writer need). */
+ * the listed `npm`/`npx`: install-and-execute, no writer need;
+ * dispatch-rze exception: the exact `npm test` gate form is the deliberate
+ * writer exception — see the exact-full-head arm in writerTestRunnerVerdict). */
 const WRITER_EXTRA_DENIED_HEADS: readonly string[] = [
   "bunx",
   "npm",
